@@ -3,6 +3,7 @@ batch script of the sample generates and passes layer 1, or is reported with the
 generated. A function with manual work raises when called and holds none of its code; one without is generated whole."""
 from generation_helpers import names_for
 from lowering_helpers import lower_text
+from membership_helpers import MEMBERS
 from migrt.core import checker
 from migrt.core.differences import Catalogue
 from migrt.sources.sqlserver import differences as source_differences, lowering, statement_effects
@@ -25,19 +26,20 @@ def test_every_corpus_procedure_and_trigger_generates_or_is_reported_with_its_re
         if artefact.artefact_type not in ("procedure", "trigger"):
             continue
         count += 1
-        file, layer1 = generated(corpus_snapshot, artefact, artefact.artefact_type)
-        if not layer1.passed:
-            failures[identity] = layer1.failures
-        if file.manual_items:
-            partly += 1
-            assert file.fails_when_called, identity                     # nothing of it runs
-            assert all(m.reason and m.source_position and m.waits_for is not None for m in file.manual_items), identity
-            assert not any("#" in m.reason for m in file.manual_items), identity
-        else:
-            whole += 1
-            assert not file.fails_when_called, identity
+        with MEMBERS.withheld(identity):
+            file, layer1 = generated(corpus_snapshot, artefact, artefact.artefact_type)
+            if not layer1.passed:
+                failures[identity] = layer1.failures
+            if file.manual_items:
+                partly += 1
+                assert file.fails_when_called, identity                     # nothing of it runs
+                assert all(m.reason and m.source_position and m.waits_for is not None for m in file.manual_items), identity
+                assert not any("#" in m.reason for m in file.manual_items), identity
+            else:
+                whole += 1
+                assert not file.fails_when_called, identity
     assert count >= 50, "the corpus databases were not extracted"
-    assert failures == {}
+    assert MEMBERS.shown(failures) == {}
     assert whole + partly == count
 
 
@@ -56,7 +58,12 @@ def test_every_sample_batch_script_generates_or_is_reported_with_its_reasons(cor
 
 def test_nothing_in_the_corpus_waits_for_a_ticket_that_is_closed(corpus_snapshot):
     """A manual item waits for the open ticket that builds its kind, or for nothing (manual work for good)."""
-    waits = {w for _, artefact, _ in lowered_modules(corpus_snapshot) if artefact.artefact_type in ("procedure", "trigger")
-             for m in generated(corpus_snapshot, artefact, artefact.artefact_type)[0].manual_items for w in m.waits_for}
+    waits: set[str] = set()
+    for identity, artefact, _ in lowered_modules(corpus_snapshot):
+        if artefact.artefact_type in ("procedure", "trigger"):
+            with MEMBERS.withheld(identity):
+                file = generated(corpus_snapshot, artefact, artefact.artefact_type)[0]
+            waits |= {w for m in file.manual_items for w in m.waits_for}
 
-    assert waits and "#50" not in waits, sorted(waits)
+    some_wait, one_waits_for_the_closed_ticket = bool(waits), "#50" in waits
+    assert some_wait and not one_waits_for_the_closed_ticket

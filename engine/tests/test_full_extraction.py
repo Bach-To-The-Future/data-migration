@@ -323,15 +323,16 @@ def test_what_one_side_never_records_is_set_aside_and_listed_never_dropped(engag
 
 
 def test_a_real_disagreement_on_the_public_corpus_is_reported(engagement, tmp_path):
-    """SQL Server records an XML method call, CatalogDescription.value(...), as a dependency;
-    the parser does not take a method on a column for an object."""
-    source = sandbox_server(databases=("AdventureWorks2022",))
-    result = engine.preview_run(engagement, source, artefacts=["AdventureWorks2022.Production.vProductAndDescription"],
+    """SQL Server records the alias of a point-in-time read (`FOR SYSTEM_TIME AS OF @ValidFrom AS cc`) as a dependency of its
+    own; the parser takes it for the name of the table it is, not for an object. A development-corpus procedure (issue #38)."""
+    source = sandbox_server(databases=("WideWorldImporters",))
+    result = engine.preview_run(engagement, source, artefacts=["WideWorldImporters.Integration.GetCustomerUpdates"],
                                 out_dir=tmp_path)
 
     reported = json.loads(result.report_data_path.read_text(encoding="utf-8"))["extraction"]["dependency_cross_check"]
-    assert {"object": "AdventureWorks2022.Production.vProductModelCatalogDescription", "parser_only": [],
-            "server_only": ["name:catalogdescription.value"]} in reported["disagreements"]
+    found = [d for d in reported["disagreements"] if d["object"] == "WideWorldImporters.Integration.GetCustomerUpdates"]
+    assert found == [{"object": "WideWorldImporters.Integration.GetCustomerUpdates", "parser_only": [],
+                      "server_only": ["name:cc"]}]
 
 
 def test_without_the_optional_grant_the_cross_check_is_skipped_and_reported(engagement, scratch_database, tmp_path):
@@ -517,7 +518,7 @@ def test_insert_reported_on_a_history_table_is_refused_by_sql_server_and_recorde
             conn.query("BEGIN TRAN; INSERT INTO Application.Cities_Archive (CityID) VALUES (1); ROLLBACK")
     assert 13559 in refused.value.numbers
 
-    result = engine.preview_run(engagement, source, artefacts=["WideWorldImporters.Website.Customers"],
+    result = engine.preview_run(engagement, source, artefacts=["WideWorldImporters.Website.Suppliers"],
                                 out_dir=tmp_path)
 
     exempted = json.loads(result.report_data_path.read_text(encoding="utf-8"))["extraction"]["permission_exemptions"]

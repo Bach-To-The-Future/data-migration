@@ -19,6 +19,7 @@ from migrt.core.catalog import CatalogReader, Provenance
 from migrt.sources.sqlserver import folders, names, shapes
 
 from conftest import RUN, sa_connection, sandbox_server
+from membership_helpers import MEMBERS
 
 SHAPE_DB = f"MigrtShapeTest_{RUN}"
 SAMPLE = pathlib.Path(__file__).parents[2] / "corpus" / "sample"
@@ -266,18 +267,18 @@ def test_the_command_line_takes_the_sandbox(engagement, tmp_path, capsys):
 
 # ---------------------------------------------------------------- the corpus
 
-# What SQL Server describes on the real corpus databases that the sandbox, recreating the catalog
-# alone, does not. Full-text search is manual work by an earlier decision (spec section 6); a
-# natively compiled procedure needs memory-optimized tables and types, which the catalog does not
-# yet hold (issue #103, "Memory-optimized tables, types and natively compiled procedures").
-CORPUS_GAPS = {
-    "AdventureWorks2022.dbo.uspSearchCandidateResumes": "full-text search, which is manual work",
-    "WideWorldImporters.Website.RecordColdRoomTemperatures": "error 41323",
-}
+# On the development corpus the sandbox, recreating the catalog alone, describes every procedure SQL Server describes on the
+# real databases. What it cannot describe anywhere (full-text search; natively compiled procedures, issue #103) has to say
+# why. No held-out artefact is named or counted here (issue #38).
 CORPUS = ("RetailSample", "AdventureWorks2022", "WideWorldImporters")
+DEVELOPMENT_DESCRIBED = 32         # of the development corpus's procedures, on the real databases and in the sandbox
 
 
-def test_on_the_corpus_39_of_69_procedures_are_described_and_the_two_gaps_are_named(engagement):
+def development(identities) -> set[str]:
+    return {i for i in identities if MEMBERS.within(i, "development")}
+
+
+def test_the_sandbox_describes_what_sql_server_describes_and_says_why_for_every_procedure_it_does_not(engagement):
     snapshot = engine.extract(engagement, sandbox_server(databases=CORPUS), sandbox=sandbox())
 
     procedures = [o for o in snapshot.objects if o.kind == "procedure"]
@@ -292,12 +293,23 @@ def test_on_the_corpus_39_of_69_procedures_are_described_and_the_two_gaps_are_na
                     "sys.dm_exec_describe_first_result_set_for_object(o.object_id, 0)) AS d "
                     "WHERE o.type = 'P' AND o.is_ms_shipped = 0 AND d.error_number IS NULL"):
                 real.add(f"{database}.{r['sn']}.{r['n']}")
-    assert (len(real), len(procedures)) == (41, 69)
-    assert real - described == set(CORPUS_GAPS) and described <= real
-    assert len(described) == 39
-    for identity, why in CORPUS_GAPS.items():
-        assert why in unavailable(snapshot, identity), identity
-    assert engine.extraction_findings(snapshot)["result_shapes"]["procedures"] == {"total": 69, "described": 39}
+    expected = sum(e["type"] == "stored_procedure" and e["set"] != "release_hold_out" for e in MEMBERS.entries)
+    # The development sets are made first, and asserted on alone: a failing assert prints what it is made from.
+    listed, ours, there = (development(found) for found in ({o.identity for o in procedures}, described, real))
+    count_listed = len(listed)
+    assert count_listed == expected
+    missed = there - ours
+    assert missed == set()
+    only_here = MEMBERS.shown({i: "described in the sandbox but not by SQL Server" for i in described - real})
+    assert only_here == {}
+    count_described = len(ours)
+    assert count_described == DEVELOPMENT_DESCRIBED
+    silent = MEMBERS.shown({o.identity: "no result shape and no reason" for o in procedures
+                            if o.identity not in described and not o.has_fact("result_shape_unavailable")})
+    assert silent == {}
+    findings_add_up = engine.extraction_findings(snapshot)["result_shapes"]["procedures"] == {
+        "total": len(procedures), "described": len(described)}
+    assert findings_add_up, "the findings' totals of described procedures do not match the snapshot's"
     assert scratch_databases() == []
 
 

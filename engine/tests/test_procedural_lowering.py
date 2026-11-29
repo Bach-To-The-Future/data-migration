@@ -10,6 +10,7 @@ from migrt.core import checker
 from migrt.sources.sqlserver import lowering
 
 from lowering_helpers import lower_text, of_kind, parameter
+from membership_helpers import MEMBERS
 
 PROC = "CREATE PROCEDURE sales.uspTest {params} AS BEGIN\n{body}\nEND"
 
@@ -455,11 +456,12 @@ def test_the_checker_passes_on_every_corpus_procedure_and_trigger_or_reports_wha
     assert len(modules) == 82
     failures = {}
     for module in modules:
-        artefact, reader = lower_module(corpus_snapshot, module)
-        findings = checked(artefact, reader)
+        with MEMBERS.withheld(module.identity):
+            artefact, reader = lower_module(corpus_snapshot, module)
+            findings = checked(artefact, reader)
         if findings:
             failures[module.identity] = [f"{f.node_id}: {f.message}" for f in findings]
-    assert failures == {}
+    assert MEMBERS.shown(failures) == {}
 
 
 def test_every_corpus_batch_lowers_and_passes_the_checker(corpus_snapshot):
@@ -487,22 +489,24 @@ def test_an_artefact_made_only_of_these_constructs_lowers_with_no_statement_kept
     gaps = {}
     lowered_clean = []
     for module in procedural_modules(corpus_snapshot):
-        artefact, reader = lower_module(corpus_snapshot, module)
-        database = module.identity.split(".")[0]
-        parsed = parser.parse(module.identity, reader.value(module.identity, "source_text"),
-                              reader.value(database, "compatibility_level", "sqlserver"), True)
-        kinds = set()
-        parser.walk(parsed.tree, lambda f: kinds.add(str(f.GetType().Name)) if str(f.GetType().Name).endswith("Statement") else None)
-        if not kinds <= THIS_TICKET:
-            continue
-        kept = [n for n in of_kind(artefact, "opaque_fragment") if n.role in scopes.STATEMENT_ROLES]
+        with MEMBERS.withheld(module.identity):
+            artefact, reader = lower_module(corpus_snapshot, module)
+            database = module.identity.split(".")[0]
+            parsed = parser.parse(module.identity, reader.value(module.identity, "source_text"),
+                                  reader.value(database, "compatibility_level", "sqlserver"), True)
+            kinds = set()
+            parser.walk(parsed.tree, lambda f: kinds.add(str(f.GetType().Name)) if str(f.GetType().Name).endswith("Statement") else None)
+            if not kinds <= THIS_TICKET:
+                continue
+            kept = [n for n in of_kind(artefact, "opaque_fragment") if n.role in scopes.STATEMENT_ROLES]
         mine = [n.attrs["reason"] for n in kept if not any(d in n.attrs["reason"] for d in DEFERRED_ELSEWHERE)]
         if mine:
             gaps[module.identity] = mine
         if not kept:
             lowered_clean.append(module.identity)
-    assert gaps == {}
-    assert len(lowered_clean) >= 10
+    assert MEMBERS.shown(gaps) == {}
+    enough_lower_clean = len(lowered_clean) >= 10
+    assert enough_lower_clean
 
 
 # ---------------------------------------------------------------- review follow-ups

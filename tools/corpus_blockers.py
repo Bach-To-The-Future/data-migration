@@ -1,6 +1,10 @@
 """How far the corpus procedures and triggers are from generating whole: the numbers every ticket report quotes before and after.
 
-For each procedure and trigger of the three corpus databases it generates the artefact and lists what still stops it, and
+It measures the **development corpus**: the release hold-out is never generated, and nothing is printed about it (issue #38,
+ADR 0027). Only `--release-review` reaches the hold-out, for release reviewers: what it prints goes in no ticket, pull
+request or CI log.
+
+For each procedure and trigger of the development corpus it generates the artefact and lists what still stops it, and
 prints:
 
 - the root blockers remaining: one for each (procedure, kind of construct) pair, with the cascades collapsed (a statement the
@@ -9,7 +13,9 @@ prints:
 - the procedures with at most 1 and at most 3 blockers left, and how many generate whole, against the ceiling (a
   procedure with dynamic SQL or a schema change is manual work for good, so it is never whole);
 - the table by waiting ticket: the procedures each ticket stops, and the ones it is the only remaining ticket for;
-- with `--full`, the table by kind of construct and the table by procedure.
+- with `--full`, the table by kind of construct and the table by procedure;
+- for the benchmark half, how many artefacts of each converted type (views, functions, procedures, triggers and batch
+  scripts) generate whole: counts only, the early proxy for the first experiment's precondition (issue #73).
 
 Each artefact is generated with the project it belongs to, as a run does: a read of a corpus view and a call to a corpus function are
 imports, so they do not count as blockers (`--alone` measures every artefact by itself, as the tool first did).
@@ -21,8 +27,11 @@ are fixed, and the total can rise.
     run in the sandbox toolbox (it extracts the corpus from the sandbox SQL Server):
         docker compose -f sandbox/docker-compose.yml --profile tools run --no-deps --rm -T tools \\
             python tools/corpus_blockers.py [--full] [--alone] [--json before.json] [--compare before.json]
+                [--release-review {hold-out,all}]
 
-`--json PATH` writes the measurement; `--compare PATH` prints each headline number against an earlier one. A ticket report
+`--json PATH` writes the measurement; `--compare PATH` prints each headline number against an earlier one, cut to the same
+artefacts (an earlier measurement of the whole corpus is cut to the development corpus, or the difference between the two
+would be the hold-out's figures). A ticket report
 quotes the output before and after, and `engine/tests/test_corpus_blockers.py` pins the numbers.
 """
 from __future__ import annotations
@@ -36,6 +45,14 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "corpus" / "tools"))
+import membership                                                       # noqa: E402  (found on the path just added)
+
+BATCHES = ROOT / "corpus" / "sample" / "artefacts" / "batches"
+BATCH_DATABASE = "RetailSample"
+CONVERTED_TYPES = ("view", "function", "stored_procedure", "trigger", "batch")       # the manifest's words
+MEASURED = {"development": "the development corpus (the release hold-out is left out)", "hold-out": "the release hold-out",
+            "all": "the whole corpus, with the release hold-out"}
 DATABASES = ["RetailSample", "AdventureWorks2022", "WideWorldImporters"]
 FOR_GOOD = frozenset({"dynamic_sql_execution", "schema_change"})      # manual work for good: such a procedure is never whole
 NO_TICKET = "none"
@@ -43,10 +60,16 @@ CAVEAT = ("caveat: lower bound. A statement reports only its first failure, so a
           "deeper construct) shows up when the shallower ones are fixed, and the total can rise.")
 
 
+class MeasurementError(Exception):
+    pass
+
+
 @dataclasses.dataclass(frozen=True)
 class Measurement:
     blockers: dict[str, frozenset[str]]      # procedure or trigger -> the kinds of construct that still stop it
     tickets: dict[str, tuple[str, ...]]      # kind -> the tickets it waits for (`none` where no ticket has taken it)
+    scope: str = "development"               # whose artefacts these are (membership.SCOPES)
+    benchmark: dict[str, tuple[int, int]] | None = None    # converted type -> (whole, all) in the benchmark half
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,9 +126,30 @@ def headline(s: Summary) -> list[str]:
             f"whole: {s.whole} of {s.procedures} (ceiling {s.ceiling}: the rest hold dynamic SQL or a schema change)"]
 
 
+def benchmark_whole(whole: dict[str, bool], members) -> dict[str, tuple[int, int]]:
+    """How many artefacts of each converted type in the benchmark half generate whole, of how many there are. Every one of them
+    has to have been generated: one that was not is an error, never counted as not whole."""
+    found = {membership.name_of(members.entry_of(identity)).casefold(): is_whole for identity, is_whole in whole.items()}
+    expected = [e for e in members.entries if e["set"] == membership.BENCHMARK and e["type"] in CONVERTED_TYPES]
+    missing = sum(membership.name_of(e).casefold() not in found for e in expected)
+    if missing:
+        raise MeasurementError(f"{missing} artefact(s) of the benchmark half were not generated")
+    return {t: (sum(found[membership.name_of(e).casefold()] for e in expected if e["type"] == t),
+                sum(e["type"] == t for e in expected)) for t in CONVERTED_TYPES}
+
+
+def proxy_lines(benchmark: dict[str, tuple[int, int]]) -> list[str]:
+    return ["Benchmark half: whole artefacts by converted type (the early proxy for #73; counts only)", "",
+            "| type | whole | of |", "|---|---|---|",
+            *[f"| {t} | {benchmark[t][0]} | {benchmark[t][1]} |" for t in CONVERTED_TYPES if t in benchmark],
+            f"| all converted types | {sum(w for w, _ in benchmark.values())} | {sum(n for _, n in benchmark.values())} |"]
+
+
 def report(m: Measurement, *, full: bool = False) -> str:
     s = summarise(m)
-    lines = [*headline(s), "", CAVEAT, "", "By waiting ticket", "",
+    banner = [] if m.scope == "development" else [membership.RELEASE_REVIEW_BANNER, ""]
+    proxy = [] if m.benchmark is None else ["", *proxy_lines(m.benchmark)]
+    lines = [*banner, *headline(s), f"measured: {MEASURED[m.scope]}", *proxy, "", CAVEAT, "", "By waiting ticket", "",
              "| ticket | procedures it stops | only remaining ticket for |", "|---|---|---|"]
     lines += [f"| {r.ticket} | {r.procedures} | {r.only} |" for r in s.by_ticket]
     if full:
@@ -118,7 +162,20 @@ def report(m: Measurement, *, full: bool = False) -> str:
     return "\n".join(lines) + "\n"
 
 
+def on_the_basis_of(before: Measurement, scope: str, members) -> Measurement:
+    """An earlier measurement as one of the same artefacts as a measurement of `scope`. One of the whole corpus can be cut to any
+    scope; otherwise the two have to be of the same one."""
+    if before.scope == scope:
+        return before
+    if before.scope != "all":
+        raise MeasurementError(f"the two measurements are of different artefacts: {before.scope} and {scope}")
+    kept = {p: k for p, k in before.blockers.items() if members.within(p, scope)}
+    return Measurement(kept, before.tickets, scope)
+
+
 def compare(before: Measurement, after: Measurement) -> str:
+    if before.scope != after.scope:
+        raise MeasurementError(f"the two measurements are of different artefacts: {before.scope} and {after.scope}")
     a, b = summarise(before), summarise(after)
     pairs = [("root blockers remaining", a.root_blockers, b.root_blockers),
              ("procedures with at most 1 left", a.at_most_1, b.at_most_1),
@@ -146,41 +203,66 @@ def blockers_of(artefact, generated) -> set[str]:
     return kinds
 
 
-def measure(snapshot, project: bool = True) -> Measurement:
-    """Generate every procedure and trigger of a corpus snapshot, as the engine does, and list what stops each. With `project`, each
-    one is generated with the others that a run generates, so a view or a function it reads or calls is an import."""
+def extract_corpus():
+    """The three corpus databases from the sandbox SQL Server, with the sample's batch scripts from their folder."""
+    sys.path[:0] = [str(ROOT / "engine" / "src")]
+    from migrt.sources.sqlserver import extractor, folders
+
+    address = extractor.ServerAddress(os.environ.get("MSSQL_HOST", "sqlserver"), 1433, "migration_extractor",
+                                      os.environ["MIGRT_EXTRACTOR_PASSWORD"])
+    return extractor.extract(address, DATABASES, folder_inputs=(folders.FolderInput(BATCHES, BATCH_DATABASE),))
+
+
+def measure(snapshot, project: bool = True, scope: str = "development", members=None) -> Measurement:
+    """Generate every procedure and trigger of a corpus snapshot that is in `scope`, as the engine does, and list what stops each.
+    With `project`, each one is generated with the others that a run generates, so a view or a function it reads or calls is an
+    import: the project holds every artefact, but nothing outside `scope` is generated. A measurement of the development corpus
+    also generates every converted artefact of its benchmark half, and counts the whole ones (the snapshot needs the batch
+    scripts: `extract_corpus`)."""
+    members = members or membership.Membership.load()
     sys.path[:0] = [str(ROOT / "engine" / "src"), str(ROOT / "engine" / "tests")]
     from generation_helpers import names_for         # the recorded name rules for a snapshot, with no control database
 
     from migrt import engine
     from migrt.core.catalog import CatalogReader
     from migrt.core.differences import Catalogue
-    from migrt.sources.sqlserver import differences as source_differences, extractor, lowering, names, statement_effects
+    from migrt.sources.sqlserver import differences as source_differences, lowering, names, statement_effects
     from migrt.targets.pyspark import differences as target_differences, generator, untranslatable
 
     reader = CatalogReader(snapshot, names.resolve)
     catalogue = Catalogue(source_differences.half(), target_differences.half())
-    from migrt.sources.sqlserver import parser
-
     in_project = {o.identity: o.kind for o in snapshot.objects if o.kind in engine.GENERATED_KINDS
                   and reader.value(o.identity, "extractable")} if project else {}
     closing = engine.closing_calls(snapshot, in_project)
-    blockers: dict[str, frozenset[str]] = {}
-    waits: dict[str, set[str]] = collections.defaultdict(set)
-    for o in sorted((o for o in snapshot.objects if o.kind in ("procedure", "trigger")), key=lambda o: o.identity):
-        if not reader.value(o.identity, "extractable"):
-            continue
-        database = o.identity.split(".", 1)[0]
-        parsed = parser.parse(o.identity, reader.value(o.identity, "source_text"),
-                              reader.value(database, "compatibility_level", extractor.SOURCE),
-                              reader.value(o.identity, "quoted_identifier", extractor.SOURCE))
-        artefact = lowering.lower_artefact(reader, o.identity, parsed)
+
+    def build(o):
+        artefact = lowering.lower_source_with_tree(reader, o.identity)[0]
         dependencies = generator.Dependencies(
             kinds={dep: reader.kind_of(dep) for dep in artefact.dependencies if snapshot.has(dep)},
             generated={i for i, k in in_project.items() if k in engine.CALLABLE_KINDS and i != o.identity},
             closing=closing.get(o.identity, frozenset()))
-        generated = generator.generate(artefact, snapshot.id, "0.0.0", catalogue, names_for(snapshot, {o.identity: o.kind}),
-                                       dependencies, statement_effects.effect)
+        return artefact, generator.generate(artefact, snapshot.id, "0.0.0", catalogue,
+                                            names_for(snapshot, {o.identity: o.kind}), dependencies, statement_effects.effect)
+
+    artefacts = sorted((o for o in snapshot.objects if o.kind in engine.GENERATED_KINDS), key=lambda o: o.identity)
+    blockers: dict[str, frozenset[str]] = {}
+    waits: dict[str, set[str]] = collections.defaultdict(set)
+    whole: dict[str, bool] = {}
+    for o in artefacts:
+        measured = o.kind in ("procedure", "trigger") and members.within(o.identity, scope)
+        proxied = scope == "development" and members.set_of(o.identity) == membership.BENCHMARK
+        if not measured and not proxied:
+            continue
+        if o.kind != "query_batch" and not reader.value(o.identity, "extractable"):
+            if proxied:
+                whole[o.identity] = False           # it is manual work, so it is not whole
+            continue
+        with members.withheld(o.identity):
+            artefact, generated = build(o)
+        if proxied:
+            whole[o.identity] = not generated.manual_items
+        if not measured:
+            continue
         found = blockers_of(artefact, generated)
         blockers[o.identity] = frozenset(found)
         nodes = {n.id: n for n in artefact.nodes()}
@@ -191,38 +273,44 @@ def measure(snapshot, project: bool = True) -> Measurement:
     for kind in {k for kinds in blockers.values() for k in kinds}:
         known = set(waits.get(kind, ())) or set(untranslatable.waits_for_kind(kind, handled))
         tickets[kind] = tuple(sorted(known)) or (NO_TICKET,)
-    return Measurement(blockers, tickets)
+    return Measurement(blockers, tickets, scope, benchmark_whole(whole, members) if scope == "development" else None)
 
 
 def to_json(m: Measurement) -> str:
     return json.dumps({"blockers": {p: sorted(k) for p, k in sorted(m.blockers.items())},
-                       "tickets": {k: list(t) for k, t in sorted(m.tickets.items())}}, indent=1, sort_keys=True)
+                       "tickets": {k: list(t) for k, t in sorted(m.tickets.items())},
+                       "scope": m.scope, "benchmark": m.benchmark}, indent=1, sort_keys=True)
 
 
 def from_json(text: str) -> Measurement:
     data = json.loads(text)
-    return Measurement({p: frozenset(k) for p, k in data["blockers"].items()}, {k: tuple(t) for k, t in data["tickets"].items()})
+    benchmark = data.get("benchmark")
+    return Measurement({p: frozenset(k) for p, k in data["blockers"].items()}, {k: tuple(t) for k, t in data["tickets"].items()},
+                       data.get("scope", "all"),        # a file that does not say was written when everything was measured
+                       None if benchmark is None else {t: (v[0], v[1]) for t, v in benchmark.items()})
 
 
-def main(argv: list[str] | None = None) -> int:
+def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
     parser.add_argument("--full", action="store_true", help="also print the tables by kind and by procedure")
     parser.add_argument("--alone", action="store_true", help="generate each artefact by itself, not with the project it belongs to")
     parser.add_argument("--json", type=pathlib.Path, help="write the measurement here")
     parser.add_argument("--compare", type=pathlib.Path, help="print the headline numbers against an earlier --json file")
-    args = parser.parse_args(argv)
+    parser.add_argument("--release-review", choices=membership.RELEASE_REVIEW_SCOPES,
+                        help="release reviewers only: measure the release hold-out, or the whole corpus")
+    return parser.parse_args(argv)
 
-    sys.path[:0] = [str(ROOT / "engine" / "src")]
-    from migrt.sources.sqlserver import extractor
 
-    address = extractor.ServerAddress(os.environ.get("MSSQL_HOST", "sqlserver"), 1433, "migration_extractor",
-                                      os.environ["MIGRT_EXTRACTOR_PASSWORD"])
-    measured = measure(extractor.extract(address, DATABASES), project=not args.alone)
+def main(argv: list[str] | None = None) -> int:
+    args = arguments(argv)
+    members = membership.Membership.load()
+    measured = measure(extract_corpus(), project=not args.alone, scope=args.release_review or "development", members=members)
     if args.json:
         args.json.write_text(to_json(measured) + "\n", encoding="utf-8")
     print(report(measured, full=args.full), end="")
     if args.compare:
-        print("\nAgainst " + str(args.compare) + "\n\n" + compare(from_json(args.compare.read_text(encoding="utf-8")), measured), end="")
+        earlier = on_the_basis_of(from_json(args.compare.read_text(encoding="utf-8")), measured.scope, members)
+        print("\nAgainst " + str(args.compare) + "\n\n" + compare(earlier, measured), end="")
     return 0
 
 
