@@ -170,6 +170,10 @@ _Avoid_: Summary, executive report
 The complete report for engineers: every item that is not clean, worst first, every register, and every artefact with all its evidence.
 _Avoid_: Technical appendix
 
+**Whole**:
+Said of an artefact whose conversion holds no manual work. It says nothing about whether the conversion is right: only reconciliation does that.
+_Avoid_: Converted, complete
+
 **Flagged fragment**:
 A piece of target code the report singles out for review, either because an LLM produced it or because it uses the escape hatch.
 
