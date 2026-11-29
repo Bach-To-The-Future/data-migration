@@ -5,9 +5,12 @@ The capture half runs in the sandbox toolbox against the corpus; it is checked b
 (see engine/README.md).
 """
 import importlib.util
+import json
 import pathlib
 
 import pytest
+
+from membership_helpers import membership
 
 TOOL = pathlib.Path(__file__).resolve().parents[2] / "tools" / "generation_snapshot.py"
 spec = importlib.util.spec_from_file_location("generation_snapshot", TOOL)
@@ -84,3 +87,53 @@ def test_an_empty_capture_is_not_the_same_as_another_empty_one(tmp_path):
     b = capture(tmp_path / "b", {})
 
     assert snapshot.main(["compare", str(a), str(b)]) == 1
+
+
+# ---------------------------------------------------------------- the development corpus is what is captured (issue #38)
+
+def some_members():
+    return membership.Membership([{"corpus": "public", "database": "Db", "type": "view", "name": f"dbo.{n}", "set": s}
+                                  for n, s in (("held", membership.HOLD_OUT), ("tuned", membership.TUNING))])
+
+
+@pytest.mark.parametrize("scope, expected", [("development", ["Db.dbo.tuned"]), ("hold-out", ["Db.dbo.held"]),
+                                             ("all", ["Db.dbo.held", "Db.dbo.tuned"])])
+def test_a_capture_takes_the_artefacts_of_its_scope(scope, expected):
+    assert snapshot.chosen(["Db.dbo.held", "Db.dbo.tuned"], some_members(), scope) == expected
+
+
+def test_only_the_release_review_option_captures_the_hold_out():
+    assert snapshot.arguments(["capture", "out"]).release_review is None
+    assert snapshot.arguments(["capture", "out", "--release-review", "all"]).release_review == "all"
+    with pytest.raises(SystemExit):
+        snapshot.arguments(["capture", "out", "--release-review", "development"])
+
+
+def test_captures_of_different_artefacts_are_not_compared_file_by_file(tmp_path):
+    """An earlier capture of the whole corpus against one of the development corpus would list every held-out artefact."""
+    earlier = capture(tmp_path / "a", {"Db.dbo.held.json": b"{}", "Db.dbo.tuned.json": b"{}"})
+    now = capture(tmp_path / "b", {"Db.dbo.tuned.json": b"{}", snapshot.SCOPE_FILE: b"development\n"})
+
+    [only] = snapshot.compare(earlier, now)
+
+    assert "different artefacts" in only and "held" not in only.replace("hold-out", "")
+
+
+# ---------------------------------------------------------------- a capture that captured nothing is a failure
+
+def test_a_capture_in_which_every_artefact_failed_is_an_error(tmp_path):
+    """Two such captures read the same, so the check would pass while having checked nothing."""
+    with pytest.raises(snapshot.NothingCaptured, match="every one of the 2"):
+        snapshot.require_some_generated({"Db.dbo.a": "error", "Db.dbo.b": "error"})
+    with pytest.raises(snapshot.NothingCaptured, match="no artefact"):
+        snapshot.require_some_generated({})
+    snapshot.require_some_generated({"Db.dbo.a": "error", "Db.dbo.b": "generated"})
+
+
+def test_every_artefact_of_the_development_corpus_is_generated_in_a_capture(tmp_path):
+    """The capture half, against the corpus: it calls into the engine, which can change under it."""
+    snapshot.capture(tmp_path / "capture")
+
+    index = json.loads((tmp_path / "capture" / snapshot.INDEX).read_text(encoding="utf-8"))
+    failed = sum(state != "generated" for state in index.values())
+    assert len(index) > 50 and failed == 0

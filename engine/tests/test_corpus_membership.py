@@ -5,20 +5,16 @@ The rule is tested on made-up artefacts. The committed corpus is checked against
 gives the same sets."""
 import collections
 import hashlib
-import importlib.util
 import json
 import pathlib
-import sys
 
 import pytest
 
+from membership_helpers import MEMBERS, membership
+
+pytest_plugins = ["pytester"]
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MODULE = ROOT / "corpus" / "tools" / "membership.py"
-spec = importlib.util.spec_from_file_location("corpus_membership", MODULE)
-assert spec is not None and spec.loader is not None
-membership = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = membership
-spec.loader.exec_module(membership)
 
 
 def entries(corpus: str, type_: str, count: int, database: str = "Db") -> list[dict]:
@@ -200,3 +196,78 @@ def test_the_corpus_hold_out_is_about_a_third_of_the_public_artefacts():
 
     assert held == {"stored_procedure": 17, "view": 8, "function": 4, "trigger": 3}
     assert not any(e["corpus"] == "sample" and e["set"] == membership.HOLD_OUT for e in manifest())
+
+
+# ---------------------------------------------------------------- nothing used in development reports on a held-out artefact
+
+def named():
+    return filter_of({"Db.sales.uspHeldProcedure": ("stored_procedure", membership.HOLD_OUT),
+                      "Db.sales.Customers": ("view", membership.HOLD_OUT),
+                      "Db.sales.uspTunedProcedure": ("stored_procedure", membership.TUNING)})
+
+
+@pytest.mark.parametrize("text", ["Db.sales.uspHeldProcedure failed", "in SALES.USPHELDPROCEDURE line 3",
+                                  "[sales].[uspHeldProcedure]", "EXEC uspHeldProcedure", "db.sales.customers"])
+def test_text_that_names_a_held_out_artefact_is_recognised(text):
+    assert named().mentions_held_out(text)
+
+
+@pytest.mark.parametrize("text", ["sales.uspTunedProcedure failed", "uspHeldProcedureTwo", "the Customers table",
+                                  "Db.other.Customers", "sales.CustomersArchive"])
+def test_text_that_names_none_is_left_alone(text):
+    """A bare name that could be a table's is searched for only with its schema."""
+    assert not named().mentions_held_out(text)
+
+
+class Report:
+    def __init__(self, longrepr, sections=()):
+        self.longrepr, self.sections = longrepr, list(sections)
+
+
+@pytest.mark.parametrize("report", [Report("assert 0 == 1: Db.sales.uspHeldProcedure has a secret detail"),
+                                    Report("assert False", [("Captured stdout call", "sales.uspHeldProcedure: secret detail")])])
+def test_a_failure_report_that_names_one_is_withheld_whole(report):
+    named().withhold(report)
+
+    assert "withheld" in report.longrepr and report.sections == []
+    assert "secret" not in report.longrepr and "uspHeldProcedure" not in report.longrepr
+
+
+def test_a_failure_report_that_names_none_is_kept():
+    report = Report("assert 0 == 1: sales.uspTunedProcedure", [("Captured stdout call", "detail")])
+
+    named().withhold(report)
+
+    assert report.longrepr == "assert 0 == 1: sales.uspTunedProcedure" and report.sections
+
+
+def test_the_suite_withholds_a_failing_test_s_output_that_names_one(pytester):
+    held = next(e for e in MEMBERS.entries if e["set"] == membership.HOLD_OUT)
+    pytester.makeconftest("import sys\n"
+                          f"sys.path.insert(0, {str(ROOT / 'engine' / 'tests')!r})\n"
+                          "from membership_helpers import pytest_runtest_makereport\n")
+    pytester.makepyfile("def test_fails():\n"
+                        f"    print('printed about {membership.name_of(held)}')\n"
+                        f"    assert False, 'secret detail of {membership.name_of(held)}'\n")
+
+    outcome = pytester.runpytest_subprocess("-p", "no:cacheprovider")
+
+    text = outcome.stdout.str() + outcome.stderr.str()
+    outcome.assert_outcomes(failed=1)
+    assert "withheld" in text
+    assert "secret detail" not in text and not MEMBERS.mentions_held_out(text)
+
+
+def lines_naming_a_held_out_artefact(paths) -> list[str]:
+    """`file:line` for every line that names one. The name is left out: whoever opens the line sees it."""
+    return [f"{path.relative_to(ROOT).as_posix()}:{number}" for path in sorted(paths)
+            for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if MEMBERS.mentions_held_out(line)]
+
+
+def test_no_engine_test_names_a_held_out_artefact():
+    assert lines_naming_a_held_out_artefact((ROOT / "engine" / "tests").rglob("*.py")) == []
+
+
+def test_no_document_about_the_corpus_reports_on_a_held_out_artefact_by_name():
+    assert lines_naming_a_held_out_artefact((ROOT / "docs" / "corpus").rglob("*.md")) == []

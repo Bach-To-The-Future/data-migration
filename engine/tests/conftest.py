@@ -6,6 +6,8 @@ import uuid
 
 import pytest
 
+import membership_helpers
+
 # Sessions working in parallel share one sandbox SQL Server and one Postgres server
 # (docs/agents/worktrees.md). Every scratch database, schema and engagement the tests create
 # carries this run's suffix, so no run drops or reads another's. MIGRT_TEST_RUN fixes it, for
@@ -187,3 +189,7 @@ def duo(spark, support_database):
     yield d
     d.close()
     oracle.close()
+
+
+# No failing test prints anything about the release hold-out: a report that names a held-out artefact is withheld.
+pytest_runtest_makereport = membership_helpers.pytest_runtest_makereport

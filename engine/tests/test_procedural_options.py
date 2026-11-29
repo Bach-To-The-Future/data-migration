@@ -7,6 +7,7 @@ import pytest
 import migrt_spark as lib
 from generation_helpers import generate_text
 from lowering_helpers import parameter
+from membership_helpers import MEMBERS
 from migrt.targets.pyspark import generator, untranslatable
 from test_lowering_corpus import lowered_modules
 from test_generation_corpus import generated
@@ -158,17 +159,20 @@ def test_no_corpus_procedure_or_trigger_is_stopped_by_set_nocount_any_more(corpu
     for identity, artefact, _ in lowered_modules(corpus_snapshot):
         if artefact.artefact_type not in ("procedure", "trigger"):
             continue
-        file, layer1 = generated(corpus_snapshot, artefact, artefact.artefact_type)
-        assert layer1.passed, (identity, layer1.failures)
-        nodes = {n.id: n for n in artefact.nodes()}
-        stopping[identity] = {nodes[m.node].kind for m in file.manual_items}
-        nocount = [nodes[m.node] for m in file.manual_items
-                   if nodes[m.node].kind == "set_session_option" and nodes[m.node].attrs["option"] == "NOCOUNT"]
-        assert nocount == [], identity
+        with MEMBERS.withheld(identity):
+            file, layer1 = generated(corpus_snapshot, artefact, artefact.artefact_type)
+            assert layer1.passed, (identity, layer1.failures)
+            nodes = {n.id: n for n in artefact.nodes()}
+            stopping[identity] = {nodes[m.node].kind for m in file.manual_items}
+            nocount = [nodes[m.node] for m in file.manual_items
+                       if nodes[m.node].kind == "set_session_option" and nodes[m.node].attrs["option"] == "NOCOUNT"]
+            assert nocount == [], identity
     assert len(stopping) >= 50
-    whole = sorted(i for i, kinds in stopping.items() if not kinds)
-    assert whole == WHOLE, (f"the corpus procedures and triggers that generate whole changed: update WHOLE. Now {whole}; "
-                            f"the statement kinds still stopping the rest: {sorted({k for s in stopping.values() for k in s})}")
+    development = {i: kinds for i, kinds in stopping.items() if MEMBERS.within(i, "development")}
+    whole = sorted(i for i, kinds in development.items() if not kinds)       # WHOLE names development artefacts only
+    assert whole == WHOLE, (f"the development corpus's procedures and triggers that generate whole changed: update WHOLE. Now "
+                            f"{whole}; the statement kinds still stopping the rest: "
+                            f"{sorted({k for s in development.values() for k in s})}")
 
 
 # ---------------------------------------------------------------- what each kind waits for

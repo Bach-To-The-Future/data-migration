@@ -24,9 +24,11 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import functools
 import hashlib
 import json
 import pathlib
+import re
 import sys
 
 CORPUS = pathlib.Path(__file__).resolve().parents[1]
@@ -46,6 +48,13 @@ MANIFEST_NOTE = ("Each artefact's set (release_hold_out, or the tuning or benchm
                  "from corpus/membership.json.")
 ABOUT = ("The release hold-out and the two halves of the development corpus, selected once (issue #38, ADR 0027) by the rule "
          "in corpus/tools/membership.py. Do not edit, and do not run the selection again.")
+
+
+# A held-out artefact is searched for in a text by its schema and name. By its bare name too only where that cannot be mistaken
+# for a table or a column: the naming prefixes of routines, views and triggers, and names with an underscore.
+DISTINCT_NAME = re.compile(r"^(usp|ufn|udf|usf|fn|tr[A-Z]|v[A-Z]|[iud]{1,3}[A-Z])|_")
+WITHHELD_REPORT = ("This test failed, and its output names an artefact of the release hold-out, so all of it is withheld "
+                   "(release review only). A failure there is fixed only once it is reproduced on a development artefact.")
 
 
 class MembershipError(Exception):
@@ -126,21 +135,24 @@ class Membership:
 
     def __init__(self, entries: list[dict]):
         self.entries = entries
-        self._sets = {name_of(e).casefold(): e["set"] for e in entries}
-        self._batches = {e["name"].casefold(): e["set"] for e in entries if e["type"] == "batch"}
+        self._named = {name_of(e).casefold(): e for e in entries}
+        self._batches = {e["name"].casefold(): e for e in entries if e["type"] == "batch"}
 
     @classmethod
     def load(cls, manifest: pathlib.Path = MANIFEST) -> Membership:
         return cls(json.loads(manifest.read_text(encoding="utf-8"))["artefacts"])
 
-    def set_of(self, identity: str) -> str:
+    def entry_of(self, identity: str) -> dict:
         if identity.startswith("batch:"):
             found = self._batches.get(pathlib.PurePosixPath(identity[len("batch:"):]).stem.casefold())
         else:
-            found = self._sets.get(identity.casefold())
+            found = self._named.get(identity.casefold())
         if found is None:
             raise MembershipError(f"{identity} is not in the manifest, so its set is unknown")
         return found
+
+    def set_of(self, identity: str) -> str:
+        return self.entry_of(identity)["set"]
 
     def held_out(self, identity: str) -> bool:
         return self.set_of(identity) == HOLD_OUT
@@ -149,6 +161,28 @@ class Membership:
         if scope not in SCOPES:
             raise MembershipError(f"unknown scope {scope!r}")
         return scope == ALL or self.held_out(identity) == (scope == HOLD_OUT_SCOPE)
+
+    @functools.cached_property
+    def _held_out_patterns(self) -> list[re.Pattern]:
+        out = []
+        for e in self.entries:
+            if e["set"] != HOLD_OUT:
+                continue
+            schema, _, name = e["name"].rpartition(".")
+            written = [rf"\[?{re.escape(schema)}\]?\.\[?{re.escape(name)}\]?"] if schema else []
+            if len(name) >= 8 and DISTINCT_NAME.search(name):
+                written.append(re.escape(name))
+            out += [re.compile(rf"(?<![A-Za-z0-9_]){w}(?![A-Za-z0-9_])", re.IGNORECASE) for w in written]
+        return out
+
+    def mentions_held_out(self, text: str) -> bool:
+        return any(p.search(text) for p in self._held_out_patterns)
+
+    def withhold(self, report) -> None:
+        """Take all the detail out of a failing test's report if any of it names a held-out artefact."""
+        text = "\n".join([str(report.longrepr), *(content for _, content in report.sections)])
+        if self.mentions_held_out(text):
+            report.longrepr, report.sections = WITHHELD_REPORT, []
 
     def shown(self, found: dict) -> dict:
         """What a corpus-wide test may print of the failures it found, by identity: the development corpus's as they are, and of

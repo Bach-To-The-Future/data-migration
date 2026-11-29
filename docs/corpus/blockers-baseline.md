@@ -15,6 +15,8 @@ Read the tables with the caveat below, and with these three facts:
 
 Regenerate it with `python tools/corpus_blockers.py --full` in the sandbox toolbox (see the tool's docstring).
 
+**Since the release hold-out was selected ([issue #38](https://github.com/Bach-To-The-Future/data-migration/issues/38)), the table by procedure at the end has rows for the development corpus only.** The totals and the other tables are as measured then, over all 82, before the selection; git history holds the whole file. The tool now measures the development corpus.
+
 ## The measurement
 
 procedures and triggers measured: 82
@@ -120,60 +122,43 @@ By procedure
 | AdventureWorks2022.dbo.uspGetBillOfMaterials | 1 | opaque_fragment |
 | AdventureWorks2022.dbo.uspGetEmployeeManagers | 1 | opaque_fragment |
 | AdventureWorks2022.dbo.uspGetManagerEmployees | 1 | opaque_fragment |
-| AdventureWorks2022.dbo.uspGetWhereUsedProductID | 1 | opaque_fragment |
 | RetailSample.sales.uspGetOrdersByCustomer | 1 | sort |
 | WideWorldImporters.Application.Configuration_ConfigureForEnterpriseEdition | 1 | call_procedure |
 | WideWorldImporters.Sequences.ReseedAllSequences | 1 | call_procedure |
-| WideWorldImporters.Website.SearchForCustomers | 1 | opaque_fragment |
 | WideWorldImporters.Website.SearchForPeople | 1 | opaque_fragment |
 | WideWorldImporters.Website.SearchForStockItems | 1 | opaque_fragment |
 | WideWorldImporters.Website.SearchForStockItemsByTags | 1 | opaque_fragment |
 | WideWorldImporters.Website.SearchForSuppliers | 1 | opaque_fragment |
 | RetailSample.sales.uspSearchOrders | 2 | concat_null_propagating, dynamic_sql_execution |
-| WideWorldImporters.DataLoadSimulation.Configuration_RemoveDataLoadSimulationProcedures | 2 | schema_change, set_abort_on_error |
 | WideWorldImporters.Integration.GetStockHoldingUpdates | 2 | set_abort_on_error, sort |
-| WideWorldImporters.Website.RecordColdRoomTemperatures | 2 | declare_parameter, opaque_fragment |
 | AdventureWorks2022.HumanResources.dEmployee | 3 | raise_error, rollback_transaction, transaction_depth |
-| AdventureWorks2022.HumanResources.uspUpdateEmployeePersonalInfo | 3 | call_procedure, try_catch, update_rows |
 | WideWorldImporters.Application.Configuration_ApplyFullTextIndexing | 3 | dynamic_sql_execution, emit_message, opaque_fragment |
 | WideWorldImporters.DataLoadSimulation.ReactivateTemporalTablesAfterDataLoad | 3 | call_procedure, opaque_fragment, schema_change |
 | WideWorldImporters.Integration.GetMovementUpdates | 3 | convert, set_abort_on_error, sort |
 | WideWorldImporters.Integration.GetPurchaseUpdates | 3 | convert, set_abort_on_error, sort |
 | WideWorldImporters.Integration.GetSaleUpdates | 3 | convert, set_abort_on_error, sort |
 | AdventureWorks2022.HumanResources.uspUpdateEmployeeLogin | 4 | call_procedure, declare_parameter, try_catch, update_rows |
-| AdventureWorks2022.dbo.uspPrintError | 4 | concat_null_propagating, convert, emit_message, error_field |
 | RetailSample.sales.trOrderLine_MaintainTotal | 4 | named_query, read_changed_rows, union, update_rows |
 | RetailSample.sales.trOrder_AuditStatus | 4 | exists, insert_rows, opaque_fragment, read_changed_rows |
 | WideWorldImporters.DataLoadSimulation.Configuration_ApplyDataLoadSimulationProcedures | 4 | call_procedure, dynamic_sql_execution, opaque_fragment, set_abort_on_error |
 | WideWorldImporters.DataLoadSimulation.DeactivateTemporalTablesBeforeDataLoad | 4 | call_procedure, dynamic_sql_execution, opaque_fragment, schema_change |
 | WideWorldImporters.Integration.GetTransactionUpdates | 4 | convert, first_non_null, set_abort_on_error, union |
 | AdventureWorks2022.Purchasing.iPurchaseOrderDetail | 5 | call_procedure, opaque_fragment, rollback_transaction, transaction_depth, try_catch |
-| AdventureWorks2022.Purchasing.uPurchaseOrderDetail | 5 | call_procedure, opaque_fragment, rollback_transaction, transaction_depth, try_catch |
 | AdventureWorks2022.Purchasing.uPurchaseOrderHeader | 5 | call_procedure, opaque_fragment, rollback_transaction, transaction_depth, try_catch |
-| AdventureWorks2022.Sales.iduSalesOrderDetail | 5 | call_procedure, opaque_fragment, rollback_transaction, transaction_depth, try_catch |
-| AdventureWorks2022.Sales.uSalesOrderHeader | 5 | call_procedure, opaque_fragment, rollback_transaction, transaction_depth, try_catch |
-| AdventureWorks2022.dbo.uspSearchCandidateResumes | 5 | assign_from_rows, concat_null_propagating, implicit_convert, opaque_fragment, read_values |
 | RetailSample.ref.trCustomer_SoftDelete | 5 | current_time, delete_rows, exists, read_changed_rows, update_rows |
 | WideWorldImporters.Application.Configuration_RemoveRowLevelSecurity | 5 | dynamic_sql_execution, emit_message, raise_error, set_abort_on_error, try_catch |
 | WideWorldImporters.Integration.GetOrderUpdates | 5 | convert, decimal_divide, round, set_abort_on_error, sort |
-| WideWorldImporters.Sequences.ReseedSequenceBeyondTableValues | 5 | create_temp_table, drop_temp_table, dynamic_sql_execution, opaque_fragment, scalar_query |
-| WideWorldImporters.Website.ChangePassword | 5 | emit_message, negate, opaque_fragment, raise_error, set_abort_on_error |
 | RetailSample.audit.uspLogError | 6 | error_field, insert_rows, negate, read_values, rollback_transaction, transaction_state |
-| WideWorldImporters.Application.Configuration_ApplyPartitioning | 6 | begin_transaction, commit_transaction, dynamic_sql_execution, emit_message, opaque_fragment, set_abort_on_error |
-| WideWorldImporters.Application.Configuration_ApplyRowLevelSecurity | 6 | dynamic_sql_execution, emit_message, error_field, raise_error, set_abort_on_error, try_catch |
 | AdventureWorks2022.Production.iWorkOrder | 7 | call_procedure, current_time, insert_rows, read_changed_rows, rollback_transaction, transaction_depth, try_catch |
 | AdventureWorks2022.Purchasing.dVendor | 7 | assign_from_rows, call_procedure, raise_error, read_changed_rows, rollback_transaction, transaction_depth, try_catch |
 | WideWorldImporters.Application.AddRoleMemberIfNonexistent | 7 | concat_null_propagating, dynamic_sql_execution, emit_message, opaque_fragment, rethrow, set_abort_on_error, try_catch |
 | WideWorldImporters.Application.Configuration_ApplyAuditing | 7 | dynamic_sql_execution, emit_message, implicit_convert, opaque_fragment, rethrow, set_abort_on_error, try_catch |
-| WideWorldImporters.Application.Configuration_EnableInMemory | 7 | concat_null_propagating, dynamic_sql_execution, emit_message, opaque_fragment, rethrow, set_abort_on_error, try_catch |
 | WideWorldImporters.Application.Configuration_RemoveAuditing | 7 | dynamic_sql_execution, emit_message, implicit_convert, opaque_fragment, rethrow, set_abort_on_error, try_catch |
 | WideWorldImporters.Application.CreateRoleIfNonexistent | 7 | concat_null_propagating, dynamic_sql_execution, emit_message, opaque_fragment, rethrow, set_abort_on_error, try_catch |
 | WideWorldImporters.Website.ActivateWebsiteLogon | 7 | emit_message, negate, opaque_fragment, raise_error, scalar_query, set_abort_on_error, update_rows |
 | AdventureWorks2022.Production.uWorkOrder | 8 | call_procedure, current_time, insert_rows, opaque_fragment, read_changed_rows, rollback_transaction, transaction_depth, try_catch |
 | RetailSample.sales.uspTransferStock | 8 | assign_from_rows, begin_transaction, commit_transaction, insert_rows, negate, read_values, rollback_transaction, update_rows |
 | RetailSample.sales.uspUpdateOrderStatus | 8 | current_time, declare_row_set_variable, in_list, raise_error, read_changed_rows, read_table, return_changed_rows, update_rows |
-| WideWorldImporters.DataLoadSimulation.PopulateDataToCurrentDate | 8 | call_procedure, convert, current_time, date_add, first_non_null, negate, opaque_fragment, scalar_query |
-| AdventureWorks2022.HumanResources.uspUpdateEmployeeHireInfo | 9 | begin_transaction, call_procedure, commit_transaction, insert_rows, read_values, rollback_transaction, transaction_depth, try_catch, update_rows |
 | AdventureWorks2022.dbo.uspLogError | 9 | call_procedure, concat_null_propagating, emit_message, error_field, last_identity, negate, opaque_fragment, transaction_state, try_catch |
 | RetailSample.stg.uspLoadCustomerBatch | 9 | assign_from_rows, begin_transaction, commit_transaction, declare_label, insert_rows, jump, read_values, rollback_transaction, set_abort_on_error |
 | RetailSample.stg.uspPurgeStaging | 9 | close_cursor, deallocate_cursor, declare_cursor, dynamic_sql_execution, fetch_cursor, fetch_status, implicit_convert, opaque_fragment, open_cursor |
@@ -188,13 +173,10 @@ By procedure
 | WideWorldImporters.Website.InsertCustomerOrders | 14 | begin_transaction, commit_transaction, current_time, declare_parameter, declare_row_set_variable, emit_message, insert_rows, negate, opaque_fragment, rethrow, rollback_transaction, set_abort_on_error, transaction_state, try_catch |
 | RetailSample.sales.uspCancelOrder | 15 | begin_transaction, call_procedure, commit_transaction, concat_null_propagating, left_part, named_query, rethrow, rollback_to_save_point, rollback_transaction, save_point, transaction_depth, transaction_state, trim, try_catch, update_rows |
 | RetailSample.sales.uspCloseStaleOrders | 16 | assign_from_rows, close_cursor, concat_null_propagating, convert, date_diff_boundaries, deallocate_cursor, declare_cursor, emit_message, fetch_cursor, fetch_status, implicit_convert, in_list, open_cursor, read_values, sort, update_rows |
-| WideWorldImporters.Integration.GetCityUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
 | WideWorldImporters.Integration.GetCustomerUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
 | WideWorldImporters.Integration.GetEmployeeUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
-| WideWorldImporters.Integration.GetPaymentMethodUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
 | WideWorldImporters.Integration.GetStockItemUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
 | WideWorldImporters.Integration.GetSupplierUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
-| WideWorldImporters.Integration.GetTransactionTypeUpdates | 16 | close_cursor, create_temp_table, deallocate_cursor, declare_cursor, drop_temp_table, fetch_cursor, fetch_status, first_non_null, implicit_convert, opaque_fragment, open_cursor, scalar_query, set_abort_on_error, sort, union, update_rows |
 | RetailSample.sales.uspArchiveOrders | 17 | begin_transaction, call_procedure, commit_transaction, current_time, declare_row_set_variable, delete_rows, insert_rows, limit, read_changed_rows, read_values, return_changed_rows, rollback_to_save_point, save_point, sort, transaction_depth, transaction_state, try_catch |
 | RetailSample.sales.uspCreateOrder | 17 | assign_from_rows, begin_transaction, call_procedure, commit_transaction, current_time, declare_parameter, insert_rows, last_identity, raise_error, read_values, rethrow, rollback_transaction, scalar_query, set_abort_on_error, transaction_depth, try_catch, update_rows |
 | WideWorldImporters.Website.InvoiceCustomerOrders | 22 | begin_transaction, commit_transaction, concat_null_propagating, current_time, decimal_divide, declare_parameter, declare_row_set_variable, emit_message, exists, first_non_null, insert_rows, negate, opaque_fragment, raise_error, rethrow, rollback_transaction, round, scalar_query, set_abort_on_error, sort, transaction_state, try_catch |
