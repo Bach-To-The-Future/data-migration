@@ -1,0 +1,4 @@
+{
+  "about": "The artefacts tools/generation_snapshot.py may fail to generate. Any other failure makes a capture a failed one. Each entry is keyed by the artefact's catalog identity and gives `error` (text the error message contains) and `why` (why it is expected). An entry whose artefact generates must be removed.",
+  "expected_failures": {}
+}
