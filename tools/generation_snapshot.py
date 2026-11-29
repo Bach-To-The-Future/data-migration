@@ -13,9 +13,16 @@ the layer-1 result and the artefact's entry in the report data; or, for an artef
     compare   needs only the standard library, so it runs anywhere:
         python tools/generation_snapshot.py compare .snapshots/before .snapshots/after
 
-`compare` exits 0 if the two directories hold the same files with the same bytes, and 1 otherwise, naming every file
-that differs, is missing from one side or exists only in the other. An empty capture is a failure: it means the run
-captured nothing. Capture twice on the same code and compare to check the capture itself is deterministic.
+**A capture in which an artefact failed to generate is a failed capture**, unless the failure is one of the expected ones
+recorded in `generation_snapshot_expected_failures.json` with the error it gives. So is one that holds nothing, one in
+which every artefact failed (expected or not), one in which a recorded failure now generates, and one that did not
+finish. `capture` says so and exits 1, keeping what it wrote so the errors can be read. A capture starts in an empty
+directory.
+
+`compare` exits 0 if the two directories hold the same files with the same bytes, 1 otherwise, naming every file that
+differs, is missing from one side or exists only in the other, and 2 if it refuses to compare: either side is a failed
+capture, or the two hold different artefacts. Two captures of errors read the same whatever generation does, so they are
+never called identical. Capture twice on the same code and compare to check the capture itself is deterministic.
 """
 from __future__ import annotations
 
@@ -33,19 +40,57 @@ import membership                                                       # noqa: 
 SCOPE_FILE = "scope.txt"          # in each capture: whose artefacts it holds
 DATABASES = ["RetailSample", "AdventureWorks2022", "WideWorldImporters"]
 INDEX = "index.json"
+EXPECTED = ROOT / "tools" / "generation_snapshot_expected_failures.json"
 SHOWN_LINES = 12          # lines of a text difference shown per file
+SHOWN_ERROR = 300         # characters of an unexpected error shown per artefact
 
 
-class NothingCaptured(Exception):
+class CaptureFailed(Exception):
     pass
 
 
-def require_some_generated(index: dict[str, str]) -> None:
-    """A capture with nothing generated in it is a failure: two of them read the same, whatever generation does."""
+class CaptureRefused(Exception):
+    pass
+
+
+def record_name(identity: str) -> str:
+    return identity.replace(":", "_").replace("/", "_").replace("\\", "_") + ".json"
+
+
+def expected_failures(path: pathlib.Path = EXPECTED) -> dict[str, dict[str, str]]:
+    found = json.loads(path.read_text(encoding="utf-8"))["expected_failures"]
+    for identity, entry in found.items():
+        if not entry.get("error") or not entry.get("why"):
+            raise ValueError(f"{path.name}: the entry for {identity} must give the `error` it expects and `why` it is expected")
+    return found
+
+
+def problems_of(directory: pathlib.Path, expected: dict[str, dict[str, str]]) -> list[str]:
+    """Why the capture in `directory` is a failed one: empty if it is good. Read from what the capture holds, so a capture
+    is judged the same when it is made and when it is compared."""
+    if not (directory / INDEX).is_file():
+        return [f"it has no {INDEX}: the capture did not finish, or this is not a capture"]
+    index = json.loads((directory / INDEX).read_text(encoding="utf-8"))
     if not index:
-        raise NothingCaptured("no artefact was captured")
+        return ["no artefact was captured"]
+    problems = []
+    for identity, state in sorted(index.items()):
+        record = directory / record_name(identity)
+        if not record.is_file():
+            problems.append(f"{identity} is listed and has no record in the capture")
+        elif state == "generated":
+            if identity in expected:
+                problems.append(f"{identity} is a recorded expected failure and generated: remove it from the list")
+        else:
+            error = str(json.loads(record.read_text(encoding="utf-8")).get("error", ""))
+            if identity not in expected:
+                problems.append(f"{identity} failed to generate, which is not an expected failure: {error[:SHOWN_ERROR]}")
+            elif expected[identity]["error"] not in error:
+                problems.append(f"{identity} failed with a different error from the expected one: {error[:SHOWN_ERROR]}")
     if "generated" not in index.values():
-        raise NothingCaptured(f"every one of the {len(index)} artefact(s) failed to generate: see the errors in the capture")
+        problems.insert(0, f"every one of the {len(index)} artefact(s) failed to generate, so the capture shows nothing "
+                           "of what generation produces")
+    return problems
 
 
 def chosen(identities: list[str], members, scope: str) -> list[str]:
@@ -54,6 +99,9 @@ def chosen(identities: list[str], members, scope: str) -> list[str]:
 
 def capture(out: pathlib.Path, scope: str = "development") -> str:
     """Generate every artefact of the corpus in `scope` that the engine generates, and write one JSON file for each to `out`."""
+    expected = expected_failures()
+    if out.exists() and any(out.iterdir()):
+        raise CaptureFailed(f"{out} is not empty: capture into a new or empty directory")
     sys.path[:0] = [str(ROOT / "engine" / "src"), str(ROOT / "engine" / "tests")]
     import dataclasses
 
@@ -85,11 +133,12 @@ def capture(out: pathlib.Path, scope: str = "development") -> str:
         except Exception as failed:      # recorded: a refactor must change neither which artefacts fail nor why
             record = {"error": f"{type(failed).__name__}: {failed}"}
             index[identity] = "error"
-        safe = identity.replace(":", "_").replace("/", "_").replace("\\", "_")
-        (out / f"{safe}.json").write_text(json.dumps(record, sort_keys=True, indent=1, default=str), encoding="utf-8")
-    (out / INDEX).write_text(json.dumps(index, sort_keys=True, indent=1), encoding="utf-8")
+        (out / record_name(identity)).write_text(json.dumps(record, sort_keys=True, indent=1, default=str), encoding="utf-8")
     (out / SCOPE_FILE).write_text(scope + "\n", encoding="utf-8", newline="\n")
-    require_some_generated(index)
+    (out / INDEX).write_text(json.dumps(index, sort_keys=True, indent=1), encoding="utf-8")      # last: it says it finished
+    problems = problems_of(out, expected)
+    if problems:
+        raise CaptureFailed("\n".join(problems))
     states = {state: sum(1 for v in index.values() if v == state) for state in sorted(set(index.values()))}
     return f"{len(index)} artefacts captured to {out}: {states}"
 
@@ -98,16 +147,26 @@ def _files(directory: pathlib.Path) -> dict[str, pathlib.Path]:
     return {p.relative_to(directory).as_posix(): p for p in sorted(directory.rglob("*")) if p.is_file()}
 
 
-def compare(a: pathlib.Path, b: pathlib.Path) -> list[str]:
-    """Every difference between two captures, byte for byte; empty if there is none. Two captures that hold no files
-    are a difference: nothing was captured."""
+def compare(a: pathlib.Path, b: pathlib.Path, expected: dict[str, dict[str, str]] | None = None) -> list[str]:
+    """Every difference between two good captures of the same artefacts, byte for byte; empty if there is none. A failed
+    capture, or two of different artefacts, are refused."""
+    expected = expected_failures() if expected is None else expected
+    # First of all, before anything that names an artefact: a capture that does not say what it holds may be one from before
+    # the release hold-out, and so name held-out artefacts.
+    scopes = []
+    for directory in (a, b):
+        if not (directory / SCOPE_FILE).is_file():
+            raise CaptureRefused(f"{directory} does not say whose artefacts it holds: it is empty, did not finish, or is "
+                                 "older than the release hold-out. Capture it again")
+        scopes.append((directory / SCOPE_FILE).read_text(encoding="utf-8").strip())
+    if scopes[0] != scopes[1]:
+        raise CaptureRefused(f"{a} and {b} are captures of different artefacts ({scopes[0]} and {scopes[1]}): capture both "
+                             "again, with the same scope")
+    for directory in (a, b):
+        problems = problems_of(directory, expected)
+        if problems:
+            raise CaptureRefused(f"{directory} is a failed capture:\n" + "\n".join(problems))
     left, right = _files(a), _files(b)
-    if not left and not right:
-        return [f"neither {a} nor {b} holds any file: nothing was captured"]
-    scopes = [files[SCOPE_FILE].read_bytes() if SCOPE_FILE in files else None for files in (left, right)]
-    if scopes[0] != scopes[1]:          # file by file, the difference would name the artefacts only one of them holds
-        return [f"{a} and {b} are captures of different artefacts (one may be older than the release hold-out): capture both "
-                "again, with the same scope"]
     differences = []
     for name in sorted(left.keys() | right.keys()):
         if name not in right:
@@ -156,12 +215,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "capture":
         if args.release_review:
             print(membership.RELEASE_REVIEW_BANNER)
-        print(capture(args.out, args.release_review or "development"))
+        try:
+            print(capture(args.out, args.release_review or "development"))
+        except CaptureFailed as failed:
+            print(f"failed capture:\n{failed}")
+            return 1
         return 0
     for directory in (args.before, args.after):
         if not directory.is_dir():
             command_line().error(f"{directory} is not a directory")
-    differences = compare(args.before, args.after)
+    try:
+        differences = compare(args.before, args.after)
+    except CaptureRefused as refusal:
+        print(f"refused, nothing compared: {refusal}")
+        return 2
     if differences:
         print(f"{len(differences)} difference(s) between {args.before} and {args.after}:")
         print("\n".join(differences))
