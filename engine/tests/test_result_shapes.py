@@ -268,8 +268,9 @@ def test_the_command_line_takes_the_sandbox(engagement, tmp_path, capsys):
 # ---------------------------------------------------------------- the corpus
 
 # On the development corpus the sandbox, recreating the catalog alone, describes every procedure SQL Server describes on the
-# real databases. What it cannot describe anywhere (full-text search; natively compiled procedures, issue #103) has to say
-# why. No held-out artefact is named or counted here (issue #38).
+# real databases. What it cannot describe anywhere has to say why, and the two causes the corpus holds (full-text search;
+# natively compiled procedures, issue #103) are tested by name below, on procedures written for the test. No held-out artefact
+# is named or counted here (issue #38).
 CORPUS = ("RetailSample", "AdventureWorks2022", "WideWorldImporters")
 DEVELOPMENT_DESCRIBED = 32         # of the development corpus's procedures, on the real databases and in the sandbox
 
@@ -311,6 +312,80 @@ def test_the_sandbox_describes_what_sql_server_describes_and_says_why_for_every_
         "total": len(procedures), "described": len(described)}
     assert findings_add_up, "the findings' totals of described procedures do not match the snapshot's"
     assert scratch_databases() == []
+
+
+# ---------------------------------------------------------------- what the sandbox cannot describe, on objects written for it
+
+GAP_DB = f"MigrtShapeGapTest_{RUN}"
+FULL_TEXT_PROCEDURE, NATIVE_PROCEDURE, ORDINARY_PROCEDURE = (f"{GAP_DB}.s.{n}" for n in ("uspSearchDocs", "uspReadings", "uspDocs"))
+
+
+def gap_batches() -> list[str]:
+    return [
+        "CREATE SCHEMA s",
+        # The server has no full-text search, and refuses a CONTAINS predicate on a table it has: the procedure is created
+        # before its table (deferred name resolution). The sandbox creates tables first, so it meets the table.
+        "CREATE PROCEDURE s.uspSearchDocs @words nvarchar(100) AS SELECT d.Id FROM s.Docs AS d WHERE CONTAINS(d.Body, @words)",
+        "CREATE TABLE s.Docs (Id int NOT NULL PRIMARY KEY, Body nvarchar(400) NULL)",
+        "CREATE PROCEDURE s.uspDocs AS SELECT d.Id, d.Body FROM s.Docs AS d",
+        f"ALTER DATABASE [{GAP_DB}] ADD FILEGROUP InMemory CONTAINS MEMORY_OPTIMIZED_DATA",
+        f"ALTER DATABASE [{GAP_DB}] ADD FILE (NAME = N'inmemory', FILENAME = N'/var/opt/mssql/data/{GAP_DB}_inmemory') "
+        "TO FILEGROUP InMemory",
+        "CREATE TYPE s.Readings AS TABLE (Id int NOT NULL PRIMARY KEY NONCLUSTERED, Reading decimal(10, 2) NOT NULL) "
+        "WITH (MEMORY_OPTIMIZED = ON)",
+        "CREATE PROCEDURE s.uspReadings @readings s.Readings READONLY WITH NATIVE_COMPILATION, SCHEMABINDING, EXECUTE AS OWNER "
+        "AS BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, LANGUAGE = N'us_english') "
+        "SELECT r.Id, r.Reading FROM @readings AS r; END",
+        "CREATE USER [migration_extractor] FOR LOGIN [migration_extractor]",
+        "GRANT VIEW DEFINITION TO [migration_extractor]",
+        "GRANT SELECT ON sys.sql_expression_dependencies TO [migration_extractor]",
+    ]
+
+
+@pytest.fixture(scope="module")
+def gap_database():
+    """A scratch database holding what the sandbox cannot describe."""
+    drop = (f"IF DB_ID(N'{GAP_DB}') IS NOT NULL BEGIN ALTER DATABASE [{GAP_DB}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+            f"DROP DATABASE [{GAP_DB}]; END")
+    with sa_connection() as master:
+        master.query(drop)
+        master.query(f"CREATE DATABASE [{GAP_DB}]")
+    try:
+        with sa_connection(GAP_DB) as conn:
+            for batch in gap_batches():
+                conn.query(batch)
+        yield GAP_DB
+    finally:
+        with sa_connection() as master:
+            master.query(drop)
+
+
+@pytest.fixture
+def gaps(engagement, gap_database):
+    return engine.extract(engagement, sandbox_server(databases=(gap_database,)), sandbox=sandbox())
+
+
+def test_an_ordinary_procedure_beside_them_is_described(gaps):
+    """The control: what stops the other two is what they use, not the database they are in."""
+    assert [column[0] for column in shape(gaps, ORDINARY_PROCEDURE)] == ["Id", "Body"]
+
+
+def test_a_procedure_using_full_text_search_could_not_be_described_and_says_it_is_manual_work(gaps):
+    assert unavailable(gaps, FULL_TEXT_PROCEDURE) == shapes.FULL_TEXT
+    assert "full-text search, which is manual work" in shapes.FULL_TEXT
+
+
+def test_a_natively_compiled_procedure_over_a_memory_optimized_type_says_why_the_sandbox_cannot_describe_it(gaps):
+    """SQL Server itself describes it. The catalog does not yet hold that the type is memory optimized, so the sandbox makes
+    an ordinary one and SQL Server refuses the procedure (error 41323). Issue #103 changes this test to expect a shape."""
+    with sa_connection(GAP_DB) as conn:
+        there = conn.query("SELECT name, error_number FROM "
+                           "sys.dm_exec_describe_first_result_set_for_object(OBJECT_ID(N's.uspReadings'), 0)")
+    assert [(r["name"], r["error_number"]) for r in there] == [("Id", None), ("Reading", None)]
+
+    why = unavailable(gaps, NATIVE_PROCEDURE)
+
+    assert why.startswith("it could not be recreated in the sandbox") and "error 41323" in why
 
 
 # ---------------------------------------------------------------- folders alone
