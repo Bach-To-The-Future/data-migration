@@ -1293,6 +1293,7 @@ Decided in: [What acceptance criteria make the five selling points checkable?][t
 
 **The release hold-out.** About a third of the public corpus, chosen once and deterministically (stratified by artefact type, selected by a hash of the name, recorded in the manifest), enlarged only from new public or real corpora.
 
+- **Selected once** ([ADR 0027][adr27]): for each artefact type on its own, the third of the public artefacts, rounded to the nearest whole number, with the lowest SHA-256 of `release-hold-out`, a line feed and `database.name`, all case-folded. The rest of the development corpus, the sample corpus included, is halved the same way with `tuning-benchmark`, an odd artefact going to the benchmark half. What the rule chose is kept in `corpus/membership.json`, from which the manifest and the tools take each artefact's set; the rule is never run again over artefacts that have one. It holds out 32 artefacts (17 stored procedures, 8 views, 4 functions and 3 triggers) and leaves 49 artefacts of converted types in the tuning half and 50 in the benchmark half.
 - It carries the headline numbers, reported separately; sample-corpus and public-corpus results are also reported separately.
 - It is never used for development: not for rules, prompts, lessons, the global worked-example pool, the known-good suite the lesson gate re-runs, the validator's self-test projects, the surviving-mutant calibration, model-tier calibration, or developing the orchestrators.
 - **In measurement runs,** lessons drafted from hold-out artefacts are discarded, hold-out artefacts are kept out of the engagement's worked-example pool, and the pilot is drawn from development artefacts only.
@@ -1599,6 +1600,7 @@ A second Fable review checked the commit that applied these decisions and found 
 [adr22]: ../adr/0022-recurring-idioms-are-converted-once-and-reused.md
 [t40]: https://github.com/Bach-To-The-Future/data-migration/issues/40
 [adr25]: ../adr/0025-a-live-server-is-the-only-source-of-its-databases-objects.md
+[adr27]: ../adr/0027-the-release-hold-out-is-selected-once-and-recorded.md
 [vocab-json]: ../spec-drafts/operation-vocabulary.json
 [r-perm]: ../research/extractor-permissions.md
 [r-replay]: ../research/replayable-agent-loops.md
