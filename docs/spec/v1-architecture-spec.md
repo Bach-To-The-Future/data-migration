@@ -887,7 +887,7 @@ Decided in: [What does the conversion report look like?][t9], with requirements 
 
 - a headline sentence and a bar;
 - five groups by what the reader is asked to do: converted and checked; not converted yet (our work); waiting on another item; waiting on you; manual work;
-- what we need from you: the requests that unblock the items waiting on you, and others such as exporting identity starting values;
+- what we need from you: one entry for each thing needed from the client, whichever group the artefacts that need it are in, and others such as exporting identity starting values;
 - issues found in the existing system (pre-existing issues);
 - the single-writer condition, stated once as "at most one writer per table at any moment, converted or not, across every project in your environment", with what the tool enforces (write leases between generated jobs) and what it cannot (other writers);
 - one signature block.
@@ -919,18 +919,30 @@ A table of business areas is added when a run spans several. At scale, each grou
 
 **Flags** sit beside a status, never replacing it: relies on the single-writer assumption; differs from the original after an error (ADR 0004; shown in the sign-off); pre-existing issue; relies on an accepted dependency; recorded acceptance; raised form; fell back to the faithful form; reviewer-supplied region; repair patch.
 
-**Sign-off groups,** from each status and what it waits for.
-
-**What waits for the tool is our work.** A status can wait for one of the tool's own tickets, recorded in the report data's `waits_for` field and never in report-visible text: the result itself carries it (a "Not reconcilable locally" for something the tool cannot recreate yet), or, for "Contains manual work", any of its manual items does. Such an artefact is in "Not converted yet (our work)", whatever the table says of its status: never "Manual work" or "Waiting on you", and with no request for it under "What we need from you". It may also hold an item that waits for nothing, or have a reason only the client can remove; its engineering report entry then says so. A preview run keeps its one heading. The table gives the group for every status that waits for nothing, and for those the rule does not move:
+**Sign-off groups,** from each status and, for two of them, from what stands in the way:
 
 | Status | Sign-off group |
 |---|---|
 | Converted | Converted and checked |
 | Failed, Failed final validation, Weakly tested, Blocked by a testing-module defect, Not validated, Not reconcilable: incomplete observation, Awaiting final validation | Not converted yet (our work) |
 | Blocked by (callee) | Waiting on another item |
-| Not reconcilable locally, where widening the extraction or providing a remote tier would fix it | Waiting on you (its request listed under "What we need from you") |
-| Not reconcilable locally otherwise; Contains manual work; Recognised, not converted | Manual work |
+| Contains manual work; Not reconcilable locally | By what stands in the way (below) |
+| Recognised, not converted | Manual work |
 | Not reconciled (preview run) | Not reconciled: preview run, the only heading in a preview run's sign-off |
+
+**What stands in the way** of an artefact that "Contains manual work" or is "Not reconcilable locally" is each of its manual items and each reason it cannot be reconciled. Each is one of three kinds:
+
+- **pending on our side:** it waits for one of the tool's own tickets, recorded in the report data's `waits_for` field and never in report-visible text;
+- **needed from the client:** the client can remove it, for example by widening the extraction or providing a remote tier;
+- **manual by decision:** neither, such as dynamic SQL.
+
+The first of these that applies gives the group:
+
+1. Anything manual by decision: "Manual work", with a note listing the parts still pending on our side.
+2. Otherwise, anything needed from the client: "Waiting on you", with the same note.
+3. Otherwise everything in the way is pending on our side: "Not converted yet (our work)". Of these two statuses, that group holds no other artefact.
+
+**Requests are listed by need, not by group.** Everything needed from the client is under "What we need from you", whichever group the artefacts that need it are in: grouping never suppresses a request.
 
 **Construct statuses:** generated, or generated with a caveat; raised; manual work; failed; blocked; and, in a preview run, "Not reconciled (preview run)" for every construct that was generated, since nothing in a preview is checked (decided on [the engine skeleton][t36]). A construct may also be tagged as produced by a model, as using the escape hatch, or as reviewer-supplied. **Rollup:** construct, artefact, business area (the schema by default, mappable per engagement), run. Recognised artefacts count in the totals as manual work.
 
