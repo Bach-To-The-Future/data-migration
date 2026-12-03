@@ -56,3 +56,16 @@ RUN pip install pythonnet==3.2.1 "psycopg[binary]==3.3.8" pyflakes==4.1.0 pytest
 # Type checking for the engine (MIT); the nodejs extra bundles the Node runtime it needs,
 # fetched here so checks run offline.
 RUN pip install "pyright[nodejs]==1.1.414" && pyright --version
+
+# The catalog that gives local Spark Unity Catalog's three-part names (ADR 0028), compiled against the pinned Spark's
+# own jars with a JDK that is removed again in the same step.
+COPY spark-catalog/src /opt/migrt/spark-catalog/src
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-17-jdk-headless \
+    && jars="$(python -c 'import os, pyspark; print(os.path.join(os.path.dirname(pyspark.__file__), "jars"))')" \
+    && mkdir /tmp/classes \
+    && javac --release 17 -Xlint:all,-path -Werror -cp "$jars/*" -d /tmp/classes $(find /opt/migrt/spark-catalog/src -name '*.java') \
+    && jar cf /opt/migrt/migrt-spark-catalog.jar -C /tmp/classes . \
+    && apt-get purge -y openjdk-17-jdk-headless && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/* /tmp/classes
+ENV MIGRT_SPARK_CATALOG_JAR=/opt/migrt/migrt-spark-catalog.jar
