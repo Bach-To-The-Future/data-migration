@@ -2,6 +2,7 @@
 data, and gets a verdict, through the engine's library interface. A conversion broken on purpose fails layer 4."""
 import json
 import os
+import re
 import shutil
 
 import pytest
@@ -49,7 +50,9 @@ def test_one_view_runs_on_both_sides_over_the_same_blind_data_and_gets_a_verdict
     assert v.definition["tolerance_catalogue"] == versions
     assert v.fingerprint == verdicts.pinned_fingerprint(versions) and verdicts.is_valid(v, versions)
     assert len(v.seeds["visible"]) == 5 and len(v.seeds["holdout"]) == 3
-    assert "scratch database" in v.ran_on["source"] and "local Spark" in v.ran_on["target"]
+    assert re.fullmatch(r"sandbox SQL Server 16\.0\.\d+\.\d+, a scratch database of its own: collation "
+                        r"SQL_Latin1_General_CP1_CI_AS, compatibility level \d+", v.ran_on["source"]), v.ran_on
+    assert v.ran_on["target"] == "local Spark 4.0.0 with Delta 4.0.0, a session and warehouse of its own"
     assert any("CatalogDescription" in n["text"] for n in v.notes)    # xml is NULL only, and the verdict says so
     assert json.loads(reconciled.verdict_path.read_text(encoding="utf-8")) == json.loads(v.to_json())
 

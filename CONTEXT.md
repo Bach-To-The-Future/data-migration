@@ -298,7 +298,7 @@ A fixed part of the public corpus never used to develop the tool, on which each 
 _Avoid_: Hold-out seeds (which are test data inside one verification), test set
 
 **Not reconciled**:
-The report status of every artefact in a preview run. It is never reported as converted.
+The report status of every artefact in a preview run. It is also the outcome of a verdict whose layers that are built all passed while a layer is not built yet: without every layer, nothing is reconciled. It is never reported as converted.
 
 **Preview run**:
 A run with reconciliation disabled. Its report says so on its first line, and every artefact in it is not reconciled.

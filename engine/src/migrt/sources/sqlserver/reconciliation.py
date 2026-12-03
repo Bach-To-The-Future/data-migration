@@ -208,8 +208,7 @@ class Runner:
         self._columns = {t: {c["name"]: c for c in snapshot.get(t).fact("columns").value} for t in closure.tables}
         self._scratch = shapes._Scratch(address, None, prefix=SCRATCH_PREFIX)
         self.database = self._scratch.name
-        self.where = (f"sandbox SQL Server {address.host},{address.port}: scratch database {self.database}, "
-                      f"collation {database.fact('collation').value}, compatibility level {level}")
+        described = f"collation {database.fact('collation').value}, compatibility level {level}"
         self._snapshot_name = self.database + "_snapshot"
         self._made = False
         self._scratch.create(database.fact("collation").value, level)
@@ -217,6 +216,10 @@ class Runner:
         try:
             self._build(database.identity, closure)
             self._take_snapshot()
+            with self._master() as master:
+                version = master.query("SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS v")[0]["v"]
+            # No per-run name: the same inputs give the same verdict.
+            self.where = f"sandbox SQL Server {version}, a scratch database of its own: {described}"
             self.query = f"SELECT * FROM {_q(tuple(snapshot.get(identity).fact('name_parts').value[1:]))}"
             self._result_types = self._describe()
         except BaseException:

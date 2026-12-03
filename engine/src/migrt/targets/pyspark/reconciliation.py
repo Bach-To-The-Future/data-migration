@@ -79,7 +79,6 @@ class Runner:
                                "builds (ADR 0028)")
         self.root = pathlib.Path(tempfile.mkdtemp(prefix=f"migrt_reconcile_{label}_"))
         self.warehouse = str(self.root / "warehouse")
-        self.where = f"local Spark in a process of its own, warehouse {self.warehouse}"
         env = dict(os.environ)
         env["PYTHONPATH"] = os.pathsep.join(p for p in (str(project), env.get("PYTHONPATH", "")) if p)
         self._log = open(self.root / "spark.log", "wb")
@@ -87,11 +86,14 @@ class Runner:
             [sys.executable, "-m", "migrt.targets.pyspark.runner_process"], stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=self._log, env=env, cwd=str(project), text=True, encoding="utf-8")
         try:
-            self._call({"op": "start", "warehouse": self.warehouse, "jar": jar, "label": label,
+            started = self._call({"op": "start", "warehouse": self.warehouse, "jar": jar, "label": label,
                         "module": module, "function": function, "state_table": STATE_TABLE,
                         "settings": str(settings) if settings else None, "errors": str(errors) if errors else None,
                         "tables": [{"name": list(t.name), "columns": [list(c) for c in t.columns],
                                     "identity": t.identity} for t in tables]})
+            # No per-run path: the same inputs give the same verdict.
+            self.where = (f"local Spark {started['spark']} with Delta {started['delta']}, a session and warehouse of "
+                          "its own")
         except BaseException:
             self.close()
             raise
