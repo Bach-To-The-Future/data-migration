@@ -126,16 +126,17 @@ class Verification:
         ss = migrt_spark.SessionState.open(self.spark.newSession(), job=f"reconcile-{self.request['label']}",
                                            run=f"input-{self.count}", state_table=self.request["state_table"],
                                            settings=self.request["settings"], errors=self.request["errors"])
+        unobservable = None
         try:
             result = self.entry(ss)
-            if not isinstance(result, DataFrame):
-                raise TypeError(f"the entry point returned a {type(result).__name__}; the runner observes DataFrames only "
-                                "so far")
-            fields = result.schema.fields
-            rows = result.collect()
-            observation["result_sets"].append({
-                "columns": [{"name": f.name, "type": {"spark": f.dataType.simpleString()}} for f in fields],
-                "rows": [[canonical(v) for v in row] for row in rows]})
+            if isinstance(result, DataFrame):
+                fields = result.schema.fields
+                rows = result.collect()
+                observation["result_sets"].append({
+                    "columns": [{"name": f.name, "type": {"spark": f.dataType.simpleString()}} for f in fields],
+                    "rows": [[canonical(v) for v in row] for row in rows]})
+            else:
+                unobservable = type(result).__name__
         except Exception as failure:          # an error of the generated code is part of what it did
             observation["error"] = {"number": getattr(failure, "number", None),
                                     "severity": getattr(failure, "severity", None),
@@ -144,6 +145,8 @@ class Verification:
             observation["result_sets"] = []
         finally:
             ss.close()
+        if unobservable is not None:          # the runner's limit, never the generated code's error
+            raise TypeError(f"the entry point returned a {unobservable}; the runner observes DataFrames only so far")
         return {"observation": json.dumps(observation)}
 
 

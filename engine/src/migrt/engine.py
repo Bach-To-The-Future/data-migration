@@ -28,7 +28,7 @@ from .core.catalog import CatalogReader, Snapshot, origin
 from .core.ir import FORMAT_VERSION, Artefact
 from .core import vocabulary
 from .core.testing import layers
-from .core.testing.layers import NotReconcilableLocally
+from .core.testing.layers import NotBuilt
 from .core.testing.verdict import Verdict
 from .sources.sqlserver import differences as source_differences, error_comparisons, error_mapping as source_errors, extractor, lowering, names, shapes, statement_effects
 from .sources.sqlserver import folders as folder_source
@@ -380,7 +380,7 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     function = built.file.functions[0]
     try:
         target_tables, cannot = target_reconciliation.target_tables(tables, adjusted), None
-    except NotReconcilableLocally as refused:
+    except NotBuilt as refused:
         target_tables, cannot = [], refused
 
     def open_target() -> target_reconciliation.Runner:

@@ -97,3 +97,15 @@ def test_each_verification_has_its_own_session_and_warehouse_and_rows_land_in_se
     finally:
         other.close()
     assert not os.path.exists(other.warehouse)
+
+
+def test_a_result_the_runner_cannot_observe_is_a_runner_failure_not_an_error_of_the_code(tmp_path):
+    root = project(tmp_path)
+    module = root / "generated" / "Db" / "s" / "views" / "vT.py"
+    module.write_text(module.read_text(encoding="utf-8") + "\n\ndef vCount(ss):\n    return 3\n", encoding="utf-8")
+    other = reconciliation.Runner(root, "generated.Db.s.views.vT", "vCount", [TABLE], label=RUN)
+    try:
+        with pytest.raises(reconciliation.RunnerFailed, match="DataFrames only"):
+            other.observe(an_input(1))
+    finally:
+        other.close()

@@ -21,12 +21,13 @@ import tempfile
 
 from ...core.ir import VType
 from ...core.testing.inputs import CatalogSlice, TestInput
-from ...core.testing.layers import NotReconcilableLocally
+from ...core.testing.layers import NotBuilt
 from ...core.testing.observation import Observation
 from . import names as target_names, types
 
 MARK = "MIGRT-RESPONSE "
 STATE_TABLE = "migrt_state.state"
+WIDER_RECONCILIATION = ("#52",)            # what builds the target tables this runner cannot build yet
 START_TIMEOUT_SECONDS = 600
 
 
@@ -39,18 +40,18 @@ class TargetTable:
 
 def target_tables(tables: CatalogSlice, adjusted: target_names.Names) -> list[TargetTable]:
     """The target tables of a catalog slice: Unity Catalog names from the recorded name adjustments, column types from
-    the type mapping. A column the mapping gives no plain Spark type cannot be built in the sandbox yet."""
+    the type mapping. A computed column, or one the mapping gives no plain Spark type, cannot be built yet."""
     out = []
     for table in tables.tables:
         columns = []
         for c in table.columns:
             if c.computed:
-                raise NotReconcilableLocally(f"{table.identity}.{c.name} is a computed column, which the target's "
-                                             "sandbox tables do not reproduce yet")
+                raise NotBuilt(f"{table.identity}.{c.name} is a computed column, which the target's sandbox tables "
+                               "do not reproduce yet", WIDER_RECONCILIATION)
             mapped = types.mapping(c.type)
             if mapped is None or mapped.companion_column:
-                raise NotReconcilableLocally(f"{table.identity}.{c.name} is of type {c.type.name}, which has no plain "
-                                             "Spark column type for the sandbox's tables")
+                raise NotBuilt(f"{table.identity}.{c.name} is of type {c.type.name}, which has no plain Spark column "
+                               "type for the sandbox's tables yet", WIDER_RECONCILIATION)
             columns.append((c.name, mapped.ddl, c.nullable))
         out.append(TargetTable(table.identity, adjusted.table_parts(table.identity), tuple(columns)))
     return out

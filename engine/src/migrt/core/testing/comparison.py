@@ -3,9 +3,10 @@
 - **Rows** are compared as multisets, in every result set and in the after-state of every table written.
 - **Column names** exactly; **types** through the type mapping, which the caller gives as `same_type`: the core
   knows neither side's types.
-- **Values** in canonical text, each brought to the original's precision and scale first (`normalise`): decimals and
-  money at their scale, timestamps at the fractional digits the source type keeps. Strings exactly, case and trailing
-  spaces included.
+- **Values** in canonical text (`normalise`): the original's are brought to their type's precision and scale
+  (decimals and money at their scale, timestamps at the fractional digits the type keeps); the generated code's are
+  written the same way only where that loses nothing, so a digit it has beyond the original's precision is a
+  difference, never cut off. Strings exactly, case and trailing spaces included.
 - **Errors**: one side only is a difference; on both, the number and severity must match (the text is not deciding).
   Messages are not compared yet.
 
@@ -21,6 +22,7 @@ import decimal
 from typing import Callable
 
 from ..ir import VType
+from .inputs import fraction_digits
 from .observation import Observation, ResultSet
 
 # Part of the test definition's fingerprint: change it whenever a rule here changes.
@@ -94,10 +96,11 @@ def _rows(expected: ResultSet, actual: ResultSet, where: str, same_type: SameTyp
         return found
     types = [VType.from_json(c.type["vocabulary"]) if "vocabulary" in c.type else None for c in expected.columns]
 
-    def counted(rs: ResultSet) -> collections.Counter:
-        return collections.Counter(tuple(normalise(t, v) for t, v in zip(types, row)) for row in rs.rows)
+    def counted(rs: ResultSet, original: bool) -> collections.Counter:
+        return collections.Counter(tuple(normalise(t, v, original=original) for t, v in zip(types, row))
+                                   for row in rs.rows)
 
-    e, a = counted(expected), counted(actual)
+    e, a = counted(expected, True), counted(actual, False)
     missing: list[tuple] = []
     extra: list[tuple] = []
     duplicated: list[tuple] = []
@@ -122,17 +125,25 @@ def _rows(expected: ResultSet, actual: ResultSet, where: str, same_type: SameTyp
     return found
 
 
-def normalise(t: VType | None, text: str | None) -> str | None:
-    """A value's canonical text at the original's precision and scale."""
+def normalise(t: VType | None, text: str | None, *, original: bool) -> str | None:
+    """A value's canonical text at the original's precision and scale (`t` is the original's type). The original's
+    value is brought to it; the generated code's only where nothing is lost, and is otherwise left as it is."""
     if text is None or t is None:
         return text
     if t.name in ("decimal", "money"):
         scale = 4 if t.name == "money" else t.int_param("scale")
-        return str(decimal.Decimal(text).quantize(decimal.Decimal(1).scaleb(-scale)))
+        with decimal.localcontext() as context:
+            context.prec = 80                            # wider than any decimal: nothing rounds by accident
+            value = decimal.Decimal(text)
+            at_scale = value.quantize(decimal.Decimal(1).scaleb(-scale))
+        return str(at_scale) if original or at_scale == value else text
     if t.name == "local_timestamp":
-        rounding = t.str_param("rounding")
-        digits = 3 if rounding == "1/300 second" else 0 if rounding == "minute" else int(rounding.split(" ", 1)[0])
+        digits = fraction_digits(t)
         whole, _, fraction = text.partition(".")
+        if not original:
+            fraction = fraction.rstrip("0")
+            if len(fraction) > digits:
+                return text
         return whole + (f".{fraction[:digits].ljust(digits, '0')}" if digits else "")
     if t.name == "guid":
         return text.lower()

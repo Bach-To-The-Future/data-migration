@@ -25,10 +25,18 @@ LAYER_NAMES = {1: "code checks", 2: "static check", 3: "expression checks", 4: "
                5: "reconciliation on hold-out seeds", 6: "mutation testing"}
 NOT_BUILT = {3: ("#56",), 6: ("#57",)}       # the layers not built yet, and what builds each
 NOT_BUILT_NOTES = (
-    {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only.", "waits_for": ["#55"]},
+    {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only, and the static check does not "
+             "record which statements were reached.", "waits_for": ["#55"]},
+    {"text": "Comparison does not compare messages, row counts, output parameters or the return value yet, applies no "
+             "tolerance or exclusion, and shows a row that differs in one value as one missing and one extra row.",
+     "waits_for": ["#54"]},
     {"text": "Expected observations are captured once per input within the verification; storing them in the run "
              "catalog is not built.", "waits_for": ["#67"]},
+    {"text": "The hold-out seeds are drawn from the snapshot and the artefact, so a later verdict of the same artefact "
+             "draws the same ones; retiring them after a failure and drawing fresh ones is not built.",
+     "waits_for": ["#67"]},
 )
+GENERATOR_WAITS_FOR = ("#53",)
 
 
 class NotReconcilableLocally(Exception):
@@ -37,6 +45,15 @@ class NotReconcilableLocally(Exception):
 
 class ClientDisagrees(Exception):
     """The source's client and the server's own count of rows disagree: a defect in the testing module."""
+
+
+class NotBuilt(Exception):
+    """Something the testing module needs for this artefact is not built yet: the verdict is "Not reconciled", and says
+    what it waits for."""
+
+    def __init__(self, reason: str, waits_for: tuple[str, ...]):
+        super().__init__(reason)
+        self.reason, self.waits_for = reason, waits_for
 
 
 class SourceRunner(Protocol):
@@ -99,6 +116,8 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
     opened: list = []
 
     def build(outcome: str, reason: str, evidence: dict | None = None) -> verdict.Verdict:
+        if opened:                                   # something ran: say what the layers that ran do not cover yet
+            notes.extend(n for n in NOT_BUILT_NOTES if n not in notes)
         layers = tuple(verdict.Layer(n, name, statuses[n], tuple(layer_notes[n]), NOT_BUILT.get(n, ()))
                        for n, name in LAYER_NAMES.items())
         return verdict.Verdict(subject.artefact, outcome, reason, layers, verdict.fingerprint(defined), defined,
@@ -131,10 +150,12 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         return build(stop.outcome, stop.reason, stop.evidence)
     except NotReconcilableLocally as cannot:
         return build(verdict.NOT_RECONCILABLE_LOCALLY, str(cannot))
+    except NotBuilt as unbuilt:
+        notes.append({"text": unbuilt.reason, "waits_for": list(unbuilt.waits_for)})
+        return build(verdict.NOT_RECONCILED, unbuilt.reason)
     finally:
         for made in opened:
             made.close()
-    notes.extend(NOT_BUILT_NOTES)
     return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
                                          "(mutation testing) are not built, and without them no verdict is Reconciled.")
 
@@ -167,7 +188,7 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
         try:
             made = generator.generate(subject.tables, seed, role=role, accept=source.accept)
         except generator.CannotGenerate as cannot:
-            raise _Stop(verdict.NOT_RECONCILED, f"The test-data generator cannot fill the tables: {cannot}") from None
+            raise NotBuilt(f"The test-data generator cannot fill the tables: {cannot}", GENERATOR_WAITS_FOR) from None
         for note in made.notes:
             if note not in notes:
                 notes.append(note)
@@ -175,7 +196,7 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
             expected = source.observe(made.input)
         except ClientDisagrees as defect:
             raise _Stop(verdict.BLOCKED_BY_DEFECT, f"The source's client disagrees with the server's own count of "
-                                                   f"rows (Extended Events): {defect}") from None
+                                                   f"rows: {defect}") from None
         actual = target.observe(made.input)
         differences = comparison.compare(expected, actual, same_type=same_type)
         if differences:
