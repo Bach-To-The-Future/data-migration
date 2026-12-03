@@ -50,6 +50,7 @@ class Observation:
     output_parameters: dict = dataclasses.field(default_factory=dict)
     return_value: int | None = None
     after_state: dict[str, ResultSet] = dataclasses.field(default_factory=dict)   # every table written, by identity
+    later_errors: tuple[Failure, ...] = ()           # errors after the first, kept; the first is the one compared
 
     def to_json(self) -> str:
         return json.dumps({
@@ -58,6 +59,7 @@ class Observation:
             "messages": list(self.messages), "row_counts": list(self.row_counts),
             "output_parameters": self.output_parameters, "return_value": self.return_value,
             "after_state": {name: r.to_data() for name, r in self.after_state.items()},
+            "later_errors": [dataclasses.asdict(e) for e in self.later_errors],
         }, ensure_ascii=False, sort_keys=True)
 
     @staticmethod
@@ -68,4 +70,5 @@ class Observation:
             error=Failure(**data["error"]) if data["error"] else None,
             messages=tuple(data["messages"]), row_counts=tuple(data["row_counts"]),
             output_parameters=data["output_parameters"], return_value=data["return_value"],
-            after_state={name: ResultSet.from_data(r) for name, r in data["after_state"].items()})
+            after_state={name: ResultSet.from_data(r) for name, r in data["after_state"].items()},
+            later_errors=tuple(Failure(**e) for e in data.get("later_errors", [])))

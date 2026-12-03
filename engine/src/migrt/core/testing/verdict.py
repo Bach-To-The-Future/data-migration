@@ -2,8 +2,9 @@
 layer, one outcome, the evidence, and the fingerprint of the test definition it was reached under. Nobody changes a
 verdict (ADR 0006); one whose fingerprint does not match the tool's pinned definition is invalid.
 
-"Not reconciled" is also the outcome of a verdict whose built layers all passed while a layer is not built yet: without
-every layer, nothing can be "Reconciled", and the layers not built say what they wait for.
+"Not reconciled" is also the outcome of a verdict in which nothing failed while a layer, or something a layer needs for
+the artefact (a type the generator cannot draw, a table the sandbox cannot build yet), is not built: without every layer,
+nothing can be "Reconciled", and the verdict says what each missing part waits for.
 """
 from __future__ import annotations
 

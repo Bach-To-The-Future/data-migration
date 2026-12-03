@@ -27,7 +27,7 @@ import xml.etree.ElementTree as ElementTree
 from ...core.catalog import CatalogObject, Snapshot
 from ...core.ir import VType
 from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, TableSpec, TestInput
-from ...core.testing.layers import ClientDisagrees, NotReconcilableLocally
+from ...core.testing.layers import ClientDisagrees, NotBuilt, NotReconcilableLocally
 from ...core.testing.observation import Column, Failure, Observation, ResultSet
 from . import shape_export, shapes, types
 from .connection import Connection, SqlServerError
@@ -35,6 +35,8 @@ from .connection import Connection, SqlServerError
 SCRATCH_PREFIX = "migrt_reconcile_"
 SOURCE = "sqlserver"
 MODULE_KINDS = ("view", "scalar_function", "inline_function", "table_function")
+# What builds reconciliation of objects other than tables, views and functions.
+WIDER_RECONCILIATION = ("#52",)
 EVENTS_TIMEOUT_SECONDS = 15.0
 BRACKETED = re.compile(r"\[((?:[^\]]|\]\])+)\]")
 DESCRIBE = """SELECT name, system_type_name, max_length, precision, scale, collation_name, is_nullable
@@ -47,7 +49,8 @@ FROM sys.dm_exec_describe_first_result_set(@query, NULL, 0) ORDER BY column_ordi
 class _Closure:
     tables: list[str] = dataclasses.field(default_factory=list)
     modules: list[str] = dataclasses.field(default_factory=list)
-    problems: list[str] = dataclasses.field(default_factory=list)
+    problems: list[str] = dataclasses.field(default_factory=list)       # outside the extraction: never stubbed
+    unbuilt: list[str] = dataclasses.field(default_factory=list)        # what reconciliation does not recreate yet
 
 
 def _closure(snapshot: Snapshot, identity: str) -> _Closure:
@@ -74,8 +77,8 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                 elif snapshot.get(target).kind in ("table",) + MODULE_KINDS:
                     pending.append(target)
                 else:
-                    found.problems.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
-                                          "reconciliation does not recreate yet")
+                    found.unbuilt.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
+                                         "reconciliation does not recreate yet")
         elif obj.kind == "table":
             found.tables.append(current)
             if obj.has_fact("recreatable") and not obj.fact("recreatable").value:
@@ -199,6 +202,8 @@ class Runner:
         closure = _closure(snapshot, identity)
         if closure.problems:
             raise NotReconcilableLocally("; ".join(closure.problems))
+        if closure.unbuilt:
+            raise NotBuilt("; ".join(closure.unbuilt), WIDER_RECONCILIATION)
         database = snapshot.get(snapshot.get(identity).fact("name_parts").value[0])
         level = int(database.fact("compatibility_level", SOURCE).value)
         if level < shapes.LOWEST_LEVEL:
@@ -389,10 +394,9 @@ class Runner:
         result_sets = tuple(ResultSet(tuple(Column(n, {"vocabulary": t.to_json()}) for n, t in zip(names_, self._result_types)),
                                       tuple(tuple(canonical(t, v) for t, v in zip(self._result_types, row)) for row in rows))
                             for names_, rows in found.result_sets)
-        error = found.errors[0] if found.errors else None
-        return Observation(result_sets=result_sets,
-                           error=Failure(error.number, error.severity, error.state, error.text) if error else None,
-                           messages=tuple(found.messages), row_counts=tuple(counted))
+        errors = [Failure(e.number, e.severity, e.state, e.text) for e in found.errors]
+        return Observation(result_sets=result_sets, error=errors[0] if errors else None,
+                           later_errors=tuple(errors[1:]), messages=tuple(found.messages), row_counts=tuple(counted))
 
     def close(self) -> None:
         if not self._made:
@@ -401,6 +405,11 @@ class Runner:
         with self._master() as master:
             master.query(f"IF DB_ID(N'{self._snapshot_name}') IS NOT NULL DROP DATABASE {shapes.quote(self._snapshot_name)}")
         self._scratch.drop()
+
+
+class EventsUnavailable(RuntimeError):
+    """Extended Events gave no event for an observed statement in time: the sandbox, not the client, failed, and
+    nothing is decided."""
 
 
 class _Events:
@@ -429,8 +438,11 @@ class _Events:
                     data = {d.get("name"): d.findtext("value") for d in event.iter("data")}
                     if (data.get("statement") or "").strip() == statement.strip():
                         counts.append(int(data["row_count"] or 0))
-            if counts or time.monotonic() > deadline:
+            if counts:
                 return counts
+            if time.monotonic() > deadline:
+                raise EventsUnavailable(f"Extended Events reported no event for the observed statement within "
+                                        f"{EVENTS_TIMEOUT_SECONDS:.0f} seconds")
             time.sleep(0.25)
 
     def close(self) -> None:

@@ -80,12 +80,12 @@ class TableRows:
 
 @dataclasses.dataclass(frozen=True)
 class TestInput:
-    """One input: the seed it was generated from, whether that seed is visible or held out, and the rows of each table,
-    in the order they load (parents before children)."""
+    """One input: the seed it was generated from, its role ("visible" or "holdout" for a seed, "static" for the static
+    check's empty tables), and the rows of each table, in the order they load (parents before children)."""
     __test__ = False                             # not a pytest class
 
     seed: int
-    role: str                                    # "visible" or "holdout"
+    role: str
     tables: dict[str, TableRows]
 
     def to_json(self) -> str:
@@ -99,6 +99,15 @@ class TestInput:
         return TestInput(data["seed"], data["role"],
                          {t["table"]: TableRows(tuple(t["columns"]), tuple(tuple(r) for r in t["rows"]))
                           for t in data["tables"]})
+
+
+def fraction_digits(t: VType) -> int:
+    """The fractional digits of seconds a local timestamp keeps: 3 on the 1/300-second grid, none when it rounds to the
+    minute, else as many as its type says."""
+    rounding = t.str_param("rounding")
+    if rounding == "1/300 second":
+        return 3
+    return 0 if rounding == "minute" else int(rounding.split(" ", 1)[0])
 
 
 def empty_input(tables: CatalogSlice) -> TestInput:

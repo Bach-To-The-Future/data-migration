@@ -202,3 +202,22 @@ def test_the_testing_module_imports_nothing_but_the_core_and_the_standard_librar
     imported |= {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and not n.level}
     outside = {i for i in imported if i.split(".")[0] not in sys.stdlib_module_names}
     assert outside == set(), f"{module} imports {outside}"
+
+
+def test_something_the_testing_module_does_not_build_yet_leaves_it_not_reconciled_with_what_it_waits_for():
+    def unbuilt():
+        raise layers.NotBuilt("Db.s.T.Total is a computed column, which the target's sandbox tables do not reproduce",
+                              ("#52",))
+
+    v = layers.verify(subject(), open_source=lambda: Source(), open_target=unbuilt, same_type=same_type,
+                      seeds=layers.seeds_for("x"), catalogue_versions=VERSIONS)
+    assert v.outcome == verdict.NOT_RECONCILED and "computed column" in v.reason
+    assert {"text": v.reason, "waits_for": ["#52"]} in v.notes
+
+
+def test_the_verdict_lists_what_the_comparison_and_the_static_check_do_not_cover_yet():
+    v, _, _ = run()
+    texts = " ".join(n["text"] for n in v.notes)
+    for gap in ("messages", "output parameters", "return value", "statements were reached", "hold-out seeds"):
+        assert gap in texts, gap
+    assert "#" not in texts                                        # ticket numbers only in waits_for

@@ -131,3 +131,13 @@ def test_a_table_whose_foreign_key_leaves_the_extraction_is_not_reconcilable_loc
     with pytest.raises(layers.NotReconcilableLocally, match="AdventureWorks2022.Elsewhere.Missing"):
         reconciliation.Runner(sandbox(), snapshot, VIEW)
     assert databases_of_this_run() == before                # it refused before building anything
+
+
+def test_a_table_folder_extraction_could_not_recreate_faithfully_is_not_reconcilable_locally(corpus_snapshot):
+    culture = corpus_snapshot.get("AdventureWorks2022.Production.Culture")
+    marked = dataclasses.replace(culture, facts=culture.facts + (
+        Fact("skeleton", "recreatable", False, culture.fact("columns").provenance),))
+    snapshot = Snapshot.of(corpus_snapshot.source, [marked if o.identity == culture.identity else o
+                                                    for o in corpus_snapshot.objects])
+    with pytest.raises(layers.NotReconcilableLocally, match="Culture cannot be recreated faithfully"):
+        reconciliation.Runner(sandbox(), snapshot, VIEW)

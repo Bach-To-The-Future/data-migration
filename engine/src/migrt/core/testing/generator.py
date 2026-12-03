@@ -26,7 +26,7 @@ import string
 from typing import Callable
 
 from ..ir import VType
-from .inputs import CatalogSlice, ColumnSpec, TableRows, TableSpec, TestInput
+from .inputs import CatalogSlice, ColumnSpec, TableRows, TableSpec, TestInput, fraction_digits
 
 # Part of the test definition's fingerprint: change it whenever the inputs a seed gives change.
 VERSION = "minimal-1"
@@ -259,7 +259,7 @@ class _Table:
         if t.name == "date":
             return self.day().isoformat()
         if t.name == "local_timestamp":
-            return self.timestamp(t.str_param("rounding"))
+            return self.timestamp(t)
         if t.name == "time_of_day":
             digits = t.int_param("digits")
             clock = f"{rng.randint(0, 23):02d}:{rng.randint(0, 59):02d}:{rng.randint(0, 59):02d}"
@@ -282,15 +282,15 @@ class _Table:
     def day(self) -> datetime.date:
         return FIRST_DAY + datetime.timedelta(days=self.rng.randint(0, (LAST_DAY - FIRST_DAY).days))
 
-    def timestamp(self, rounding: str) -> str:
+    def timestamp(self, t: VType) -> str:
         rng = self.rng
         moment = f"{self.day().isoformat()}T{rng.randint(0, 23):02d}:{rng.randint(0, 59):02d}"
-        if rounding == "minute":
+        if t.str_param("rounding") == "minute":
             return moment + ":00"
         moment += f":{rng.randint(0, 59):02d}"
-        if rounding == "1/300 second":          # whole hundredths are exact on the 1/300-second grid
+        if t.str_param("rounding") == "1/300 second":       # whole hundredths are exact on the 1/300-second grid
             return moment + f".{rng.randint(0, 99) * 10:03d}"
-        digits = int(rounding.split(" ", 1)[0])
+        digits = fraction_digits(t)
         if digits > 6:
             self.note(f"{self.table.identity}: the generator draws timestamps to the microsecond, so digits beyond the "
                       "sixth are always 0")

@@ -92,3 +92,20 @@ def test_an_observation_round_trips_through_json():
     seen = Observation(result_sets=observation(ROWS).result_sets, error=Failure(547, 16, 0, "conflict"),
                        messages=("hello",), row_counts=(3,))
     assert Observation.from_json(seen.to_json()) == seen
+
+
+def test_a_wide_decimal_is_compared_without_losing_digits():
+    wide = {"vocabulary": VType.of("decimal", precision=38, scale=10).to_json()}
+    value = "1234567890123456789012345678.1234567890"
+    expected = Observation(result_sets=(ResultSet((Column("D", wide),), ((value,),)),))
+    actual = Observation(result_sets=(ResultSet((Column("D", {"spark": "decimal(38,10)"}),), ((value,),)),))
+    assert comparison.compare(expected, actual, same_type=lambda e, a: True) == []
+
+
+def test_digits_the_generated_side_has_beyond_the_originals_precision_are_a_difference_never_cut_off():
+    sql_server = observation([("1", "Ann", "2020-01-01T10:00:00.0100000", "1.5")])
+    rounded_away = actual([("1", "Ann", "2020-01-01T10:00:00.010500", "1.5000")])
+    assert [d.what for d in comparison.compare(sql_server, rounded_away, same_type=same_type)] == [
+        "missing row", "extra row"]
+    finer = actual([("1", "Ann", "2020-01-01T10:00:00.010000", "1.50001")])
+    assert [d.what for d in comparison.compare(sql_server, finer, same_type=same_type)] == ["missing row", "extra row"]
