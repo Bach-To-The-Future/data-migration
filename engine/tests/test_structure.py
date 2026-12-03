@@ -32,7 +32,7 @@ def test_the_command_line_reaches_the_engine_only_through_its_library_interface(
 
 
 def test_the_core_imports_nothing_from_a_source_or_a_target():
-    for path in (PACKAGE / "core").glob("*.py"):
+    for path in (PACKAGE / "core").rglob("*.py"):
         bad = {i for i in imports_of(path) if i.startswith(("migrt.sources", "migrt.targets"))}
         assert not bad, f"{path.name} imports {bad}"
 
