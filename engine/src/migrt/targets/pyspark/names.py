@@ -93,12 +93,15 @@ class Names:
             self.used.setdefault(rule.name, {})[f"{scope}.{name}" if scope else name] = target
         return target
 
+    def table_parts(self, identity: str) -> tuple[str, str, str]:
+        """The Unity Catalog name of a table or view: its catalog, schema and name."""
+        database, schema, name = self._split(identity)
+        return (self._get(UNITY_CATALOG, "", database), self._get(UNITY_CATALOG, database, schema),
+                self._get(UNITY_CATALOG, f"{database}.{schema}", name))
+
     def table(self, identity: str) -> str:
         """The Unity Catalog name of a table or view, catalog.schema.name, in backticks."""
-        database, schema, name = self._split(identity)
-        parts = (self._get(UNITY_CATALOG, "", database), self._get(UNITY_CATALOG, database, schema),
-                 self._get(UNITY_CATALOG, f"{database}.{schema}", name))
-        return ".".join(f"`{p.replace('`', '``')}`" for p in parts)
+        return ".".join(f"`{p.replace('`', '``')}`" for p in self.table_parts(identity))
 
     def module(self, identity: str, kind: str) -> tuple[str, str]:
         """The file an artefact is generated into, and its function name."""
