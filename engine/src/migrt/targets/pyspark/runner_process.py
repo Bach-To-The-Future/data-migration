@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime
 import decimal
 import importlib
+import importlib.metadata
 import json
 import random
 import sys
@@ -153,7 +154,7 @@ def main() -> None:
         try:
             if request["op"] == "start":
                 verification = Verification(request)
-                answer: dict = {"started": True}
+                answer: dict = {"spark": verification.spark.version, "delta": importlib.metadata.version("delta-spark")}
             elif request["op"] == "observe":
                 assert verification is not None, "observe before start"
                 answer = verification.observe(json.loads(request["input"]))

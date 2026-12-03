@@ -21,11 +21,11 @@ A rebase can conflict with another session that changed the same file. Resolve i
 Every scratch database, schema and engagement created by the tests or the engine carries a per-run suffix, so one run never drops or reads another's.
 
 - **Tests.** `conftest.RUN` is eight hexadecimal characters, new for each pytest process (`MIGRT_TEST_RUN` fixes it, for a test that starts runs of its own). The suite's scratch databases are `MigrtExtractTest_<RUN>` (`conftest.SCRATCH`) and `MigrtShapeTest_<RUN>`; engagements, and so their Postgres control databases, are `test_<RUN>_<unique>`; logins are `t_<unique>`. Tests refer to a scratch database by the variable, never by a literal name. A new test that creates a database, schema, login or engagement names it from `RUN` or a fresh UUID.
-- **The engine.** The sandbox's scratch databases for result shapes are `migrt_sandbox_<label>_<unique>`. `engine.Sandbox(..., label=...)` sets the label; the tests pass `RUN`, and a test that looks for its own leftovers filters on it.
+- **The engine.** The sandbox's scratch databases for result shapes are `migrt_sandbox_<label>_<unique>`, and reconciliation's are `migrt_reconcile_<label>_<unique>`, each with a database snapshot named after it (`..._snapshot`) and, while an input runs, an Extended Events session `migrt_reconcile_xe_<unique>`. `engine.Sandbox(..., label=...)` sets the label; the tests pass `RUN`, and a test that looks for its own leftovers filters on it. Each reconciliation also has a Spark process and a temporary folder of its own (`migrt_reconcile_<label>_*`), which it removes when it closes.
 - **Corpus databases** (`RetailSample`, `AdventureWorks2022`, `WideWorldImporters`) are shared and read-only for tests. A test that changes one builds a scratch copy instead.
 
 `engine/tests/test_parallel_runs.py` runs two pytest processes at once against the one sandbox, and two descriptions at once, and fails if either touches the other's objects.
 
 ## What a crashed run leaves
 
-A run that is killed leaves its databases behind: `SELECT name FROM sys.databases WHERE name LIKE '%[_]<RUN>'` and `migrt[_]sandbox[_]%`. Drop the ones whose run is no longer going. Leftovers do not affect other runs.
+A run that is killed leaves its databases behind: `SELECT name FROM sys.databases WHERE name LIKE '%[_]<RUN>'`, `migrt[_]sandbox[_]%` and `migrt[_]reconcile[_]%` (drop a database's snapshot before the database), and possibly an event session (`SELECT name FROM sys.server_event_sessions WHERE name LIKE 'migrt[_]reconcile[_]xe[_]%'`). Drop the ones whose run is no longer going. Leftovers do not affect other runs.
