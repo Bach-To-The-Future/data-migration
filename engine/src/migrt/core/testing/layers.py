@@ -1,0 +1,187 @@
+"""The order of layers (spec "The testing module"): cheapest first, stopping at the first failure.
+
+1. Code checks: the target's, already run on the generated file; the verdict records their result.
+2. Static check: the generated code runs on empty tables built from the catalog; an error there shows the code is broken,
+   and its result's columns are compared with the original's described shape (names exactly, types through the mapping).
+3. Expression checks: not built.
+4. End-to-end reconciliation on the visible seeds: each input generated blind, run on both sides, compared.
+5. The same on the hold-out seeds.
+6. Mutation testing: not built.
+
+Statement tracing, which layer 4 carries in full, is not built either; the verdict notes it. Each side is a runner that
+executes and observes, and compares nothing. A runner is opened only when a layer needs it, and closed whatever happens.
+"""
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+from typing import Callable, Protocol
+
+from . import comparison, generator, verdict
+from .inputs import CatalogSlice, TestInput, empty_input
+from .observation import Column, Observation, ResultSet
+
+LAYER_NAMES = {1: "code checks", 2: "static check", 3: "expression checks", 4: "reconciliation on visible seeds",
+               5: "reconciliation on hold-out seeds", 6: "mutation testing"}
+NOT_BUILT = {3: ("#56",), 6: ("#57",)}       # the layers not built yet, and what builds each
+NOT_BUILT_NOTES = (
+    {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only.", "waits_for": ["#55"]},
+    {"text": "Expected observations are captured once per input within the verification; storing them in the run "
+             "catalog is not built.", "waits_for": ["#67"]},
+)
+
+
+class NotReconcilableLocally(Exception):
+    """A runner cannot run its side in the sandbox, with the reason; no remote tier is given."""
+
+
+class ClientDisagrees(Exception):
+    """The source's client and the server's own count of rows disagree: a defect in the testing module."""
+
+
+class SourceRunner(Protocol):
+    where: str
+
+    def accept(self, table: str, rows: list[dict]) -> list[set[str]]: ...
+
+    def observe(self, test_input: TestInput) -> Observation: ...
+
+    def close(self) -> None: ...
+
+
+class TargetRunner(Protocol):
+    where: str
+
+    def observe(self, test_input: TestInput) -> Observation: ...
+
+    def close(self) -> None: ...
+
+
+@dataclasses.dataclass(frozen=True)
+class Subject:
+    """What the testing module is told of one artefact: the code checks' result and manual items of its generated
+    file, its original's described shape (None where it could not be described), and its catalog slice."""
+    artefact: str
+    layer1_passed: bool
+    layer1_failures: tuple[str, ...]
+    manual_items: tuple[str, ...]
+    shape: tuple[Column, ...] | None
+    tables: CatalogSlice
+
+
+@dataclasses.dataclass(frozen=True)
+class Seeds:
+    visible: tuple[int, ...]
+    holdout: tuple[int, ...]
+
+
+def seeds_for(key: str, visible: int = verdict.VISIBLE_SEEDS, holdout: int = verdict.HOLDOUT_SEEDS) -> Seeds:
+    """The seeds of one verification, drawn from its key (snapshot and artefact) so that a run is reproducible. The
+    hold-out ones are never shown to anything that can change the conversion."""
+    def draw(role: str, i: int) -> int:
+        return int(hashlib.sha256(f"{key}:{role}:{i}".encode("utf-8")).hexdigest()[:12], 16)
+
+    return Seeds(tuple(draw("visible", i) for i in range(visible)), tuple(draw("holdout", i) for i in range(holdout)))
+
+
+class _Stop(Exception):
+    def __init__(self, outcome: str, reason: str, evidence: dict | None = None):
+        self.outcome, self.reason, self.evidence = outcome, reason, evidence
+
+
+def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_target: Callable[[], TargetRunner],
+           same_type: comparison.SameType, seeds: Seeds, catalogue_versions: dict) -> verdict.Verdict:
+    defined = verdict.definition(catalogue_versions)
+    statuses: dict[int, str] = {n: verdict.NOT_RUN for n in LAYER_NAMES}
+    layer_notes: dict[int, list[dict]] = {n: [] for n in LAYER_NAMES}
+    notes: list[dict] = []
+    ran_on: dict[str, str] = {}
+    opened: list = []
+
+    def build(outcome: str, reason: str, evidence: dict | None = None) -> verdict.Verdict:
+        layers = tuple(verdict.Layer(n, name, statuses[n], tuple(layer_notes[n]), NOT_BUILT.get(n, ()))
+                       for n, name in LAYER_NAMES.items())
+        return verdict.Verdict(subject.artefact, outcome, reason, layers, verdict.fingerprint(defined), defined,
+                               {"visible": seeds.visible, "holdout": seeds.holdout}, ran_on, evidence, tuple(notes),
+                               subject.manual_items)
+
+    def runner(open_it: Callable, side: str):
+        made = open_it()
+        opened.append(made)
+        ran_on[side] = made.where
+        return made
+
+    if not subject.layer1_passed:
+        statuses[1] = verdict.LAYER_FAILED
+        return build(verdict.FAILED, "Layer 1, the code checks, failed.",
+                     {"layer": 1, "failures": list(subject.layer1_failures)})
+    statuses[1] = verdict.PASSED
+    if subject.manual_items:
+        return build(verdict.NOT_TESTABLE, "The generated code holds manual work, so it cannot be reconciled: there is "
+                                           "no partial reconciliation.")
+    try:
+        target = runner(open_target, "target")
+        _static_check(subject, target, same_type, statuses, layer_notes)
+        statuses[3] = verdict.NOT_BUILT
+        source = runner(open_source, "source")
+        for layer, role, chosen in ((4, "visible", seeds.visible), (5, "holdout", seeds.holdout)):
+            _reconcile(subject, layer, role, chosen, source, target, same_type, statuses, notes)
+        statuses[6] = verdict.NOT_BUILT
+    except _Stop as stop:
+        return build(stop.outcome, stop.reason, stop.evidence)
+    except NotReconcilableLocally as cannot:
+        return build(verdict.NOT_RECONCILABLE_LOCALLY, str(cannot))
+    finally:
+        for made in opened:
+            made.close()
+    notes.extend(NOT_BUILT_NOTES)
+    return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
+                                         "(mutation testing) are not built, and without them no verdict is Reconciled.")
+
+
+def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.SameType, statuses: dict,
+                  layer_notes: dict) -> None:
+    seen = target.observe(empty_input(subject.tables))
+    if seen.error is not None:
+        statuses[2] = verdict.LAYER_FAILED
+        raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
+                                    "tables.", {"layer": 2, "text": seen.error.text})
+    if subject.shape is None:
+        layer_notes[2].append({"text": "The original's result shape could not be described, so the static check did "
+                                       "not compare the output shape."})
+    else:
+        described = Observation(result_sets=(ResultSet(subject.shape, ()),))
+        columns_only = Observation(result_sets=tuple(ResultSet(r.columns, ()) for r in seen.result_sets))
+        differences = comparison.compare(described, columns_only, same_type=same_type)
+        if differences:
+            statuses[2] = verdict.LAYER_FAILED
+            raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the output shape differs from the "
+                                        "original's.",
+                        {"layer": 2, "differences": [d.to_json() for d in differences]})
+    statuses[2] = verdict.PASSED
+
+
+def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
+               target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict]) -> None:
+    for seed in chosen:
+        try:
+            made = generator.generate(subject.tables, seed, role=role, accept=source.accept)
+        except generator.CannotGenerate as cannot:
+            raise _Stop(verdict.NOT_RECONCILED, f"The test-data generator cannot fill the tables: {cannot}") from None
+        for note in made.notes:
+            if note not in notes:
+                notes.append(note)
+        try:
+            expected = source.observe(made.input)
+        except ClientDisagrees as defect:
+            raise _Stop(verdict.BLOCKED_BY_DEFECT, f"The source's client disagrees with the server's own count of "
+                                                   f"rows (Extended Events): {defect}") from None
+        actual = target.observe(made.input)
+        differences = comparison.compare(expected, actual, same_type=same_type)
+        if differences:
+            statuses[layer] = verdict.LAYER_FAILED
+            raise _Stop(verdict.FAILED, f"Layer {layer}, {LAYER_NAMES[layer]}, failed on seed {seed}.",
+                        {"layer": layer, "seed": seed, "role": role, "dimension": comparison.leading(differences),
+                         "differences": [d.to_json() for d in differences], "input": made.input.to_json(),
+                         "expected": expected.to_json(), "actual": actual.to_json()})
+    statuses[layer] = verdict.PASSED
