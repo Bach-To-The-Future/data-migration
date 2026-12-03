@@ -66,6 +66,10 @@ class Target:
         self.closed = True
 
 
+def never_opened():
+    raise AssertionError("a runner was opened")
+
+
 def subject(**kw):
     defaults = dict(artefact="Db.s.vT", layer1_passed=True, layer1_failures=(), manual_items=(), shape=SHAPE,
                     tables=SLICE)
@@ -116,7 +120,7 @@ def test_a_difference_on_a_hold_out_seed_fails_layer_5_with_its_evidence_and_sto
     seeds = layers.seeds_for("snapshot-1:Db.s.vT")
     v, _, target = run(target=Target(wrong_on=seeds.holdout[1]))
     assert statuses(v) == [(1, "passed"), (2, "passed"), (3, "not built"), (4, "passed"), (5, "failed"), (6, "not run")]
-    assert v.outcome == verdict.FAILED
+    assert v.outcome == verdict.FAILED and v.evidence is not None
     assert v.evidence["layer"] == 5 and v.evidence["seed"] == seeds.holdout[1]
     assert v.evidence["dimension"] == "Completeness"
     assert v.evidence["differences"][0]["what"] == "missing row"
@@ -124,30 +128,29 @@ def test_a_difference_on_a_hold_out_seed_fails_layer_5_with_its_evidence_and_sto
 
 
 def test_a_layer_1_failure_fails_the_verdict_before_anything_runs():
-    opened = []
-    v = layers.verify(subject(layer1_passed=False, layer1_failures=("imports os",)), open_source=lambda: opened.append(1),
-                      open_target=lambda: opened.append(1), same_type=same_type,
-                      seeds=layers.seeds_for("x"), catalogue_versions=VERSIONS)
+    v = layers.verify(subject(layer1_passed=False, layer1_failures=("imports os",)), open_source=never_opened,
+                      open_target=never_opened, same_type=same_type, seeds=layers.seeds_for("x"),
+                      catalogue_versions=VERSIONS)
     assert statuses(v) == [(1, "failed"), (2, "not run"), (3, "not run"), (4, "not run"), (5, "not run"), (6, "not run")]
-    assert v.outcome == verdict.FAILED and v.evidence["layer"] == 1 and opened == []
+    assert v.outcome == verdict.FAILED and v.evidence is not None and v.evidence["layer"] == 1
 
 
 def test_manual_work_makes_it_not_testable_and_nothing_runs():
-    opened = []
-    v = layers.verify(subject(manual_items=("M1: money arithmetic",)), open_source=lambda: opened.append(1),
-                      open_target=lambda: opened.append(1), same_type=same_type,
-                      seeds=layers.seeds_for("x"), catalogue_versions=VERSIONS)
+    v = layers.verify(subject(manual_items=("M1: money arithmetic",)), open_source=never_opened,
+                      open_target=never_opened, same_type=same_type, seeds=layers.seeds_for("x"),
+                      catalogue_versions=VERSIONS)
     assert v.outcome == verdict.NOT_TESTABLE and v.manual_items == ("M1: money arithmetic",)
-    assert statuses(v)[0] == (1, "passed") and opened == []
+    assert statuses(v)[0] == (1, "passed")
 
 
 def test_the_static_check_fails_on_an_error_on_empty_tables_or_a_shape_that_differs():
     v, source, _ = run(target=Target(static_error=True))
     assert statuses(v)[:2] == [(1, "passed"), (2, "failed")] and v.outcome == verdict.FAILED
+    assert v.evidence is not None
     assert "UNRESOLVED_COLUMN" in v.evidence["text"] and source.observed == []
 
     v, _, _ = run(target=Target(columns=("Id", "Quantity")))
-    assert statuses(v)[1] == (2, "failed") and v.evidence["differences"][0]["what"] == "column name"
+    assert statuses(v)[1] == (2, "failed") and v.evidence is not None and v.evidence["differences"][0]["what"] == "column name"
 
 
 def test_the_static_check_says_so_when_the_original_shape_is_unknown():

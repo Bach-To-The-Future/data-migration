@@ -62,7 +62,7 @@ def positive_quantities(table, rows):
     return [{"CK_Child_Qty"} if table == "Db.s.Child" and int(row["Qty"]) <= 0 else set() for row in rows]
 
 
-def rows_of(test_input, table):
+def rows_of(test_input, table) -> list[dict]:
     t = test_input.tables[table]
     return [dict(zip(t.columns, row)) for row in t.rows]
 
@@ -86,7 +86,7 @@ def test_every_table_gets_its_rows_with_values_in_the_canonical_text_of_their_ty
         assert row["Born"] is None or datetime.date.fromisoformat(row["Born"])
         assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", row["Row"])
         assert row["Doc"] is None
-        decimal.Decimal(row["Price"])
+        assert abs(decimal.Decimal(row["Price"])) <= decimal.Decimal("922337203685477.5807")   # money's range
     assert any(r["Weight"] is None for r in parents) and any(r["Weight"] is not None for r in parents)
     assert [n for n in made.notes if "Doc" in n["text"]], "a column filled with NULL only is said so"
 
@@ -158,3 +158,14 @@ def test_a_foreign_key_to_a_table_outside_the_slice_stops_generation():
                        foreign_keys=(ForeignKey(("P",), "Db.s.Missing", ("Id",)),))
     with pytest.raises(generator.CannotGenerate, match="Db.s.Missing"):
         generator.generate(CatalogSlice((orphan,)), seed=1, role="visible", accept=positive_quantities)
+
+
+def test_money_stays_inside_the_range_of_its_precision():
+    small = TableSpec("Db.s.M", columns=(ColumnSpec("Big", MONEY, nullable=False),
+                                         ColumnSpec("Small", VType.of("money", precision=10), nullable=False)))
+    for seed in range(20):
+        made = generator.generate(CatalogSlice((small,)), seed=seed, role="visible", accept=positive_quantities)
+        for big, little in made.input.tables["Db.s.M"].rows:
+            assert big is not None and little is not None
+            assert abs(decimal.Decimal(big)) <= decimal.Decimal("922337203685477.5807")
+            assert abs(decimal.Decimal(little)) <= decimal.Decimal("214748.3647")

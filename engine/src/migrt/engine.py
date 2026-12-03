@@ -7,6 +7,9 @@ from one SQL Server (its self-check first), folders of files, or both; an immuta
 snapshot in the engagement's control database with the name adjustments it extends;
 lowering, the checker, generation, layer-1 checks, the delivered project (layout, manifest, settings,
 representation rules) and the report data, which lists every SSIS package and SQL Agent job as manual work.
+
+Reconciliation of one view (`reconcile`): the same extraction and generation, then the testing module's layers, with
+the SQL Server side in its own scratch database on the sandbox and the PySpark side in its own Spark session.
 """
 from __future__ import annotations
 
@@ -24,8 +27,12 @@ from .core.differences import Catalogue
 from .core.catalog import CatalogReader, Snapshot, origin
 from .core.ir import FORMAT_VERSION, Artefact
 from .core import vocabulary
+from .core.testing import layers
+from .core.testing.layers import NotReconcilableLocally
+from .core.testing.verdict import Verdict
 from .sources.sqlserver import differences as source_differences, error_comparisons, error_mapping as source_errors, extractor, lowering, names, shapes, statement_effects
 from .sources.sqlserver import folders as folder_source
+from .sources.sqlserver import reconciliation as source_reconciliation
 from .sources.sqlserver.extractor import (ExtractorPermissionError, SettingsRequired, TimeZoneRequired,
                                           UnknownLanguage, UnsupportedServer)
 from .sources.sqlserver.folders import DuplicateCreate, FolderExtractionError
@@ -34,13 +41,15 @@ from .targets.pyspark import differences as target_differences, generator, globa
 from .targets.pyspark import types as target_types
 from .targets.pyspark.layer1 import Layer1Result
 from .targets.pyspark import names as target_names
+from .targets.pyspark import reconciliation as target_reconciliation
 
 __all__ = ["Engagement", "SqlServerSource", "Sandbox", "Folder", "FolderSettings", "ArtefactResult", "RunResult",
            "ExtractorPermissionError", "UnsupportedServer", "TimeZoneRequired", "SettingsRequired",
            "UnknownLanguage",
            "FolderExtractionError", "DuplicateCreate", "SandboxUnavailable", "EXTRACTION_ERRORS", "extract",
            "read_snapshot",
-           "name_adjustments", "extraction_findings", "recognised_artefacts", "preview_run",
+           "name_adjustments", "extraction_findings", "recognised_artefacts", "preview_run", "reconcile",
+           "ReconcileResult",
            "delete_engagement_data", "TOOL_VERSION"]
 
 TOOL_VERSION = "0.1.0"
@@ -323,6 +332,72 @@ def preview_run(engagement: Engagement, source: SqlServerSource | None, artefact
     control_db.record_run(dsn, {"id": run_id, "snapshot_id": snapshot.id, "preview": True, "started_at": started,
                                 "finished_at": finished, "report_data_sha256": _sha256(text)}, run_rows)
     return RunResult(run_id, snapshot.id, True, results, report_path)
+
+
+@dataclasses.dataclass(frozen=True)
+class ReconcileResult:
+    """One artefact's verdict, where it is written, and what was run: the delivered project, its entry point, the target
+    tables it ran over, and the seeds."""
+    verdict: Verdict
+    verdict_path: pathlib.Path
+    project: pathlib.Path
+    module: str
+    function: str
+    target_tables: list[target_reconciliation.TargetTable]
+    seeds: layers.Seeds
+
+
+def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: str, out_dir: pathlib.Path,
+              sandbox: Sandbox, folders: Sequence[Folder] = (), settings: FolderSettings | None = None) -> ReconcileResult:
+    """Reconcile one artefact (database.schema.name): extract, generate its delivered project under out_dir, and run the
+    testing module's layers on it, with the original in its own scratch database on the sandbox SQL Server and the
+    generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
+
+    No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
+    blind, from the catalog alone. Views are reconciled so far."""
+    dsn = _control(engagement)
+    snapshot = extract(engagement, source, folders, settings, sandbox)
+    snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
+    out_dir = pathlib.Path(out_dir)
+    differences = _differences()
+    parts = {identity: value[:3] for identity, value in _name_parts(snapshot).items()}
+    adjusted = target_names.Names(control_db.name_adjustments(dsn), parts)
+    project_kinds = _project_kinds(snapshot, [artefact])
+    built = _generate_artefact(snapshot, artefact, differences, adjusted, project_kinds,
+                               closing_calls(snapshot, project_kinds))
+    identity = built.ir.identity
+    if built.ir.artefact_type != "view":
+        raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views are reconciled so far")
+    project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
+                  semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
+                  units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load())
+
+    tables = source_reconciliation.slice_of(snapshot, identity)
+    subject = layers.Subject(identity, built.layer1.passed, tuple(built.layer1.failures),
+                             tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
+                             source_reconciliation.shape_of(snapshot, identity), tables)
+    module = built.file.relative_path.removesuffix(".py").replace("/", ".")
+    function = built.file.functions[0]
+    try:
+        target_tables, cannot = target_reconciliation.target_tables(tables, adjusted), None
+    except NotReconcilableLocally as refused:
+        target_tables, cannot = [], refused
+
+    def open_target() -> target_reconciliation.Runner:
+        if cannot is not None:
+            raise cannot
+        return target_reconciliation.Runner(out_dir, module, function, target_tables, settings=out_dir / "settings.json",
+                                            errors=out_dir / "error-mapping.json", label=sandbox.label)
+
+    address = shapes.SandboxAddress(sandbox.host, sandbox.port, sandbox.login, sandbox.password, sandbox.label)
+    seeds = layers.seeds_for(f"{snapshot.id}:{identity}")
+    verdict = layers.verify(subject, open_source=lambda: source_reconciliation.Runner(address, snapshot, identity),
+                            open_target=open_target, same_type=target_reconciliation.same_type, seeds=seeds,
+                            catalogue_versions=differences.versions())
+    path = out_dir / "report" / "verdicts" / f"{identity}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(verdict.to_json() + "\n", encoding="utf-8", newline="\n")
+    return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds)
 
 
 def _extraction_degradations(findings: dict) -> list[dict]:

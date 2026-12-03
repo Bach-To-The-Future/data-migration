@@ -36,6 +36,8 @@ CHECK_ROUNDS = 25
 KEY_ATTEMPTS = 50
 ALPHABET = string.ascii_letters + string.digits
 SHORT_STRING = 20               # the longest string drawn, whatever the declared length
+# The largest integer part of money and smallmoney: 922,337,203,685,477.5807 and 214,748.3647.
+MONEY_WHOLE = {19: 922_337_203_685_476, 10: 214_747}
 FIRST_DAY, LAST_DAY = datetime.date(1900, 1, 1), datetime.date(2079, 6, 5)   # inside every source date type's range
 
 # Rows of a table as the source sees them: column name -> canonical text or None.
@@ -242,12 +244,12 @@ class _Table:
         if t.name == "boolean":
             return rng.choice(["true", "false"])
         if t.name in ("decimal", "money"):
-            if t.name == "money":
-                scale, whole = 4, (15 if t.int_param("precision") == 19 else 6)
+            if t.name == "money":           # the integer part stays below the type's bound, whatever the fraction
+                scale, largest = 4, MONEY_WHOLE[t.int_param("precision")]
             else:
                 scale = t.int_param("scale")
-                whole = t.int_param("precision") - scale
-            integer = self.magnitude(10**whole - 1) if whole else 0
+                largest = 10**(t.int_param("precision") - scale) - 1
+            integer = self.magnitude(largest) if largest else 0
             fraction = rng.randint(0, 10**scale - 1) if scale else 0
             sign = "-" if rng.random() < 0.3 and (integer or fraction) else ""
             return f"{sign}{integer}" + (f".{fraction:0{scale}d}" if scale else "")

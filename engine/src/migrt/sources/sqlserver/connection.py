@@ -18,6 +18,14 @@ class ServerMessage:
     text: str
 
 
+@dataclasses.dataclass(frozen=True)
+class Execution:
+    """What one batch produced: its result sets (column names, rows by position), its errors and its messages."""
+    result_sets: list[tuple[list[str], list[tuple]]]
+    errors: list[ServerMessage]
+    messages: list[str]
+
+
 class SqlServerError(Exception):
     def __init__(self, errors: list[ServerMessage]):
         self.errors = errors
@@ -116,6 +124,38 @@ class Connection:
         if errors:
             raise SqlServerError(errors)
         return names, rows
+
+    def execute(self, sql: str) -> "Execution":
+        """Run one batch as an observed execution: every result set, with its column names and its rows by position,
+        and every error and message, in order. Errors are delivered as messages, so a statement after a failing one
+        still runs where SQL Server runs it, and nothing is raised for them."""
+        from Microsoft.Data.SqlClient import SqlCommand  # pyright: ignore[reportMissingImports]  (a .NET namespace, loaded by pythonnet at run time)
+
+        self.statements.append(sql)
+        self._messages.clear()
+        command = SqlCommand(sql, self._conn)
+        command.CommandTimeout = 120
+        result_sets: list[tuple[list[str], list[tuple]]] = []
+        try:
+            reader = command.ExecuteReader()
+        except Exception as exc:
+            return Execution([], self._errors() or [_from_exception(exc)], self._printed())
+        try:
+            while True:
+                if reader.FieldCount:
+                    names = [str(reader.GetName(i)) for i in range(reader.FieldCount)]
+                    rows = []
+                    while reader.Read():
+                        rows.append(tuple(_to_python(reader.GetValue(i)) for i in range(reader.FieldCount)))
+                    result_sets.append((names, rows))
+                if not reader.NextResult():
+                    break
+        finally:
+            reader.Close()
+        return Execution(result_sets, self._errors(), self._printed())
+
+    def _printed(self) -> list[str]:
+        return [m.text for m in self._messages if m.severity <= 10]
 
     def _errors(self) -> list[ServerMessage]:
         return [m for m in self._messages if m.severity > 10]

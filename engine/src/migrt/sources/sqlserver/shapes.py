@@ -118,7 +118,8 @@ def _type_parts(identity: str, database: str, schemas: list[str]) -> tuple[str, 
     return schema, rest[len(schema) + 1:]
 
 
-def _column_sql(column: dict, database: str, schemas: list[str]) -> str:
+def _column_sql(column: dict, database: str, schemas: list[str], faithful: bool = False) -> str:
+    """A column's definition. `faithful` adds what only running code needs: its identity and its default."""
     if column.get("computed"):
         persisted = " PERSISTED" if column.get("computed_persisted") else ""
         return f"{quote(column['name'])} AS ({column['computed_expression']}){persisted}"
@@ -133,12 +134,17 @@ def _column_sql(column: dict, database: str, schemas: list[str]) -> str:
     if collation and not SAFE_COLLATION.match(collation):
         raise _Cannot(f"a collation name SQL Server does not use: {collation!r}")
     collate = f" COLLATE {collation}" if collation else ""
-    return f"{quote(column['name'])} {declared}{collate} {'NULL' if column['nullable'] else 'NOT NULL'}"
+    extra = ""
+    if faithful and column.get("identity"):
+        extra += f" IDENTITY({int(column['identity_seed'])}, {int(column['identity_increment'])})"
+    if faithful and column.get("default"):
+        extra += f" CONSTRAINT {quote(column['default']['name'])} DEFAULT {column['default']['definition']}"
+    return f"{quote(column['name'])} {declared}{collate}{extra} {'NULL' if column['nullable'] else 'NOT NULL'}"
 
 
-def _table_sql(obj: CatalogObject, database: str, schemas: list[str]) -> str:
+def _table_sql(obj: CatalogObject, database: str, schemas: list[str], faithful: bool = False) -> str:
     _, schema, name = obj.fact("name_parts").value
-    columns = ", ".join(_column_sql(c, database, schemas) for c in obj.fact("columns").value)
+    columns = ", ".join(_column_sql(c, database, schemas, faithful) for c in obj.fact("columns").value)
     return f"CREATE TABLE {_qualified(schema, name)} ({columns})"
 
 
@@ -190,10 +196,10 @@ class _Scratch:
     """One scratch database in the sandbox, created for one client database and dropped
     after it, whatever happens."""
 
-    def __init__(self, address: SandboxAddress, statements: list[str] | None):
+    def __init__(self, address: SandboxAddress, statements: list[str] | None, prefix: str = SANDBOX_DATABASE):
         self.address, self.statements = address, statements
         label = re.sub(r"[^A-Za-z0-9]", "", address.label)[:24]
-        self.name = SANDBOX_DATABASE + (label + "_" if label else "") + uuid.uuid4().hex[:12]
+        self.name = prefix + (label + "_" if label else "") + uuid.uuid4().hex[:12]
 
     def _open(self, database: str) -> Connection:
         a = self.address
@@ -273,7 +279,9 @@ def _recreatable(obj: CatalogObject) -> bool:
     return obj.has_fact("extractable") and bool(obj.fact("extractable").value)
 
 
-def _recreate(conn: Connection, database: str, objects: list[CatalogObject]) -> _Recreation:
+def _recreate(conn: Connection, database: str, objects: list[CatalogObject], *, faithful: bool = False) -> _Recreation:
+    """Recreate `objects` in the scratch database. `faithful` gives tables their identities and defaults, which running
+    code needs and describing a shape does not."""
     schemas = sorted({o.fact("name_parts").value[1] for o in objects if o.has_fact("name_parts")}
                      | {_type_schema(o.identity, database, objects) for o in objects
                         if o.kind in ("user_type", "table_type")})
@@ -301,7 +309,7 @@ def _recreate(conn: Connection, database: str, objects: list[CatalogObject]) -> 
                 reason = r.attempt(o.identity, lambda o=o: creatable(o.fact("source_text").value),
                                    **_module_settings(o))
             elif o.kind == "table":
-                reason = r.attempt(o.identity, lambda o=o: _table_sql(o, database, schemas))
+                reason = r.attempt(o.identity, lambda o=o: _table_sql(o, database, schemas, faithful))
             else:
                 reason = r.attempt(o.identity, lambda o=o: _synonym_sql(o))
             if reason is not None:
