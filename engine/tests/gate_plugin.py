@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import sys
+import time
 
 import pytest
 
@@ -17,6 +18,7 @@ RUNNER_NAME = "runner_process"
 WORKER_MEMORY = 4 * 1024**3  # each worker may hold a 4 GiB Spark driver
 _KEEP = pytest.StashKey[object]()  # "all" or the set of listed module paths
 _SPARK_STARTS = pytest.StashKey[list]()
+_SHARED = pytest.StashKey[float]()  # seconds a test's setup spent setting up session-scoped fixtures
 _LAST = pytest.StashKey[bool]()  # the process's last test, whose teardown finalises the session-scoped fixtures
 _running: list[pytest.Item] = []  # tests in their setup, call or teardown, innermost last
 
@@ -98,6 +100,19 @@ def pytest_runtest_protocol(item, nextitem):
         _running.pop()
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(fixturedef, request):
+    """Times each session-scoped fixture's setup: it is shared by the whole run, so it is not the time of the test that
+    happens to set it up first (which, with pytest-xdist workers, is a different test on each worker)."""
+    if fixturedef.scope != "session" or not _running:
+        return (yield)
+    started = time.perf_counter()
+    try:
+        return (yield)
+    finally:
+        _running[-1].stash[_SHARED] = _running[-1].stash.get(_SHARED, 0.0) + time.perf_counter() - started
+
+
 @pytest.hookimpl(tryfirst=True)
 def pytest_runtest_setup(item):
     if "spark" in getattr(item, "fixturenames", ()) and item.get_closest_marker("slow") is None:
@@ -109,6 +124,7 @@ def pytest_runtest_makereport(item, call):
     report = yield
     report.marked_slow = item.get_closest_marker("slow") is not None
     report.finalises_session = call.when == "teardown" and item.stash.get(_LAST, False)
+    report.shared_setup = item.stash.get(_SHARED, 0.0) if call.when == "setup" else 0.0
     started = item.stash.get(_SPARK_STARTS, [])
     if started:
         report.outcome = "failed"
@@ -129,9 +145,11 @@ class _Controller:
         self.deselected: set[str] = set()
 
     def pytest_runtest_logreport(self, report):
-        # The last test's teardown finalises every session-scoped fixture (stopping Spark), so it is not the test's time.
+        # The last test's teardown finalises every session-scoped fixture (stopping Spark), and a session-scoped
+        # fixture's setup is shared by the run: neither is the test's time.
         if not getattr(report, "marked_slow", False) and not getattr(report, "finalises_session", False):
-            self.durations[report.nodeid] = self.durations.get(report.nodeid, 0.0) + report.duration
+            own = max(0.0, report.duration - getattr(report, "shared_setup", 0.0))
+            self.durations[report.nodeid] = self.durations.get(report.nodeid, 0.0) + own
 
     @pytest.hookimpl(optionalhook=True)
     def pytest_testnodedown(self, node, error):
