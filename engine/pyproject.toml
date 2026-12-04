@@ -21,6 +21,9 @@ migrt_spark = ["spark-failures.json"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-p no:cacheprovider --strict-markers"
+# A test not marked slow that takes longer fails the run (tests/gate_plugin.py). Tests measured over 2 s are marked,
+# so the limit leaves room for a slower machine.
+slow_threshold = 5
 
 [tool.pyright]
 include = ["src", "tests"]

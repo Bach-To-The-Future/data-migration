@@ -11,6 +11,7 @@ def _dsn(engagement):
     return control_db.ensure_database(engagement.control_server_dsn, engagement.name)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("statement", [
     "UPDATE catalog_fact SET value = '\"changed\"'",
     "DELETE FROM catalog_object",
@@ -25,6 +26,7 @@ def test_a_stored_snapshot_cannot_be_changed(engagement, extractor_server, state
             conn.execute(statement)
 
 
+@pytest.mark.slow
 def test_rows_added_to_a_stored_snapshot_are_detected_on_reading_it(engagement, extractor_server):
     snapshot = engine.extract(engagement, extractor_server)
     with psycopg.connect(_dsn(engagement)) as conn:

@@ -5,6 +5,8 @@ messages, row counts and identity, which are lowered, so one left opaque has a r
 import collections
 import pathlib
 
+import pytest
+
 from migrt.core import checker
 from migrt.sources.sqlserver import extractor, lowering, parser
 from migrt.core.catalog import CatalogReader
@@ -34,6 +36,7 @@ def lowered_modules(snapshot):
         yield o.identity, artefact, reader
 
 
+@pytest.mark.slow
 def test_the_checker_passes_on_every_corpus_procedure_trigger_and_function(corpus_snapshot):
     failures, count = {}, 0
     for identity, artefact, reader in lowered_modules(corpus_snapshot):
@@ -56,6 +59,7 @@ def test_the_checker_passes_on_every_sample_batch_script(corpus_snapshot):
     assert failures == {}
 
 
+@pytest.mark.slow
 def test_no_statement_the_ticket_lowers_is_left_opaque_in_the_corpus(corpus_snapshot):
     left = collections.defaultdict(list)
     for identity, artefact, _ in lowered_modules(corpus_snapshot):

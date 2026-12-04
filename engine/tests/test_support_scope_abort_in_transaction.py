@@ -11,6 +11,8 @@ import pytest
 import migrt_spark as lib
 from support_harness import C, error_of
 
+pytestmark = pytest.mark.slow
+
 BEFORE = "BEGIN TRAN; INSERT {s}.T VALUES (2, 20); SELECT * FROM {s}.nosuch; INSERT {s}.T VALUES (3, 30)"
 
 

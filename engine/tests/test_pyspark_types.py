@@ -57,6 +57,7 @@ SPEC_TABLE = [
 ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("declared, spark, rule, flagged", SPEC_TABLE)
 def test_a_sql_server_type_reaches_its_spark_type_through_both_halves(declared, spark, rule, flagged):
     vocabulary_type = source.from_column(declared)

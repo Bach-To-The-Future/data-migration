@@ -12,6 +12,8 @@ from migrt.core.catalog import Fact, Snapshot
 from migrt.core.testing import generator, layers
 from migrt.sources.sqlserver import reconciliation, shapes
 
+pytestmark = pytest.mark.slow
+
 VIEW = "AdventureWorks2022.Production.vProductAndDescription"
 TABLES = {f"AdventureWorks2022.Production.{t}" for t in (
     "Product", "ProductModel", "ProductModelProductDescriptionCulture", "ProductDescription", "Culture",

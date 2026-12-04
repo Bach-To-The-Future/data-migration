@@ -8,6 +8,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 from conftest import sandbox_server
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -32,6 +34,7 @@ def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+@pytest.mark.slow
 def test_the_project_follows_the_decided_layout_with_a_package_for_every_folder(engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path)
 
@@ -48,6 +51,7 @@ def test_the_project_follows_the_decided_layout_with_a_package_for_every_folder(
         assert (tmp_path / name).is_file(), name
 
 
+@pytest.mark.slow
 def test_the_delivered_layout_names_no_folder_or_module_converted(engagement, extractor_server, tmp_path):
     """The code is generated, and nothing has verified it: "converted" is a verdict (ADR 0012), so no folder, file or
     module of the delivered project carries the word, and the generated code sits under `generated/`."""
@@ -61,6 +65,7 @@ def test_the_delivered_layout_names_no_folder_or_module_converted(engagement, ex
     assert all(e["module"].startswith("generated.") for e in manifest["entry_points"])
 
 
+@pytest.mark.slow
 def test_a_query_batch_read_from_a_folder_is_generated_under_its_databases_batches_folder(engagement, tmp_path):
     from migrt import engine
 
@@ -80,6 +85,7 @@ def test_a_query_batch_read_from_a_folder_is_generated_under_its_databases_batch
     assert recorded[("python-module", "RetailSample.batches")]["batches/customer_dedup"] == "batches_customer_dedup"
 
 
+@pytest.mark.slow
 def test_every_module_of_the_project_imports_and_defines_what_the_manifest_says(engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path)
     manifest = read_json(tmp_path / "manifest.json")
@@ -101,6 +107,7 @@ def test_every_module_of_the_project_imports_and_defines_what_the_manifest_says(
             del sys.modules[name]
 
 
+@pytest.mark.slow
 def test_the_manifest_has_one_entry_point_per_artefact_saying_how_to_invoke_it_and_read_its_results(
         engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path)
@@ -126,6 +133,7 @@ def test_the_manifest_has_one_entry_point_per_artefact_saying_how_to_invoke_it_a
     assert entries[TRIGGER]["call"] == "trOrder_AuditStatus(ss, inserted, deleted)"
 
 
+@pytest.mark.slow
 def test_the_settings_file_holds_the_catalogs_semantic_settings_with_their_origin_and_a_fingerprint(
         engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path)
@@ -167,6 +175,7 @@ def test_the_settings_a_secret_stands_for_are_listed_to_be_filled_in_and_never_h
                for s in item["secrets"])
 
 
+@pytest.mark.slow
 def test_the_representation_rules_are_published_in_the_project(engagement, extractor_server, tmp_path):
     from migrt.targets.pyspark import types
 
@@ -175,6 +184,7 @@ def test_the_representation_rules_are_published_in_the_project(engagement, extra
     assert (tmp_path / "representation-rules.md").read_text(encoding="utf-8") == types.representation_rules_markdown()
 
 
+@pytest.mark.slow
 def test_source_comments_appear_beside_the_generated_code_marked_as_from_the_original(
         engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path)
@@ -220,6 +230,7 @@ def test_a_dependency_between_generated_artefacts_is_an_import_and_otherwise_man
     assert alone.artefacts[0].layer1.passed, alone.artefacts[0].layer1.failures
 
 
+@pytest.mark.slow
 def test_every_corpus_procedure_and_trigger_generates_passes_layer_1_and_is_reported(engagement, extractor_server, tmp_path):
     from migrt import engine
 
@@ -241,6 +252,7 @@ def test_every_corpus_procedure_and_trigger_generates_passes_layer_1_and_is_repo
     assert "converted" not in json.dumps(report["sign_off"]).lower()
 
 
+@pytest.mark.slow
 def test_a_construct_replaced_by_a_failure_is_reported_as_manual_work_with_the_reason_of_the_one_that_failed(
         engagement, extractor_server, tmp_path):
     result = run(engagement, extractor_server, tmp_path, artefacts=[LABEL_VIEW])
@@ -251,6 +263,7 @@ def test_a_construct_replaced_by_a_failure_is_reported_as_manual_work_with_the_r
     assert any("its code is not generated, because of manual work 1" in c["reason"] for c in item["constructs"])
 
 
+@pytest.mark.slow
 def test_the_whole_project_is_deterministic_outside_the_reports_run_specific_section(engagement, extractor_server, tmp_path):
     run(engagement, extractor_server, tmp_path / "a")
     run(engagement, extractor_server, tmp_path / "b")
@@ -263,6 +276,7 @@ def test_the_whole_project_is_deterministic_outside_the_reports_run_specific_sec
     assert len(tree(tmp_path / "a")) > 10
 
 
+@pytest.mark.slow
 def test_the_type_mapping_version_is_among_the_reports_versions(engagement, extractor_server, tmp_path):
     from migrt.targets.pyspark import types
 
@@ -271,6 +285,7 @@ def test_the_type_mapping_version_is_among_the_reports_versions(engagement, extr
     assert read_json(result.report_data_path)["run"]["versions"]["type_mapping"] == types.version()
 
 
+@pytest.mark.slow
 def test_the_report_assumes_the_servers_language_for_the_logins_the_clients_applications_use(
         engagement, extractor_server, tmp_path):
     result = run(engagement, extractor_server, tmp_path)
@@ -287,6 +302,7 @@ def test_the_report_assumes_the_servers_language_for_the_logins_the_clients_appl
         "assumption": assumption["text"]}
 
 
+@pytest.mark.slow
 def test_the_login_language_assumption_holds_for_folders_alone_too(engagement, tmp_path):
     from migrt import engine
 
@@ -305,6 +321,7 @@ def test_the_login_language_assumption_holds_for_folders_alone_too(engagement, t
     assert semantic["datefirst"]["origin"].startswith("assumed: derived from the language setting")
 
 
+@pytest.mark.slow
 def test_the_project_carries_the_sources_half_of_the_error_mapping_for_session_state_to_read(engagement, extractor_server, tmp_path):
     """The library holds the target's half; the source's half is data beside the settings (ADR 0019), and the library reads
     exactly what the engine's half says."""

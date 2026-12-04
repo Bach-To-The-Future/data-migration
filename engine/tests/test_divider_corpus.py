@@ -7,6 +7,8 @@ come from that shape: the blocks are opened, the string assignments cannot be di
 dropped."""
 import pathlib
 
+import pytest
+
 from migrt.core import checker, divider
 from migrt.core.catalog import CatalogReader
 from migrt.sources.sqlserver import extractor, lowering, names, parser
@@ -61,6 +63,7 @@ def test_the_checker_passes_on_every_part_of_the_long_procedure(corpus_snapshot)
         assert checker.check(part, lowering.columns_of(reader)) == []
 
 
+@pytest.mark.slow
 def test_the_checker_passes_on_every_part_of_every_corpus_artefact(corpus_snapshot):
     failures, counted = {}, 0
     for identity, artefact, reader in lowered_modules(corpus_snapshot):

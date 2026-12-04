@@ -7,6 +7,8 @@ import pytest
 import migrt_spark as lib
 from support_harness import C
 
+pytestmark = pytest.mark.slow
+
 
 def settings_file(tmp_path, *, secret_value=None):
     path = tmp_path / "settings.json"

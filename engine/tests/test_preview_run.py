@@ -3,9 +3,12 @@ corpus generated end to end as a preview run (issue #36)."""
 import ast
 import json
 
+import pytest
+
 VIEW = "RetailSample.sales.vOrderTotals"
 
 
+@pytest.mark.slow
 def test_preview_run_generates_one_view_into_the_delivered_project_layout(engagement, extractor_server, tmp_path):
     from migrt import engine
 
@@ -19,6 +22,7 @@ def test_preview_run_generates_one_view_into_the_delivered_project_layout(engage
     assert [n.name for n in tree.body if isinstance(n, ast.FunctionDef)] == ["vOrderTotals"]
 
 
+@pytest.mark.slow
 def test_generated_file_passes_layer_1(engagement, extractor_server, tmp_path):
     from migrt import engine
 
@@ -32,6 +36,7 @@ def test_generated_file_passes_layer_1(engagement, extractor_server, tmp_path):
     }
 
 
+@pytest.mark.slow
 def test_report_data_says_not_reconciled_with_the_preview_banner(engagement, extractor_server, tmp_path):
     from migrt import engine
 
@@ -51,6 +56,7 @@ def test_report_data_says_not_reconciled_with_the_preview_banner(engagement, ext
     assert {c["status"] for c in item["constructs"]} == {"Not reconciled (preview run)", "manual work"}
 
 
+@pytest.mark.slow
 def test_unsupported_operations_are_reported_as_manual_work_never_dropped(engagement, extractor_server, tmp_path):
     """money arithmetic has no PySpark generation yet: the column stays in the file as a
     loud failure and is listed in the report, never silently left out."""
@@ -65,6 +71,7 @@ def test_unsupported_operations_are_reported_as_manual_work_never_dropped(engage
     assert "ComputedTotal" in result.artefacts[0].file.read_text(encoding="utf-8")
 
 
+@pytest.mark.slow
 def test_report_data_is_deterministic_outside_its_run_specific_section(engagement, extractor_server, tmp_path):
     from migrt import engine
 
@@ -80,6 +87,7 @@ def test_report_data_is_deterministic_outside_its_run_specific_section(engagemen
     assert first.artefacts[0].file.read_bytes() == second.artefacts[0].file.read_bytes()
 
 
+@pytest.mark.slow
 def test_a_view_whose_plan_is_not_generated_fails_when_called_never_returns_nothing(engagement, extractor_server, tmp_path):
     """TOP ... WITH TIES is lowered (issue #42) to a `limit` step the target cannot generate yet: the
     step is listed as manual work, the file still passes layer 1, and calling the function raises
@@ -108,6 +116,7 @@ def test_a_view_whose_plan_is_not_generated_fails_when_called_never_returns_noth
         namespace["vTopProducts"](Session())
 
 
+@pytest.mark.slow
 def test_report_data_carries_both_halves_of_the_differences_catalogue(engagement, extractor_server, tmp_path):
     """Caveats and manual-work reasons are worded from the catalogue, keyed by entry ID:
     SQL Server's behaviour from the source half, Spark's from the target half (issue #102)."""

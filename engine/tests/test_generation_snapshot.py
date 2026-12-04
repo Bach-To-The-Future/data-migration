@@ -243,6 +243,7 @@ def test_captures_of_different_artefacts_are_refused_before_any_artefact_is_name
 
 # ---------------------------------------------------------------- the capture half, against the corpus
 
+@pytest.mark.slow
 def test_every_artefact_of_the_development_corpus_is_generated_in_a_capture(tmp_path):
     """The capture half calls into the engine, which can change under it."""
     snapshot.capture(tmp_path / "capture")
@@ -252,6 +253,7 @@ def test_every_artefact_of_the_development_corpus_is_generated_in_a_capture(tmp_
     assert len(index) > 50 and failed == 0
 
 
+@pytest.mark.slow
 def test_the_capture_command_fails_when_one_artefact_does(tmp_path, monkeypatch, capsys):
     from migrt import engine
 

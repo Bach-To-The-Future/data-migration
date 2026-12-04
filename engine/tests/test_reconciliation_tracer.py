@@ -9,6 +9,8 @@ import pytest
 
 from conftest import RUN, sa_connection, sandbox_server
 
+pytestmark = pytest.mark.slow
+
 VIEW = "AdventureWorks2022.Production.vProductAndDescription"
 GENERATED = "generated/AdventureWorks2022/Production/views/vProductAndDescription.py"
 

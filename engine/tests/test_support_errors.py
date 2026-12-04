@@ -5,6 +5,8 @@ import pytest
 import migrt_spark as lib
 from support_harness import C, assert_same_error, error_of
 
+pytestmark = pytest.mark.slow
+
 
 # ---------------------------------------------------------------------- RAISERROR: the text
 

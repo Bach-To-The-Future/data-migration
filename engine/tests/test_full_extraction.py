@@ -28,6 +28,7 @@ def facts(snapshot, identity):
 
 # ---------------------------------------------------------------- every catalog level
 
+@pytest.mark.slow
 def test_the_server_and_the_database_levels(engagement, scratch):
     snapshot = engine.extract(engagement, scratch)
 
@@ -130,6 +131,7 @@ def test_a_table_with_its_columns_constraints_and_row_count(engagement, scratch)
     assert (ux["name"], ux["included"], ux["filter"]) == ("UX_Child_Email", ["ParentId"], "([Email] IS NOT NULL)")
 
 
+@pytest.mark.slow
 def test_row_counts_come_from_metadata(engagement, extractor_server):
     snapshot = engine.extract(engagement, extractor_server)
 
@@ -191,6 +193,7 @@ def test_synonyms_types_and_sequences(engagement, scratch):
     assert (seq["type"], seq["start"], seq["increment"]) == ("bigint", 100, 5)
 
 
+@pytest.mark.slow
 def test_sql_agent_jobs_from_msdb(engagement, extractor_server):
     snapshot = engine.extract(engagement, extractor_server)
 
@@ -312,6 +315,7 @@ def test_sql_servers_dependency_metadata_is_a_cross_check_with_disagreements_rep
     assert reported["databases"][f"{SCRATCH}"] == {"status": "run"}
 
 
+@pytest.mark.slow
 def test_what_one_side_never_records_is_set_aside_and_listed_never_dropped(engagement, extractor_server):
     snapshot = engine.extract(engagement, extractor_server)
 
@@ -322,6 +326,7 @@ def test_what_one_side_never_records_is_set_aside_and_listed_never_dropped(engag
     assert search["ignored_parser"]["entries"] == ["name:sys.sp_executesql"]
 
 
+@pytest.mark.slow
 def test_a_real_disagreement_on_the_public_corpus_is_reported(engagement, tmp_path):
     """SQL Server records the alias of a point-in-time read (`FOR SYSTEM_TIME AS OF @ValidFrom AS cc`) as a dependency of its
     own; the parser takes it for the name of the table it is, not for an object. A development-corpus procedure (issue #38)."""
@@ -385,6 +390,7 @@ def test_what_the_identity_leaves_out_is_exactly_what_the_recorded_decision_list
     assert _adr_table("Object kind") == extractor.INFORMATIONAL_FACTS
 
 
+@pytest.mark.slow
 def test_nothing_read_by_conversion_tests_or_validation_comes_from_what_the_identity_leaves_out(scratch_database):
     """Every fact outside the ignored list is unchanged when every ignored raw cell changes,
     and so is the snapshot; the informational row counts built from them do change. The
@@ -446,6 +452,7 @@ def test_re_extracting_an_unchanged_server_invalidates_nothing(engagement, scrat
 
 # ---------------------------------------------------------------- name adjustments
 
+@pytest.mark.slow
 def test_name_adjustments_are_recorded_once_and_kept_by_later_extractions(engagement, scratch, scratch_database):
     engine.extract(engagement, scratch)
     first = engine.name_adjustments(engagement)
@@ -509,6 +516,7 @@ def test_a_grant_that_advances_a_sequence_is_refused(engagement, scratch, scratc
     assert f"database {SCRATCH}: UPDATE on [s].[Seq]" in raised.value.excess
 
 
+@pytest.mark.slow
 def test_insert_reported_on_a_history_table_is_refused_by_sql_server_and_recorded(engagement, tmp_path):
     """SQL Server reports INSERT on WideWorldImporters' temporal history tables to a login
     granted nothing there, and refuses it (ADR 0024). The extraction goes ahead and says so."""
@@ -539,6 +547,7 @@ def test_row_derived_counters_stay_in_the_raw_capture_only(engagement, scratch):
     assert not any("last_value" in c for c in facts(snapshot, f"{SCRATCH}.s.Parent")["columns"])
 
 
+@pytest.mark.slow
 def test_inserting_rows_and_drawing_sequence_values_leaves_the_snapshot_unchanged(engagement, scratch,
                                                                                   scratch_database):
     """The counters move with the client's rows, not its objects (ADR 0023, amended): the

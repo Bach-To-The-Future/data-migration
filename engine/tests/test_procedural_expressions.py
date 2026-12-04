@@ -50,6 +50,7 @@ def _tinyint(name: str) -> dict:
 NEGATE = "CREATE PROCEDURE sales.uspNegate @a int AS BEGIN\nRETURN -@a;\nEND"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("a", INT_EDGES, ids=repr)
 def test_a_negated_integer_gives_sql_servers_value_or_its_overflow_error(corpus_snapshot, duo, a):
     file, function = procedure(corpus_snapshot, NEGATE, [parameter("@a")], name="uspNegate")
@@ -61,6 +62,7 @@ def test_a_negated_integer_gives_sql_servers_value_or_its_overflow_error(corpus_
 COALESCE = "CREATE PROCEDURE sales.uspCoalesce @a int, @b int, @c int AS BEGIN\nRETURN COALESCE(@a, @b, @c, 99);\nEND"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", list(itertools.product([None, 1, 2], repeat=3)), ids=repr)
 def test_coalesce_gives_the_first_value_that_is_not_null(corpus_snapshot, duo, values):
     file, function = procedure(corpus_snapshot, COALESCE, [parameter("@a"), parameter("@b"), parameter("@c")],
@@ -75,6 +77,7 @@ BETWEEN = ("CREATE PROCEDURE sales.uspBetween @a int, @lo int, @hi int AS BEGIN\
            "IF @a BETWEEN @lo AND @hi RETURN 1;\nIF @a NOT BETWEEN @lo AND @hi RETURN 2;\nRETURN 3;\nEND")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", list(itertools.product([None, 1, 2, 3], repeat=3)), ids=repr)
 def test_between_and_not_between_are_three_valued(corpus_snapshot, duo, values):
     file, function = procedure(corpus_snapshot, BETWEEN, [parameter("@a"), parameter("@lo"), parameter("@hi")],
@@ -89,6 +92,7 @@ IN_LIST = ("CREATE PROCEDURE sales.uspIn @a int, @b int, @c int AS BEGIN\n"
            "IF @a IN (@b, @c, 7) RETURN 1;\nIF @a NOT IN (@b, @c, 7) RETURN 2;\nRETURN 3;\nEND")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", list(itertools.product([None, 1, 7], repeat=3)), ids=repr)
 def test_in_and_not_in_are_unknown_when_nothing_matches_and_a_value_is_null(corpus_snapshot, duo, values):
     file, function = procedure(corpus_snapshot, IN_LIST, [parameter("@a"), parameter("@b"), parameter("@c")], name="uspIn")
@@ -140,6 +144,7 @@ def same_outcome(target, sql_server, bits: int = 32):
     return target == sql_server
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("kind", sorted(SQL_TYPES))
 def test_negation_of_each_integer_type_gives_sql_servers_value_or_its_overflow_error(corpus_snapshot, duo, kind):
     create = f"CREATE PROCEDURE sales.uspNeg @a {kind}, @r {kind} OUTPUT AS BEGIN\nSET @r = -@a;\nEND"
@@ -170,6 +175,7 @@ STRING_COALESCE = ("CREATE PROCEDURE sales.uspCoalesceText @a varchar(5), @b var
                    "SET @r = COALESCE(@a, @b, 'zz');\nEND")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", list(itertools.product([None, "x", "yy"], repeat=2)), ids=repr)
 def test_coalesce_of_strings_gives_the_first_value_that_is_not_null(corpus_snapshot, duo, values):
     parameters = [parameter("@a", "varchar", length=5), parameter("@b", "varchar", length=5),
@@ -196,6 +202,7 @@ def test_coalesce_of_an_integer_and_a_string_converts_text_to_a_number_which_is_
 ISNULL = "CREATE PROCEDURE sales.uspIsNull @a int, @b int AS BEGIN\nRETURN ISNULL(@a, @b);\nEND"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", list(itertools.product([None, 1, 2], repeat=2)), ids=repr)
 def test_isnull_gives_its_first_argument_unless_that_is_null(corpus_snapshot, duo, values):
     file, function = procedure(corpus_snapshot, ISNULL, [parameter("@a"), parameter("@b")], name="uspIsNull")
@@ -205,6 +212,7 @@ def test_isnull_gives_its_first_argument_unless_that_is_null(corpus_snapshot, du
     assert file.file.manual_items == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", [(None, 5), (None, 2147483648), (1, 2147483648), (None, -2147483649), (7, None)], ids=repr)
 def test_isnull_converts_its_replacement_to_the_type_of_its_first_argument_as_sql_server_does(corpus_snapshot, duo, values):
     sql = "CREATE PROCEDURE sales.uspIsNullWide @a int, @b bigint AS BEGIN\nRETURN ISNULL(@a, @b);\nEND"
@@ -255,6 +263,7 @@ def rows_on_both(duo, sql: str, name: str, function, parameters: dict, cases: li
     return expected, actual, dtype
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("kind", ["int", "bigint", "smallint"])
 def test_a_negation_in_a_function_gives_sql_servers_value_or_fails_where_it_fails(corpus_snapshot, duo, kind):
     sql, function = column_function(corpus_snapshot, "-@a", {"a": kind}, returns=kind)
@@ -276,6 +285,7 @@ def test_a_tinyint_column_is_manual_work_until_the_number_helpers_hold_its_range
     assert file.file.manual_items and {m.waits_for for m in file.file.manual_items} == {("#87",)}
 
 
+@pytest.mark.slow
 def test_coalesce_in_a_function_gives_the_first_value_that_is_not_null_in_the_widest_type(corpus_snapshot, duo):
     parameters = {"a": "int", "b": "bigint", "c": "int"}
     sql, function = column_function(corpus_snapshot, "COALESCE(@a, @b, @c)", parameters, returns="bigint")
@@ -286,6 +296,7 @@ def test_coalesce_in_a_function_gives_the_first_value_that_is_not_null_in_the_wi
     assert actual == expected and dtype == "bigint"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name,body", [
     ("between", "CASE WHEN @a BETWEEN @b AND @c THEN 1 ELSE 0 END"),
     ("not between", "CASE WHEN @a NOT BETWEEN @b AND @c THEN 1 ELSE 0 END"),
@@ -311,6 +322,7 @@ def test_the_four_kinds_are_handled_by_the_generator():
 LAZY = "CREATE PROCEDURE sales.uspLazy @a int, @zero int AS BEGIN\nRETURN COALESCE(@a, 1 / @zero, 5);\nEND"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("values", [(1, 0), (None, 0), (None, 1), (2, 1)], ids=repr)
 def test_coalesce_evaluates_an_argument_only_when_the_ones_before_it_are_null(corpus_snapshot, duo, values):
     file, function = procedure(corpus_snapshot, LAZY, [parameter("@a"), parameter("@zero")], name="uspLazy")

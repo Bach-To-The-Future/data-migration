@@ -7,6 +7,8 @@ import subprocess
 import sys
 import threading
 
+import pytest
+
 from migrt import engine
 from migrt.core.catalog import Snapshot
 from migrt.sources.sqlserver import shapes
@@ -32,6 +34,7 @@ def test_the_suites_scratch_databases_carry_the_runs_suffix():
     assert SCRATCH == f"MigrtExtractTest_{RUN}"
 
 
+@pytest.mark.slow
 def test_two_test_runs_at_once_do_not_interfere():
     runs = ["a1b2c3d4", "e5f6a7b8"]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -47,6 +50,7 @@ def test_two_test_runs_at_once_do_not_interfere():
     assert [leftover(run) for run in runs] == [[], []]
 
 
+@pytest.mark.slow
 def test_two_descriptions_at_once_use_their_own_scratch_databases(engagement):
     snapshot = engine.extract(engagement, sandbox_server(databases=("RetailSample",)))
     sent: dict[str, list[str]] = {"a": [], "b": []}

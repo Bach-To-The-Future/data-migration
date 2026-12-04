@@ -78,6 +78,7 @@ def differences(live, folder, *, unnamed_ok=False):
 
 # ---------------------------------------------------------------- folders alone
 
+@pytest.mark.slow
 def test_folders_alone_rebuild_the_sample_databases_catalog_as_the_server_has_it(engagement):
     folder = engine.extract(engagement, None, SAMPLE_FOLDERS, RETAIL)
     live = engine.extract(engagement, sandbox_server())
@@ -92,6 +93,7 @@ def test_folders_alone_rebuild_the_sample_databases_catalog_as_the_server_has_it
             assert o.fact("parameters").value == live.get(o.identity).fact("parameters").value, o.identity
 
 
+@pytest.mark.slow
 def test_folders_alone_rebuild_a_case_sensitive_database_with_every_kind_of_object(engagement, scratch_database,
                                                                                     tmp_path):
     (tmp_path / "scratch.sql").write_text("\nGO\n".join(SCRATCH_BATCHES) + "\nGO\n", encoding="utf-8")
@@ -306,6 +308,7 @@ def test_the_collation_time_zone_version_and_level_are_required_without_a_server
                                     "the compatibility level of database RetailSample, which selects the parser"]
 
 
+@pytest.mark.slow
 def test_everything_else_a_server_would_have_supplied_is_recorded_as_assumed(engagement):
     snapshot = engine.extract(engagement, None, SAMPLE_FOLDERS, RETAIL)
 
@@ -331,6 +334,7 @@ def test_everything_else_a_server_would_have_supplied_is_recorded_as_assumed(eng
     assert [a["fact"] for a in trigger] == ["firing_order"]
 
 
+@pytest.mark.slow
 def test_the_report_has_a_completeness_summary_and_flags_every_assumed_collation(engagement, tmp_path):
     result = engine.preview_run(engagement, None, ["RetailSample.sales.vOrderTotals"], tmp_path, SAMPLE_FOLDERS,
                                 RETAIL)
@@ -358,6 +362,7 @@ def test_the_report_has_a_completeness_summary_and_flags_every_assumed_collation
     assert {"assumption", "reduced coverage", "skipped check"} <= kinds
 
 
+@pytest.mark.slow
 def test_a_query_batch_from_a_folder_is_an_artefact_with_its_references(engagement):
     snapshot = engine.extract(engagement, None, SAMPLE_FOLDERS, RETAIL)
 
@@ -387,6 +392,7 @@ def test_every_file_is_kept_verbatim_and_every_other_file_is_listed(engagement, 
     assert {"file": "Db/notes.txt", "role": folders.NOT_READ, "reason": "not a .sql, .dtsx or result-shape export file"} in files
 
 
+@pytest.mark.slow
 def test_one_command_previews_a_view_from_folders_alone(engagement, tmp_path, capsys):
     common = ["preview", "--engagement", engagement.name, "--control-dsn", os.environ["MIGRT_CONTROL_DSN"],
               "--no-server", "--folder", f"RetailSample={SAMPLE / 'database'}",
@@ -408,6 +414,7 @@ def test_one_command_previews_a_view_from_folders_alone(engagement, tmp_path, ca
 
 # ---------------------------------------------------------------- beside a live server
 
+@pytest.mark.slow
 def test_beside_a_live_server_its_objects_come_from_the_server_and_files_add_batches_and_packages(engagement):
     snapshot = engine.extract(engagement, sandbox_server(), SAMPLE_FOLDERS)
 
@@ -429,6 +436,7 @@ def test_a_folder_for_a_database_the_server_extraction_does_not_read_is_refused(
 
 # ---------------------------------------------------------------- recognised artefacts
 
+@pytest.mark.slow
 def test_an_ssis_package_is_inventoried_with_its_references_to_catalog_objects(engagement):
     snapshot = engine.extract(engagement, sandbox_server(), SAMPLE_FOLDERS)
 
@@ -445,6 +453,7 @@ def test_an_ssis_package_is_inventoried_with_its_references_to_catalog_objects(e
     assert PACKAGE in reader.referrers("RetailSample.sales.uspApplyPriceImport")
 
 
+@pytest.mark.slow
 def test_a_jobs_steps_are_parsed_for_references_and_show_its_entry_points(engagement):
     snapshot = engine.extract(engagement, sandbox_server())
 
@@ -456,6 +465,7 @@ def test_a_jobs_steps_are_parsed_for_references_and_show_its_entry_points(engage
     assert reader.referrers("RetailSample.sales.uspCloseStaleOrders") == [JOB]
 
 
+@pytest.mark.slow
 def test_a_job_script_in_a_folder_is_inventoried_as_msdb_holds_the_job(engagement):
     folder = engine.extract(engagement, None, SAMPLE_FOLDERS, RETAIL)
     live = engine.extract(engagement, sandbox_server())
@@ -469,6 +479,7 @@ def test_a_job_script_in_a_folder_is_inventoried_as_msdb_holds_the_job(engagemen
     assert folder.get(JOB).fact("job_id").provenance.kind == "assumed"
 
 
+@pytest.mark.slow
 def test_packages_and_jobs_are_listed_as_manual_work_with_secrets_masked(engagement, tmp_path):
     packages = tmp_path / "packages"
     packages.mkdir()
@@ -513,6 +524,7 @@ def with_language(language):
     return dataclasses.replace(RETAIL, language=language)
 
 
+@pytest.mark.slow
 def test_datefirst_and_dateformat_are_derived_from_the_language_and_recorded_as_assumed(engagement):
     snapshot = engine.extract(engagement, None, SAMPLE_FOLDERS, RETAIL)
 
@@ -524,6 +536,7 @@ def test_datefirst_and_dateformat_are_derived_from_the_language_and_recorded_as_
         "derived from the language setting by the table of SQL Server's built-in languages")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("given, name, dateformat, datefirst", [
     ("British English", "British", "dmy", 1), ("British", "British", "dmy", 1),
     ("German", "Deutsch", "dmy", 1), ("Deutsch", "Deutsch", "dmy", 1),
@@ -542,6 +555,7 @@ def test_a_language_the_table_does_not_hold_is_refused(engagement):
     assert engine.UnknownLanguage in engine.EXTRACTION_ERRORS
 
 
+@pytest.mark.slow
 def test_the_command_line_takes_the_language(engagement, tmp_path, capsys):
     common = ["preview", "--engagement", engagement.name, "--control-dsn", os.environ["MIGRT_CONTROL_DSN"],
               "--no-server", "--folder", f"RetailSample={SAMPLE / 'database'}",

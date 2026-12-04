@@ -88,6 +88,7 @@ INSERTS = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", sorted(INSERTS))
 @pytest.mark.parametrize("n", [0, 4])
 def test_an_insert_writes_the_rows_and_leaves_the_row_count_sql_server_does(corpus_snapshot, duo, case, n):
@@ -104,6 +105,7 @@ def test_an_insert_writes_the_rows_and_leaves_the_row_count_sql_server_does(corp
     assert "ss.insert" in generated.text
 
 
+@pytest.mark.slow
 def test_an_insert_into_a_table_with_an_identity_column_gets_the_identity_values_sql_server_gives(corpus_snapshot, duo):
     world(duo)
     sql = proc("INSERT audit.ErrorLog (ProcName, ErrorNumber, ErrorMessage) VALUES (N'uspA', 1, N'one'), "
@@ -138,6 +140,7 @@ DELETES = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", sorted(UPDATES))
 @pytest.mark.parametrize("n", [1, 3])
 def test_an_update_changes_the_rows_and_leaves_the_row_count_sql_server_does(corpus_snapshot, duo, case, n):
@@ -154,6 +157,7 @@ def test_an_update_changes_the_rows_and_leaves_the_row_count_sql_server_does(cor
     assert "ss.update" in generated.text
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", sorted(DELETES))
 @pytest.mark.parametrize("n", [1, 5])
 def test_a_delete_removes_the_rows_and_leaves_the_row_count_sql_server_does(corpus_snapshot, duo, case, n):
@@ -188,6 +192,7 @@ WRITES = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("prelude", sorted(PRELUDES))
 @pytest.mark.parametrize("case", sorted(WRITES))
 def test_each_write_leaves_in_rowcount_and_error_what_sql_server_does(corpus_snapshot, duo, case, prelude):
@@ -219,6 +224,7 @@ FAILING = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", sorted(FAILING))
 def test_a_write_that_fails_raises_the_error_sql_server_raises_and_changes_nothing(corpus_snapshot, duo, case):
     world(duo)
@@ -235,6 +241,7 @@ def test_a_write_that_fails_raises_the_error_sql_server_raises_and_changes_nothi
     assert generated.file.manual_items == []
 
 
+@pytest.mark.slow
 def test_a_write_carries_the_caveat_that_a_failure_ends_the_function(corpus_snapshot, duo):
     world(duo)
     generated, _ = generated_procedure(corpus_snapshot, duo, proc("DELETE sales.Inventory;"))
@@ -244,6 +251,7 @@ def test_a_write_carries_the_caveat_that_a_failure_ends_the_function(corpus_snap
 
 # ---------------------------------------------------------------- the table the write names
 
+@pytest.mark.slow
 def test_a_write_names_the_table_as_the_project_does_and_the_report_says_the_session_must_describe_it(corpus_snapshot, duo):
     world(duo)
     generated = generate_text(corpus_snapshot, proc("DELETE sales.Inventory;"), kind="procedure", name="uspTest")
@@ -368,6 +376,7 @@ CALLS = {
 }
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", sorted(CALLS))
 @pytest.mark.parametrize("y", [None, 4])
 def test_a_call_passes_arguments_uses_defaults_and_gives_back_the_outputs_and_the_return_code(
@@ -387,6 +396,7 @@ def test_a_call_passes_arguments_uses_defaults_and_gives_back_the_outputs_and_th
     assert "with ss.scope('uspCallee', procedure_call=True):" in caller.text
 
 
+@pytest.mark.slow
 def test_a_callee_with_a_parameter_whose_python_name_is_changed_is_called_by_that_name(corpus_snapshot, duo, monkeypatch):
     callee_sql = ("CREATE PROCEDURE sales.uspCallee @class int, @ss int = 1, @in int = 2 OUTPUT AS BEGIN\n"
                   "SET @in = @class + @ss + @in;\nRETURN @in;\nEND")
@@ -404,6 +414,7 @@ def test_a_callee_with_a_parameter_whose_python_name_is_changed_is_called_by_tha
     assert caller.file.manual_items == [] and callee.file.manual_items == []
 
 
+@pytest.mark.slow
 def test_a_parameter_left_out_that_has_no_default_is_manual_work_with_a_reason(corpus_snapshot, duo, monkeypatch):
     caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee @b = 1;\nEND"
     _, caller, _, _ = generated_pair(corpus_snapshot, duo, CALLEE, CALLEE_PARAMETERS, caller_sql, [])
@@ -412,6 +423,7 @@ def test_a_parameter_left_out_that_has_no_default_is_manual_work_with_a_reason(c
     assert "@a" in item.reason and "default" in item.reason and item.waits_for == ()
 
 
+@pytest.mark.slow
 def test_a_callee_that_is_not_generated_in_the_project_is_manual_work_with_a_reason(corpus_snapshot, duo):
     sql = ("CREATE PROCEDURE sales.uspTest @n int AS BEGIN\nEXEC sales.uspCreateOrder @CustomerCode = 'A', "
            "@OrderId = @n OUTPUT;\nEND")
@@ -423,6 +435,7 @@ def test_a_callee_that_is_not_generated_in_the_project_is_manual_work_with_a_rea
     assert item.waits_for == () and generated.file.fails_when_called
 
 
+@pytest.mark.slow
 def test_a_call_in_a_trigger_is_manual_work_because_the_result_sets_of_the_callee_would_go_nowhere(corpus_snapshot, duo):
     callee_sql = "CREATE PROCEDURE sales.uspCallee AS BEGIN\nRETURN 1;\nEND"
     snapshot = synthetic_module(corpus_snapshot, callee_sql, kind="procedure", name="uspCallee")[0].snapshot
@@ -435,6 +448,7 @@ def test_a_call_in_a_trigger_is_manual_work_because_the_result_sets_of_the_calle
     assert "trigger" in item.reason and item.waits_for == ("#122",)
 
 
+@pytest.mark.slow
 def test_the_result_sets_of_a_callee_go_to_the_callers_caller_in_order(corpus_snapshot, duo, monkeypatch):
     world(duo)
     callee_sql = ("CREATE PROCEDURE sales.uspCallee @n int AS BEGIN\n"
@@ -453,6 +467,7 @@ def test_the_result_sets_of_a_callee_go_to_the_callers_caller_in_order(corpus_sn
     assert caller.file.manual_items == [] and callee.file.manual_items == []
 
 
+@pytest.mark.slow
 def test_rowcount_after_a_call_is_what_the_callees_last_statement_left(corpus_snapshot, duo, monkeypatch):
     world(duo)
     callee_sql = "CREATE PROCEDURE sales.uspCallee AS BEGIN\nUPDATE sales.Inventory SET OnHand = OnHand + 1 WHERE OnHand > 2;\nEND"
@@ -468,6 +483,7 @@ def test_rowcount_after_a_call_is_what_the_callees_last_statement_left(corpus_sn
     assert_inventory_same(duo)
 
 
+@pytest.mark.slow
 def test_the_error_after_a_call_is_reset(corpus_snapshot, duo, monkeypatch):
     callee_sql = "CREATE PROCEDURE sales.uspCallee AS BEGIN\nDECLARE @a int = 1;\nEND"
     caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee;\nEND"
@@ -482,6 +498,7 @@ def test_the_error_after_a_call_is_reset(corpus_snapshot, duo, monkeypatch):
     assert ss.at_error == expected["err"] == 0
 
 
+@pytest.mark.slow
 def test_a_call_runs_inside_a_scope_that_raises_error_266_for_a_callee_that_leaves_a_transaction_open(
         corpus_snapshot, duo, monkeypatch):
     """A callee that opens a transaction and does not close it. Opening one is not generated yet, so the callee here is
@@ -504,6 +521,7 @@ def test_a_call_runs_inside_a_scope_that_raises_error_266_for_a_callee_that_leav
     duo.tsql("IF @@TRANCOUNT > 0 ROLLBACK")
 
 
+@pytest.mark.slow
 def test_a_balanced_callee_does_not_raise_266(corpus_snapshot, duo, monkeypatch):
     callee_sql = "CREATE PROCEDURE sales.uspCallee AS BEGIN\nDECLARE @a int = 1;\nEND"
     caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee;\nRETURN 3;\nEND"
@@ -514,6 +532,7 @@ def test_a_balanced_callee_does_not_raise_266(corpus_snapshot, duo, monkeypatch)
 
 # ---------------------------------------------------------------- what a call leaves, and the calls not generated
 
+@pytest.mark.slow
 @pytest.mark.parametrize("callee_body", [
     "UPDATE sales.Inventory SET OnHand = OnHand + 1 WHERE OnHand > 2;\nRETURN 7;",
     "UPDATE sales.Inventory SET OnHand = OnHand + 1 WHERE OnHand > 2;\nDELETE sales.Inventory WHERE ProductId = 999;",
@@ -534,6 +553,7 @@ def test_rowcount_and_error_after_a_call_are_what_the_callees_last_statement_lef
     assert caller.file.manual_items == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("call, reason", [
     ("EXEC sales.uspCallee @a = 1, @b = @y OUTPUT;", "does not declare it OUTPUT"),
     ("EXEC sales.uspCallee @a = 1, @b = DEFAULT, @c = DEFAULT, @x = 1;", None),
@@ -551,6 +571,7 @@ def test_a_call_that_is_not_generated_says_why(corpus_snapshot, duo, call, reaso
         assert reason in item.reason
 
 
+@pytest.mark.slow
 def test_a_default_given_to_a_parameter_that_has_none_is_manual_work(corpus_snapshot, duo):
     caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee @a = DEFAULT;\nEND"
     _, caller, _, _ = generated_pair(corpus_snapshot, duo, CALLEE, CALLEE_PARAMETERS, caller_sql, [])
@@ -559,6 +580,7 @@ def test_a_default_given_to_a_parameter_that_has_none_is_manual_work(corpus_snap
     assert "@a" in item.reason and "no default" in item.reason
 
 
+@pytest.mark.slow
 def test_an_output_received_by_a_variable_of_another_type_is_manual_work_that_waits_for_the_conversions(corpus_snapshot, duo):
     caller_sql = ("CREATE PROCEDURE sales.uspCaller AS BEGIN\nDECLARE @v bigint;\n"
                   "EXEC sales.uspCallee @a = 1, @c = @v OUTPUT;\nEND")

@@ -12,6 +12,8 @@ from conftest import RUN
 from migrt.core.testing.inputs import TableRows, TestInput
 from migrt.targets.pyspark import reconciliation
 
+pytestmark = pytest.mark.slow
+
 COLUMNS = (("Id", "int", False), ("Name", "string", True), ("Price", "decimal(19,4)", True),
            ("At", "timestamp_ntz", True), ("Flag", "boolean", True), ("Day", "date", True), ("Level", "smallint", True))
 TABLE = reconciliation.TargetTable("Db.s.T", ("db", "s", "t odd"), COLUMNS)

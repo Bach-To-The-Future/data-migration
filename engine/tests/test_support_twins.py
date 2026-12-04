@@ -29,6 +29,7 @@ def truth(value) -> str:
 
 # ---------------------------------------------------------------- three-valued logic
 
+@pytest.mark.slow
 @pytest.mark.parametrize("operator", ["=", "<>", ">", "<", ">=", "<="])
 def test_a_comparison_with_null_is_unknown_as_in_sql_server(duo, operator):
     ss = duo.session()
@@ -38,6 +39,7 @@ def test_a_comparison_with_null_is_unknown_as_in_sql_server(duo, operator):
         assert ss.twin.compare(operator, a, b) == (None if row["r"] is None else bool(row["r"])), (a, operator, b)
 
 
+@pytest.mark.slow
 def test_and_or_not_follow_sql_servers_truth_tables(duo):
     ss = duo.session()
     states = {True: "(1 = 1)", False: "(1 = 0)", None: "(1 = NULL)"}
@@ -52,6 +54,7 @@ def test_and_or_not_follow_sql_servers_truth_tables(duo):
         assert ss.twin.not_(a) == (None if row["r"] is None else bool(row["r"])), a
 
 
+@pytest.mark.slow
 def test_a_condition_that_is_unknown_is_not_true_in_an_if_or_a_while(duo):
     ss = duo.session()
     assert [ss.twin.holds(v) for v in (True, False, None)] == [True, False, False]
@@ -59,6 +62,7 @@ def test_a_condition_that_is_unknown_is_not_true_in_an_if_or_a_while(duo):
     assert row["r"] == 0
 
 
+@pytest.mark.slow
 def test_is_null_never_returns_unknown(duo):
     ss = duo.session()
     for value in VALUES:
@@ -68,6 +72,7 @@ def test_is_null_never_returns_unknown(duo):
 
 # ---------------------------------------------------------------- integer arithmetic
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name,sign", [("add", "+"), ("subtract", "-"), ("multiply", "*")])
 @pytest.mark.parametrize("tsql_type,bits,signed", RESULT_TYPES)
 def test_integer_arithmetic_gives_sql_servers_value_or_its_overflow_error(duo, name, sign, tsql_type, bits, signed):
@@ -83,6 +88,7 @@ def test_integer_arithmetic_gives_sql_servers_value_or_its_overflow_error(duo, n
             assert getattr(ss.twin, name)(a, b, bits=bits, signed=signed) == rows[0]["r"], (a, sign, b)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name,sign", [("integer_divide", "/"), ("modulo", "%")])
 @pytest.mark.parametrize("tsql_type,bits,signed", RESULT_TYPES)
 def test_integer_division_and_remainder_truncate_toward_zero_and_raise_where_sql_server_raises(
@@ -99,6 +105,7 @@ def test_integer_division_and_remainder_truncate_toward_zero_and_raise_where_sql
             assert getattr(ss.twin, name)(a, b, bits=bits, signed=signed) == rows[0]["r"], (a, sign, b)
 
 
+@pytest.mark.slow
 def test_an_overflow_sets_the_error_number_and_names_the_type(duo):
     ss = duo.session()
     error = duo.tsql_error("SELECT CAST(2147483647 AS int) + CAST(1 AS int)")
@@ -108,6 +115,7 @@ def test_an_overflow_sets_the_error_number_and_names_the_type(duo):
     assert raised.value.message == error.text
 
 
+@pytest.mark.slow
 def test_a_value_converted_to_an_integer_type_is_checked_against_its_range(duo):
     ss = duo.session()
     for tsql_type, bits, signed in TYPES:
@@ -128,6 +136,7 @@ def test_a_value_converted_to_an_integer_type_is_checked_against_its_range(duo):
 
 # ---------------------------------------------------------------- what a procedure gives back, and defaults
 
+@pytest.mark.slow
 def test_a_procedure_gives_back_one_result_object_of_a_code_its_output_parameters_and_its_result_sets(duo):
     ss = duo.session()
     frame = duo.spark.range(2)
@@ -148,6 +157,7 @@ def test_the_marker_for_a_default_is_not_a_value_a_procedure_can_hold():
 
 # ---------------------------------------------------------------- what a statement leaves in @@ROWCOUNT and @@ERROR
 
+@pytest.mark.slow
 def test_a_statement_sets_the_row_count_and_resets_the_error_unless_it_keeps_them(duo):
     ss = duo.session()
     ss.rowcount, ss.at_error = 9, 515
@@ -168,6 +178,7 @@ def test_a_statement_sets_the_row_count_and_resets_the_error_unless_it_keeps_the
 NEGATION_RESULT = {"tinyint": (8, 16, True), "smallint": (16, 16, True), "int": (32, 32, True), "bigint": (64, 64, True)}   # operand bits, result
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("tsql_type", ["tinyint", "smallint", "int", "bigint"])
 def test_negation_gives_sql_servers_value_or_its_overflow_error(duo, tsql_type):
     operand_bits, bits, signed = NEGATION_RESULT[tsql_type]
@@ -185,6 +196,7 @@ def test_negation_gives_sql_servers_value_or_its_overflow_error(duo, tsql_type):
             assert ss.twin.negate(value, bits=bits, signed=signed) == rows[0]["r"], (tsql_type, value)
 
 
+@pytest.mark.slow
 def test_coalesce_gives_the_first_value_that_is_not_null(duo):
     ss = duo.session()
     for values in itertools.product(VALUES, repeat=3):
@@ -192,6 +204,7 @@ def test_coalesce_gives_the_first_value_that_is_not_null(duo):
         assert ss.twin.first_non_null(*values) == row["r"], values
 
 
+@pytest.mark.slow
 def test_between_is_true_only_when_both_comparisons_are_and_unknown_when_a_bound_is_null_and_the_other_comparison_does_not_fail(duo):
     ss = duo.session()
     values = [None, 1, 2, 3]
@@ -204,6 +217,7 @@ def test_between_is_true_only_when_both_comparisons_are_and_unknown_when_a_bound
             assert got == (None if row["r"] is None else bool(row["r"])), test
 
 
+@pytest.mark.slow
 def test_in_is_unknown_when_nothing_matches_and_the_list_or_the_value_is_null(duo):
     ss = duo.session()
     for a in VALUES:

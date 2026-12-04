@@ -82,6 +82,7 @@ def test_a_preview_run_lists_the_flag_at_the_artefact(engagement, scratch_databa
     assert all("converted" not in f["text"].lower() for f in item["flags"])
 
 
+@pytest.mark.slow
 def test_the_errors_the_corpus_catches_and_tests_for_are_all_covered_by_the_mapping():
     """Every ERROR_NUMBER() or @@ERROR comparison in the three corpus databases, and every number the corpus THROWs, is a
     number the mapping covers: the mapping was decided by these errors, and a corpus change that brings a new one fails here."""
