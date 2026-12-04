@@ -66,6 +66,7 @@ DEFAULT_PARAMETERS = [parameter("@n"), parameter("@s", "varchar", length=10), pa
 OUTPUT_TYPES = {"out": "int", "sout": "varchar(10)"}
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("arguments", [
     {},                                                  # every argument left out
     {"n": DEFAULT, "s": DEFAULT, "z": DEFAULT},          # DEFAULT passed explicitly
@@ -84,6 +85,7 @@ def test_a_procedure_called_without_an_argument_or_with_default_behaves_as_in_sq
     assert not any("default" in a for a in generated.file.assumptions)       # nothing about defaults left unapplied
 
 
+@pytest.mark.slow
 def test_an_output_parameter_with_a_default_that_is_left_out_holds_its_default_in_the_result(corpus_snapshot, duo):
     generated, function = procedure(corpus_snapshot, DEFAULTS, DEFAULT_PARAMETERS)
 
@@ -93,6 +95,7 @@ def test_an_output_parameter_with_a_default_that_is_left_out_holds_its_default_i
     assert "def uspTest(ss, *, n=..., s=..., z=..., out=..., sout=...) -> object:" in generated.text
 
 
+@pytest.mark.slow
 def test_a_parameter_without_a_default_stays_required(corpus_snapshot, duo):
     sql = "CREATE PROCEDURE sales.uspTest @n int, @m int = 2 AS BEGIN\nRETURN @n + @m;\nEND"
     generated, function = procedure(corpus_snapshot, sql, [parameter("@n"), parameter("@m")])
@@ -103,6 +106,7 @@ def test_a_parameter_without_a_default_stays_required(corpus_snapshot, duo):
     assert function(duo.session(), n=1).return_code == 3 == on_sql_server(duo, sql, {"n": 1})["return_code"]
 
 
+@pytest.mark.slow
 def test_a_scalar_function_called_with_default_gets_its_default(corpus_snapshot, duo):
     """T-SQL lets a function call pass DEFAULT but not leave the argument out."""
     sql = ("CREATE FUNCTION sales.fnSum (@a int = 3, @b int = 4) RETURNS int AS BEGIN\nRETURN @a + @b;\nEND")
@@ -152,6 +156,7 @@ FLOW = ("CREATE PROCEDURE sales.uspTest @limit int, @skip int = NULL AS BEGIN\n"
 FLOW_PARAMETERS = [parameter("@limit"), parameter("@skip")]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("arguments", [{"limit": 0}, {"limit": 3}, {"limit": 5, "skip": 2}, {"limit": 50},
                                        {"limit": 10, "skip": 4}, {"limit": None}, {"limit": 6, "skip": None}],
                          ids=repr)
@@ -163,6 +168,7 @@ def test_loops_branches_and_unknown_conditions_run_as_in_sql_server(corpus_snaps
     assert generated.file.manual_items == []
 
 
+@pytest.mark.slow
 def test_a_declaration_run_again_in_a_loop_does_not_reset_its_variable(corpus_snapshot, duo):
     """In T-SQL a variable is declared for the whole batch: `DECLARE @seen int` in a loop leaves what the last round
     assigned, and one that is not reached leaves NULL. Only a declaration with a value assigns it."""
@@ -174,6 +180,7 @@ def test_a_declaration_run_again_in_a_loop_does_not_reset_its_variable(corpus_sn
     assert on_target(duo.session(), function, {}) == on_sql_server(duo, sql, {})
 
 
+@pytest.mark.slow
 def test_a_procedure_that_states_no_return_code_returns_zero_and_its_outputs_are_what_it_assigned(corpus_snapshot, duo):
     sql = "CREATE PROCEDURE sales.uspTest @a int, @r int OUTPUT AS BEGIN\nSET @r = @a * 3;\nEND"
     generated, function = procedure(corpus_snapshot, sql, [parameter("@a"), parameter("@r", direction="output")])
@@ -188,6 +195,7 @@ def test_a_procedure_that_states_no_return_code_returns_zero_and_its_outputs_are
 OVERFLOW = ("CREATE PROCEDURE sales.uspTest @n int AS BEGIN\nDECLARE @m int = @n;\nSET @m = @m + 1;\nRETURN @m;\nEND")
 
 
+@pytest.mark.slow
 def test_an_overflow_ends_the_procedure_with_sql_servers_error_and_sets_the_error_number(corpus_snapshot, duo):
     generated, function = procedure(corpus_snapshot, OVERFLOW, [parameter("@n")])
     duo.tsql(OVERFLOW.replace("sales.", "{s}."))
@@ -251,6 +259,7 @@ def read_in_procedure(statement: str, reads: str) -> str:
     return f"CREATE PROCEDURE sales.uspTest @pre int = 0 AS BEGIN\n{statement}\nRETURN {reads};\nEND"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("reads", ["@@ROWCOUNT", "@@ERROR"])
 @pytest.mark.parametrize("prelude", sorted(PRELUDES))
 @pytest.mark.parametrize("case", sorted(STATEMENT_CASES))
@@ -266,6 +275,7 @@ def test_each_statement_leaves_in_rowcount_and_error_what_sql_server_does(corpus
     assert generated.file.manual_items == []
 
 
+@pytest.mark.slow
 def test_a_return_leaves_one_and_a_return_of_the_row_count_reads_the_count_before_it(corpus_snapshot, duo):
     for number, body in enumerate(("SET @pre = 1;\nRETURN @@ROWCOUNT;", "IF 1 = 1 SET @pre = 2;\nRETURN @@ROWCOUNT;",
                                    "DECLARE @a int;\nRETURN @@ROWCOUNT;")):
@@ -299,6 +309,7 @@ class Tables:
         return getattr(self.real, name)
 
 
+@pytest.mark.slow
 def test_a_select_is_a_result_set_in_order_and_leaves_its_row_count(corpus_snapshot, duo):
     sql = ("CREATE PROCEDURE sales.uspTest @customer int AS BEGIN\n"
            "SELECT o.OrderId FROM sales.[Order] AS o WHERE o.CustomerId = @customer;\n"
@@ -323,6 +334,7 @@ PARTLY = ("CREATE PROCEDURE sales.uspTest @n int AS BEGIN\nDECLARE @m int = @n;\
           "IF @m > 0 BEGIN\n  EXEC sales.uspCreateOrder @CustomerCode = 'A', @OrderId = @m OUTPUT;\nEND\nRETURN @m;\nEND")
 
 
+@pytest.mark.slow
 def test_a_procedure_with_a_statement_the_target_cannot_generate_reports_that_statement_and_raises_when_called(
         corpus_snapshot, duo):
     generated = generate_text(corpus_snapshot, PARTLY, kind="procedure", name="uspTest", parameters=[parameter("@n")])
@@ -347,6 +359,7 @@ def test_a_manual_statement_leaves_none_of_the_procedures_other_code_in_the_file
 
 # ---------------------------------------------------------------- batches and triggers
 
+@pytest.mark.slow
 def test_a_batch_script_runs_each_batch_as_one_function_and_gives_the_result_sets_back(corpus_snapshot, duo):
     sql = ("DECLARE @n int = 1;\nWHILE @n < 4 SET @n += 1;\nIF @n = 4 SET @n = @n * 10;\nGO\n"
            "DECLARE @m int = 2;\nSET @m = @m + 1;")
@@ -363,6 +376,7 @@ def test_a_batch_script_runs_each_batch_as_one_function_and_gives_the_result_set
     assert (ss.rowcount, ss.at_error) == (1, 0)           # the last statement of the last batch was a SET
 
 
+@pytest.mark.slow
 def test_a_trigger_of_generated_statements_takes_the_changed_rows_and_returns_nothing(corpus_snapshot, duo):
     sql = ("CREATE TRIGGER sales.trTest ON sales.[Order] AFTER INSERT AS BEGIN\nDECLARE @n int = 1;\n"
            "IF @n = 1 SET @n = 2;\nEND")

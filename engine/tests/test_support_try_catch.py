@@ -5,6 +5,8 @@ import pytest
 import migrt_spark as lib
 from support_harness import C, error_of
 
+pytestmark = pytest.mark.slow
+
 
 def printed(duo) -> list[str]:
     """What the last batch PRINTed, in order."""

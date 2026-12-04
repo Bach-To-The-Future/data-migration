@@ -20,6 +20,8 @@ from migrt.sources.sqlserver import folders, names, shapes
 from conftest import RUN, sa_connection, sandbox_server
 from membership_helpers import MEMBERS
 
+pytestmark = pytest.mark.slow
+
 SHAPE_DB = f"MigrtShapeTest_{RUN}"
 SAMPLE = pathlib.Path(__file__).parents[2] / "corpus" / "sample"
 ANNEX_F = pathlib.Path(__file__).parents[2] / "docs" / "spec" / "annex-f-extractor-scripts.md"

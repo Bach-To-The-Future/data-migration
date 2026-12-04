@@ -6,6 +6,8 @@ import json
 import os
 import pathlib
 
+import pytest
+
 from migrt import cli
 from migrt.core import vocabulary
 
@@ -54,6 +56,7 @@ def test_the_cores_vocabulary_is_the_specs():
     assert json.loads(vocabulary.PATH.read_text(encoding="utf-8")) == spec
 
 
+@pytest.mark.slow
 def test_one_command_generates_one_view_as_a_preview(tmp_path, capsys, engagement):
     code = cli.main(["preview", "--engagement", engagement.name, "--control-dsn", os.environ["MIGRT_CONTROL_DSN"],
                      "--database", "RetailSample", "--artefact", "RetailSample.sales.vOrderTotals",

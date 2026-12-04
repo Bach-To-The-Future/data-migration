@@ -12,6 +12,8 @@ from procedural_helpers import proc
 from migrt.sources.sqlserver import statement_effects
 from migrt.sources.sqlserver.connection import Connection
 
+pytestmark = pytest.mark.slow
+
 SEED_ROWS = 3
 
 SOURCE = "CREATE TABLE #src (a int); INSERT #src VALUES (1), (2), (3);"

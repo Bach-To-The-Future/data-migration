@@ -8,6 +8,8 @@ import pytest
 import migrt_spark as lib
 from support_harness import C
 
+pytestmark = pytest.mark.slow
+
 EXPIRY, HEARTBEAT, POLL = 30.0, 1.0, 0.5       # long enough that slow Spark calls never outlast it; tests move the clock
 
 

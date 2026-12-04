@@ -152,6 +152,7 @@ def test_a_scalar_function_without_data_access_is_a_column_expression(corpus_sna
     assert "spark.read" not in generated.text
 
 
+@pytest.mark.slow
 def test_the_column_expression_computes_what_tsql_computes_on_a_real_spark(corpus_snapshot):
     """7 / 2 is 3 and -7 / 2 is -3 in T-SQL (integer division truncates toward zero); a zero divisor gives NULL,
     not an error; a NULL operand gives NULL."""

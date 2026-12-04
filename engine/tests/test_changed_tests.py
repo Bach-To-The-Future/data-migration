@@ -338,6 +338,7 @@ def test_7_an_unparseable_engine_python_file_selects_all(tmp_path, broken):
     assert changed_tests.select(["engine/src/pkg/engine.py"], root) == "all"
 
 
+@pytest.mark.slow
 def test_8_a_change_to_the_engine_module_selects_the_result_shapes_test_on_this_repository():
     selected = changed_tests.select(["engine/src/migrt/engine.py"], ROOT)
 
@@ -345,6 +346,7 @@ def test_8_a_change_to_the_engine_module_selects_the_result_shapes_test_on_this_
     assert "engine/tests/test_result_shapes.py" in selected
 
 
+@pytest.mark.slow
 def test_a_change_to_the_support_library_does_not_select_every_test_module_on_this_repository():
     # The gate's own plugin names the PySpark runner only to recognise it; that must not make every test module, through
     # conftest, depend on the runner and so on the support library it imports.
@@ -359,6 +361,7 @@ def run_cli(stdin: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(TOOL)], input=stdin, capture_output=True, text=True, cwd=ROOT)
 
 
+@pytest.mark.slow
 def test_9_the_command_line_prints_the_selected_test_modules_sorted_one_per_line():
     result = run_cli("\nengine/src/migrt/engine.py\n\n")
 
@@ -370,6 +373,7 @@ def test_9_the_command_line_prints_the_selected_test_modules_sorted_one_per_line
     assert all((ROOT / line).is_file() for line in lines)
 
 
+@pytest.mark.slow
 def test_9_the_command_line_selects_a_changed_test_module():
     result = run_cli("\n\nengine/tests/test_ci_paths.py\n\n")
 
@@ -377,6 +381,7 @@ def test_9_the_command_line_selects_a_changed_test_module():
     assert "engine/tests/test_ci_paths.py" in result.stdout.splitlines()
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("stdin", ["", "\n\n", "docs/agents/worktrees.md\nCONTEXT.md\n"])
 def test_9_the_command_line_prints_nothing_when_nothing_is_selected(stdin):
     result = run_cli(stdin)
@@ -385,6 +390,7 @@ def test_9_the_command_line_prints_nothing_when_nothing_is_selected(stdin):
     assert result.stdout == ""
 
 
+@pytest.mark.slow
 def test_9_the_command_line_prints_all_and_writes_each_reason_to_stderr():
     result = run_cli("sandbox/docker-compose.yml\nengine/pyproject.toml\n")
 

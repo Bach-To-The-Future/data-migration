@@ -27,6 +27,7 @@ def nocount_on_sql_server(duo, batches: list[str]) -> list[int]:
 
 # ---------------------------------------------------------------- the library
 
+@pytest.mark.slow
 def test_an_option_set_in_a_scope_is_back_when_the_scope_ends_and_one_set_outside_stays(duo):
     ss = duo.session()
     assert ss.options["NOCOUNT"] is False
@@ -42,6 +43,7 @@ def test_an_option_set_in_a_scope_is_back_when_the_scope_ends_and_one_set_outsid
     assert ss.options["NOCOUNT"] is True
 
 
+@pytest.mark.slow
 def test_an_option_is_restored_when_the_scope_ends_with_an_error(duo):
     ss = duo.session()
 
@@ -53,6 +55,7 @@ def test_an_option_is_restored_when_the_scope_ends_with_an_error(duo):
     assert ss.options["NOCOUNT"] is False
 
 
+@pytest.mark.slow
 def test_an_option_the_library_does_not_know_is_refused_not_ignored(duo):
     with pytest.raises(KeyError, match="ANSI_NULLS"):
         duo.session().set_option("ANSI_NULLS", True)
@@ -60,6 +63,7 @@ def test_an_option_the_library_does_not_know_is_refused_not_ignored(duo):
 
 # ---------------------------------------------------------------- generated code against SQL Server
 
+@pytest.mark.slow
 def test_set_nocount_in_a_procedure_generates_and_the_option_is_back_when_it_returns(corpus_snapshot, duo):
     sql = "CREATE PROCEDURE sales.uspTest AS BEGIN\nSET NOCOUNT ON;\nRETURN 3;\nEND"
     generated_file, function = procedure(corpus_snapshot, sql)
@@ -74,6 +78,7 @@ def test_set_nocount_in_a_procedure_generates_and_the_option_is_back_when_it_ret
     assert ss.options["NOCOUNT"] is False
 
 
+@pytest.mark.slow
 def test_set_nocount_off_in_a_procedure_leaves_a_sessions_setting_as_it_was(corpus_snapshot, duo):
     sql = "CREATE PROCEDURE sales.uspTest AS BEGIN\nSET NOCOUNT OFF;\nRETURN 0;\nEND"
     _, function = procedure(corpus_snapshot, sql)
@@ -87,6 +92,7 @@ def test_set_nocount_off_in_a_procedure_leaves_a_sessions_setting_as_it_was(corp
     assert ss.options["NOCOUNT"] is True
 
 
+@pytest.mark.slow
 def test_set_nocount_in_a_batch_lasts_for_the_session(corpus_snapshot, duo):
     script = "SET NOCOUNT ON;\nGO\nDECLARE @n int = 1;"
     file = generate_text(corpus_snapshot, script, kind="query_batch", name="options")
@@ -114,6 +120,7 @@ def test_set_nocount_is_recorded_in_the_report_because_generated_code_sends_no_r
     assert "SQL Server" not in notes[0]                       # the target half speaks of the target
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("reads", ["@@ROWCOUNT", "@@ERROR"])
 @pytest.mark.parametrize("prelude", sorted(PRELUDES))
 @pytest.mark.parametrize("statement", ["SET NOCOUNT ON;", "SET NOCOUNT OFF;"])
@@ -152,6 +159,7 @@ def test_an_option_lowering_does_not_emit_stays_an_opaque_fragment_with_its_reas
 
 # ---------------------------------------------------------------- the corpus
 
+@pytest.mark.slow
 def test_no_corpus_procedure_or_trigger_is_stopped_by_set_nocount_any_more(corpus_snapshot):
     """The corpus procedures and triggers, with what still stops each: SET NOCOUNT is not on the list. A procedure that
     SET NOCOUNT alone stopped now generates whole."""
@@ -187,6 +195,7 @@ def test_a_statement_not_generated_yet_waits_for_the_ticket_that_builds_it(kind,
     assert untranslatable.waits_for_kind(kind, generator.handled_kinds()) == (ticket,)
 
 
+@pytest.mark.slow
 def test_an_option_a_trigger_sets_is_back_when_the_write_wrapper_has_run_it(duo):
     """The wrapper fires a trigger inside a scope of its own, so the option a trigger sets does not leak into the session, as on
     SQL Server (compared)."""

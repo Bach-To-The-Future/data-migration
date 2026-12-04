@@ -1,6 +1,8 @@
 """Generation over the whole corpus (issue #50): every procedure and trigger of the three corpus databases and every
 batch script of the sample generates and passes layer 1, or is reported with the reason of each statement that is not
 generated. A function with manual work raises when called and holds none of its code; one without is generated whole."""
+import pytest
+
 from generation_helpers import names_for
 from lowering_helpers import lower_text
 from membership_helpers import MEMBERS
@@ -20,6 +22,7 @@ def generated(snapshot, artefact, kind: str):
     return file, generator.check(artefact, file)
 
 
+@pytest.mark.slow
 def test_every_corpus_procedure_and_trigger_generates_or_is_reported_with_its_reasons(corpus_snapshot):
     whole, partly, failures, count = 0, 0, {}, 0
     for identity, artefact, reader in lowered_modules(corpus_snapshot):
@@ -56,6 +59,7 @@ def test_every_sample_batch_script_generates_or_is_reported_with_its_reasons(cor
     assert count >= 1 and failures == {}
 
 
+@pytest.mark.slow
 def test_nothing_in_the_corpus_waits_for_a_ticket_that_is_closed(corpus_snapshot):
     """A manual item waits for the open ticket that builds its kind, or for nothing (manual work for good)."""
     waits: set[str] = set()

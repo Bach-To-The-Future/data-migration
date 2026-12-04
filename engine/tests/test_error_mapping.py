@@ -48,6 +48,7 @@ def failure(case, spark, schema) -> BaseException:
     raise AssertionError(f"{case.id}: Spark did not fail")
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", spark_cases())
 def test_a_spark_or_delta_failure_goes_to_the_class_and_details_the_case_names(spark, schema, server, case):
     case = next(c for c in error_cases.cases(server.database) if c.id == case.id)
@@ -57,6 +58,7 @@ def test_a_spark_or_delta_failure_goes_to_the_class_and_details_the_case_names(s
     assert error_classes.require(case.error_class).detail_names >= set(classified.details)
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("case", spark_cases())
 def test_the_failure_mapped_through_both_halves_is_what_sql_server_reports(spark, schema, server, case):
     case = next(c for c in error_cases.cases(server.database) if c.id == case.id)
@@ -86,6 +88,7 @@ def raised_by(run) -> BaseException:
     raise AssertionError("it did not fail")
 
 
+@pytest.mark.slow
 def test_a_failure_no_rule_covers_has_no_class_and_says_why(spark, schema):
     for run in (lambda: spark.sql("SELECT * FROM parquet.`/nonexistent/path`").collect(),
                 lambda: spark.sql("SELECT assert_true(false)").collect()):
@@ -94,6 +97,7 @@ def test_a_failure_no_rule_covers_has_no_class_and_says_why(spark, schema):
         assert classified.condition and classified.reason and classified.condition in classified.reason
 
 
+@pytest.mark.slow
 def test_a_drop_that_finds_nothing_and_a_read_that_finds_nothing_are_different_classes(spark, schema):
     exc = raised_by(lambda: spark.sql(f"SELECT * FROM {schema}.nope").collect())
     read, drop = SparkFailures.load().classify(exc), SparkFailures.load().classify(exc, "drop")

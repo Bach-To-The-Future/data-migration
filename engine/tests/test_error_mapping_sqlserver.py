@@ -16,6 +16,8 @@ from migrt_spark.source_errors import SourceErrors
 import error_cases
 from error_oracle import open_oracle
 
+pytestmark = pytest.mark.slow
+
 
 def mapping() -> SourceErrors:
     return SourceErrors.load(half.load())

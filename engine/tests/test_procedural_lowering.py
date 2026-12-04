@@ -6,6 +6,8 @@ block), a temp table is created and dropped at run time and is visible to called
 lives to the end of its batch, a procedure that states no code returns zero."""
 import pathlib
 
+import pytest
+
 from migrt.core import checker
 from migrt.sources.sqlserver import lowering
 
@@ -451,6 +453,7 @@ def lower_module(snapshot, module):
     return lowering.lower_artefact(reader, module.identity, parsed), reader
 
 
+@pytest.mark.slow
 def test_the_checker_passes_on_every_corpus_procedure_and_trigger_or_reports_what_it_found(corpus_snapshot):
     modules = procedural_modules(corpus_snapshot)
     assert len(modules) == 82
@@ -482,6 +485,7 @@ DEFERRED_ELSEWHERE = ("refers to itself: recursive named queries", "FOR JSON", "
                       "not exactly one of the row sources in FROM", "does not resolve to a procedure in the catalog")
 
 
+@pytest.mark.slow
 def test_an_artefact_made_only_of_these_constructs_lowers_with_no_statement_kept_for_this_tickets_gaps(corpus_snapshot):
     from migrt.core import scopes
     from migrt.sources.sqlserver import parser

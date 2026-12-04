@@ -6,6 +6,8 @@ from pyspark.sql import functions as F
 import migrt_spark as lib
 from support_harness import C, FK, assert_same_error, error_of
 
+pytestmark = pytest.mark.slow
+
 
 def parent_child(duo, *, child_action="CASCADE"):
     p = duo.table("P", [C("Id", "int", nullable=False, identity=(10, 2)), C("Name", "varchar(10)", nullable=False),

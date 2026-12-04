@@ -102,6 +102,7 @@ CASES = [   # what is selected, what it is ordered by, the columns compared
 ]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("name,select_list,order_by,columns", CASES, ids=[c[0] for c in CASES])
 def test_the_rows_come_in_sql_servers_order(corpus_snapshot, duo, name, select_list, order_by, columns):
     expected, actual, file = both(corpus_snapshot, duo, select_list, order_by, columns)
@@ -110,6 +111,7 @@ def test_the_rows_come_in_sql_servers_order(corpus_snapshot, duo, name, select_l
     assert len(expected) == len(ROWS)
 
 
+@pytest.mark.slow
 def test_grouped_rows_sorted_by_a_column_of_the_select_list_come_in_sql_servers_order(corpus_snapshot, duo):
     expected, actual, _ = both(corpus_snapshot, duo, "o.CustomerId, COUNT(*) AS N", "N DESC, CustomerId",
                                ["CustomerId", "N"], group_by="o.CustomerId")
@@ -127,6 +129,7 @@ def test_grouped_rows_sorted_by_an_expression_over_them_are_manual_work(corpus_s
     assert any("grouped rows" in m.reason for m in file.file.manual_items)
 
 
+@pytest.mark.slow
 def test_a_bit_key_and_a_date_key_with_nulls_come_in_sql_servers_order(corpus_snapshot, duo):
     ddl = "CREATE TABLE {s}.Customer (CustomerId int NOT NULL, IsActive bit NOT NULL, DeletedAt datetime NULL)"
     rows = [(1, True, None), (2, False, D(2026, 3, 1)), (3, True, D(2026, 1, 1)), (4, False, None), (5, True, D(2026, 2, 1))]
@@ -138,6 +141,7 @@ def test_a_bit_key_and_a_date_key_with_nulls_come_in_sql_servers_order(corpus_sn
     assert [row[0] for row in actual] == [row[0] for row in expected] == [1, 3, 5, 4, 2]
 
 
+@pytest.mark.slow
 def test_a_date_key_that_is_a_date_comes_in_sql_servers_order(corpus_snapshot, duo):
     ddl = "CREATE TABLE {s}.Product (ProductId int NOT NULL, DiscontinuedOn date NULL)"
     rows = [(1, dt.date(2026, 5, 1)), (2, None), (3, dt.date(2025, 1, 1)), (4, dt.date(2026, 5, 1)), (5, None)]
@@ -163,6 +167,7 @@ def test_the_rows_of_a_function_that_is_sorted_are_ordered_only_for_a_read_of_th
     assert any("read of it" in a or "reads it" in a for a in result.file.assumptions) and not result.file.manual_items
 
 
+@pytest.mark.slow
 def test_rows_with_equal_keys_are_compared_as_a_set_since_neither_side_orders_them(corpus_snapshot, duo):
     expected, actual, file = both(corpus_snapshot, duo, "o.Status, o.OrderId", "o.Status", ["Status", "OrderId"])
 

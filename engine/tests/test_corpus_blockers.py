@@ -110,6 +110,7 @@ def test_a_kind_without_generation_that_sits_under_a_failed_statement_is_a_block
 
 # ---------------------------------------------------------------- the corpus
 
+@pytest.mark.slow
 def test_the_corpus_numbers_are_the_ones_the_tickets_report_against(corpus_with_batches):
     s = tool.summarise(tool.measure(corpus_with_batches))
 
@@ -129,10 +130,12 @@ def numbers(s) -> dict:
             "whole": s.whole, "ceiling": s.ceiling}
 
 
+@pytest.mark.slow
 def test_measured_alone_the_corpus_is_what_it_was_before_the_project_was_counted(corpus_with_batches):
     assert numbers(tool.summarise(tool.measure(corpus_with_batches, project=False))) == ISOLATED
 
 
+@pytest.mark.slow
 def test_each_artefact_is_generated_with_the_project_it_belongs_to(corpus_with_batches, monkeypatch):
     """A project run imports a corpus view it reads and a corpus function it calls, so the artefact is generated knowing they are there.
     Measured on a procedure of the sample that calls a function and reads tables: `uspGetOrdersByCustomer` calls `fnOrderAgeDays`."""
@@ -167,6 +170,7 @@ def made_up_members():
                                    "name": n.split(".", 1)[1], "set": s} for n, t, s in kinds])
 
 
+@pytest.mark.slow
 def test_by_default_no_held_out_artefact_is_generated_or_measured(corpus_with_batches, monkeypatch):
     from migrt.targets.pyspark import generator
 
@@ -187,6 +191,7 @@ def test_by_default_no_held_out_artefact_is_generated_or_measured(corpus_with_ba
     assert len(found.blockers) == expected
 
 
+@pytest.mark.slow
 def test_the_early_proxy_covers_every_converted_artefact_of_the_benchmark_half(corpus_with_batches):
     found = tool.measure(corpus_with_batches)
 

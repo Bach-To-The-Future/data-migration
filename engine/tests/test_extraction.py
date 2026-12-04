@@ -81,6 +81,7 @@ def test_an_agent_role_in_msdb_is_refused(engagement, make_login):
     assert "database msdb: member of SQLAgentReaderRole" in raised.value.excess
 
 
+@pytest.mark.slow
 def test_every_fact_in_a_snapshot_carries_provenance(engagement, extractor_server):
     snapshot = engine.extract(engagement, extractor_server)
     stored = engine.read_snapshot(engagement, snapshot.id)
@@ -138,6 +139,7 @@ def differing_cells(first, second):
     return covered, uncovered
 
 
+@pytest.mark.slow
 def test_re_extracting_an_unchanged_server_gives_the_same_snapshot(engagement, extractor_server):
     first = engine.extract(engagement, extractor_server)
     second = engine.extract(engagement, extractor_server)
@@ -168,6 +170,7 @@ def test_a_difference_in_a_cell_the_ignored_lists_do_not_name_is_found_and_named
     assert differing_cells(base, changed)[1] == ["raw:db:X/sys.t.rows[0, 'stays']"]
 
 
+@pytest.mark.slow
 def test_a_database_created_between_two_extractions_leaves_the_snapshot_identity_unchanged(engagement, extractor_server, dba):
     name = f"MigrtUnrelated_{RUN}"
     first = engine.extract(engagement, extractor_server)
@@ -179,6 +182,7 @@ def test_a_database_created_between_two_extractions_leaves_the_snapshot_identity
     assert first.id == second.id
 
 
+@pytest.mark.slow
 def test_queries_run_against_the_database_between_two_extractions_leave_the_snapshot_identity_unchanged(engagement, extractor_server):
     """Query Store writes to its internal tables while queries run (a new collection interval adds rows), which can move the
     raw capture of sys.partitions."""
@@ -196,6 +200,7 @@ def test_queries_run_against_the_database_between_two_extractions_leave_the_snap
     # shows that a cell the lists do not name is found. What it holds is that whatever moved is a cell the lists name.
 
 
+@pytest.mark.slow
 def test_a_login_holding_exactly_annex_fs_grants_reads_the_servers_language(engagement, make_login):
     """The language needs no grant beyond Annex F: sys.syslanguages and the `default language` row of
     sys.configurations are readable by a login that holds nothing else."""
