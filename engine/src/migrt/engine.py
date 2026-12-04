@@ -99,6 +99,9 @@ class Sandbox:
     password: str
     # Names this run's scratch databases, so sessions sharing one sandbox can tell theirs apart.
     label: str = ""
+    # The SQL Server image the sandbox runs, as whoever started it declares it (the server cannot say). Every verdict
+    # records it; where it is not given, the verdict records it as not known.
+    image: str | None = None
 
     def describe(self) -> str:
         return f"sandbox SQL Server {self.host},{self.port} as {self.login}"
@@ -347,6 +350,7 @@ class ReconcileResult:
     target_tables: list[target_reconciliation.TargetTable]
     seeds: layers.Seeds
     snapshot_id: str
+    rerun: verdict_definition.Rerun | None = None      # for a verdict run again: how it compares with its record
 
 
 class StaleVerdict(Exception):
@@ -370,16 +374,32 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
 def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.Path, sandbox: Sandbox) -> ReconcileResult:
     """Run a verdict again from its own record: the snapshot it names, from the engagement's control database, and the
     seeds it records, never drawn again. Raises StaleVerdict, before anything runs, for a record whose fingerprint is not
-    the one this tool pins: under another test definition the same seeds are not the same verification."""
+    the one this tool pins: under another test definition the same seeds are not the same verification.
+
+    The current environment is read before anything runs; the record is compared with the one the re-run ran in, as its
+    runners report it, or with that reading where no runner opened (manual work, layer 1 failed). A version that differs
+    is not refused (images get patched): the result's `rerun` names every one, and says whether the
+    environment differed where the result differs from the record. A different result in an identical environment, every
+    version known and the same, raises RerunDefect, after the new verdict is written."""
     record = Verdict.from_json(pathlib.Path(verdict_path).read_text(encoding="utf-8"))
     pinned = verdict_definition.pinned_fingerprint(_differences().versions())
     if record.fingerprint != pinned:
         raise StaleVerdict(f"the verdict of {record.artefact} was reached under the test definition {record.fingerprint}, "
                            f"and this tool pins {pinned}: reconcile it afresh instead")
+    current = {**source_reconciliation.environment(_address(sandbox), sandbox.image), **target_reconciliation.environment()}
     dsn = _control(engagement)
     snapshot = control_db.load_snapshot(dsn, record.snapshot)
-    return _reconcile_snapshot(engagement, dsn, snapshot, record.artefact, pathlib.Path(out_dir), sandbox,
-                               layers.Seeds.recorded(record))
+    again = _reconcile_snapshot(engagement, dsn, snapshot, record.artefact, pathlib.Path(out_dir), sandbox,
+                                layers.Seeds.recorded(record))
+    ran_in = again.verdict.environment or current                 # what the re-run ran in, where a runner opened
+    report = verdict_definition.compare_rerun(record, again.verdict, ran_in)   # raises RerunDefect, loudly
+    again.verdict_path.with_suffix(".rerun.json").write_text(json.dumps(report.to_json(), indent=2, sort_keys=True) + "\n",
+                                                             encoding="utf-8", newline="\n")
+    return dataclasses.replace(again, rerun=report)
+
+
+def _address(sandbox: Sandbox) -> shapes.SandboxAddress:
+    return shapes.SandboxAddress(sandbox.host, sandbox.port, sandbox.login, sandbox.password, sandbox.label)
 
 
 def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, artefact: str, out_dir: pathlib.Path,
@@ -416,9 +436,10 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         return target_reconciliation.Runner(out_dir, module, function, target_tables, settings=out_dir / "settings.json",
                                             errors=out_dir / "error-mapping.json", label=sandbox.label)
 
-    address = shapes.SandboxAddress(sandbox.host, sandbox.port, sandbox.login, sandbox.password, sandbox.label)
+    address = _address(sandbox)
     seeds = seeds or layers.seeds_for(f"{snapshot.id}:{identity}")
-    verdict = layers.verify(subject, open_source=lambda: source_reconciliation.Runner(address, snapshot, identity),
+    verdict = layers.verify(subject, open_source=lambda: source_reconciliation.Runner(address, snapshot, identity,
+                                                                                       image=sandbox.image),
                             open_target=open_target, same_type=target_reconciliation.same_type, seeds=seeds,
                             catalogue_versions=differences.versions())
     path = out_dir / "report" / "verdicts" / f"{identity}.json"

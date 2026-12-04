@@ -16,6 +16,7 @@ import decimal
 import importlib
 import importlib.metadata
 import json
+import platform
 import random
 import sys
 import traceback
@@ -157,7 +158,11 @@ def main() -> None:
         try:
             if request["op"] == "start":
                 verification = Verification(request)
-                answer: dict = {"spark": verification.spark.version, "delta": importlib.metadata.version("delta-spark")}
+                import migrt_spark
+
+                answer: dict = {"environment": {
+                    "spark": verification.spark.version, "delta": importlib.metadata.version("delta-spark"),
+                    "python": platform.python_version(), "support_library": migrt_spark.VERSION}}
             elif request["op"] == "observe":
                 assert verification is not None, "observe before start"
                 answer = verification.observe(json.loads(request["input"]))

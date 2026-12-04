@@ -63,6 +63,9 @@ class Verdict:
     notes: tuple[dict, ...] = ()               # degradations: listed with the verdict, each {"text", ...}
     manual_items: tuple[str, ...] = ()
     inputs: tuple[dict, ...] = ()              # each input run, in order: {"seed", "role", "sha256" of its document}
+    # The versions it ran on, by component, as each runner reports its own side; None where a version is not known.
+    # Not part of the test definition: an environment is where a verification ran, not what it checked.
+    environment: dict = dataclasses.field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps({"artefact": self.artefact, "snapshot": self.snapshot, "outcome": self.outcome,
@@ -71,7 +74,8 @@ class Verdict:
                            "definition": self.definition,
                            "seeds": {k: list(v) for k, v in self.seeds.items()}, "ran_on": self.ran_on,
                            "evidence": self.evidence, "notes": list(self.notes),
-                           "manual_items": list(self.manual_items)}, sort_keys=True, ensure_ascii=False, indent=2)
+                           "manual_items": list(self.manual_items), "environment": self.environment},
+                          sort_keys=True, ensure_ascii=False, indent=2)
 
     @staticmethod
     def from_json(text: str) -> "Verdict":
@@ -79,7 +83,8 @@ class Verdict:
         return Verdict(data["artefact"], data["snapshot"], data["outcome"], data["reason"],
                        tuple(Layer.from_json(layer) for layer in data["layers"]), data["fingerprint"], data["definition"],
                        {role: tuple(values) for role, values in data["seeds"].items()}, data["ran_on"], data["evidence"],
-                       tuple(data["notes"]), tuple(data["manual_items"]), tuple(data["inputs"]))
+                       tuple(data["notes"]), tuple(data["manual_items"]), tuple(data["inputs"]),
+                       data.get("environment", {}))
 
 
 def definition(catalogue_versions: dict) -> dict:
@@ -114,3 +119,67 @@ def pinned_fingerprint(catalogue_versions: dict) -> str:
 
 def is_valid(found: Verdict, catalogue_versions: dict) -> bool:
     return found.fingerprint == pinned_fingerprint(catalogue_versions)
+
+
+# ---------------------------------------------------------------- running a verdict again
+
+class RerunDefect(Exception):
+    """A verdict run again in an identical environment reached another result: a defect in the testing module, since the
+    same definition, seeds and versions must give the same verdict."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Rerun:
+    """How a verdict run again compares with its record: every version that differs, every one not known, whether the
+    result changed, and a statement saying so in words."""
+    differences: tuple[dict, ...]              # each {"component", "recorded", "current"}
+    unknown: tuple[str, ...]                   # components with no known version on one side or both
+    outcome_changed: bool
+    statement: str
+
+    @property
+    def identical_environment(self) -> bool:
+        return not self.differences and not self.unknown
+
+    def to_json(self) -> dict:
+        return {"differences": list(self.differences), "unknown": list(self.unknown),
+                "outcome_changed": self.outcome_changed, "identical_environment": self.identical_environment,
+                "statement": self.statement}
+
+
+def environment_differences(recorded: dict, current: dict) -> tuple[tuple[dict, ...], tuple[str, ...]]:
+    """The components whose versions differ, and those whose version is not known on one side or both."""
+    differences, unknown = [], []
+    for component in sorted(set(recorded) | set(current)):
+        before, after = recorded.get(component), current.get(component)
+        if before is None or after is None:
+            unknown.append(component)
+        elif before != after:
+            differences.append({"component": component, "recorded": before, "current": after})
+    return tuple(differences), tuple(unknown)
+
+
+def _result(found: Verdict) -> tuple:
+    return found.outcome, found.layers, found.inputs, found.evidence
+
+
+def compare_rerun(record: Verdict, again: Verdict, environment: dict | None = None) -> Rerun:
+    """Compare a verdict run again with its record. `environment` is the one the re-run ran in, by default the one its
+    verdict records. Raises RerunDefect when the result changed although every version is known and the same."""
+    differences, unknown = environment_differences(record.environment,
+                                                   again.environment if environment is None else environment)
+    changed = _result(record) != _result(again)
+    named = "; ".join(f"{d['component']} {d['recorded']} -> {d['current']}" for d in differences)
+    environment_text = (f"the environment differed: {named}" if differences else "the environment was the same")
+    if unknown:
+        environment_text += (f"; versions not known: {', '.join(unknown)}, so the environment cannot be called "
+                             "identical")
+    if changed and not differences and not unknown:
+        raise RerunDefect(f"{record.artefact} run again in an identical environment reached another result "
+                          f"({record.outcome}, layers {[l.status for l in record.layers]} -> {again.outcome}, layers "
+                          f"{[l.status for l in again.layers]}): a defect in the testing module")
+    if changed:
+        statement = f"The result differs from the record ({record.outcome} -> {again.outcome}), and {environment_text}."
+    else:
+        statement = f"The same result as the record, and {environment_text}."
+    return Rerun(differences, unknown, changed, statement)

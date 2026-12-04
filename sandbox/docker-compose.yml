@@ -3,9 +3,12 @@
 # Settings come from sandbox/.env, which corpus/build.py creates on first run.
 name: data-migration-sandbox
 
+# The SQL Server image, named once: the sandbox runs it, and the toolbox is told which it is, so every verdict records it.
+x-sqlserver-image: &sqlserver-image mcr.microsoft.com/mssql/server:${MSSQL_IMAGE_TAG:-2022-CU27-ubuntu-22.04}
+
 services:
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:${MSSQL_IMAGE_TAG:-2022-CU27-ubuntu-22.04}
+    image: *sqlserver-image
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_PID: ${MSSQL_PID:-Developer}
@@ -60,6 +63,7 @@ services:
       MIGRT_CONTROL_DSN: postgresql://migrt:${MIGRT_PG_PASSWORD}@postgres:5432/postgres
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONPATH: /work/engine/src
+      MIGRT_SANDBOX_SQLSERVER_IMAGE: *sqlserver-image
     volumes:
       - ..:/work
     working_dir: /work
