@@ -79,6 +79,7 @@ class Subject:
     """What the testing module is told of one artefact: the code checks' result and manual items of its generated
     file, its original's described shape (None where it could not be described), and its catalog slice."""
     artefact: str
+    snapshot: str                                    # the catalog snapshot the slice and the original came from
     layer1_passed: bool
     layer1_failures: tuple[str, ...]
     manual_items: tuple[str, ...]
@@ -90,6 +91,11 @@ class Subject:
 class Seeds:
     visible: tuple[int, ...]
     holdout: tuple[int, ...]
+
+    @staticmethod
+    def recorded(found: verdict.Verdict) -> "Seeds":
+        """The seeds a verdict was reached with, from its own record: what running it again uses."""
+        return Seeds(tuple(found.seeds["visible"]), tuple(found.seeds["holdout"]))
 
 
 def seeds_for(key: str, visible: int = verdict.VISIBLE_SEEDS, holdout: int = verdict.HOLDOUT_SEEDS) -> Seeds:
@@ -112,6 +118,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
     statuses: dict[int, str] = {n: verdict.NOT_RUN for n in LAYER_NAMES}
     layer_notes: dict[int, list[dict]] = {n: [] for n in LAYER_NAMES}
     notes: list[dict] = []
+    inputs: list[dict] = []
     ran_on: dict[str, str] = {}
     opened: list = []
 
@@ -120,9 +127,9 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
             notes.extend(n for n in NOT_BUILT_NOTES if n not in notes)
         layers = tuple(verdict.Layer(n, name, statuses[n], tuple(layer_notes[n]), NOT_BUILT.get(n, ()))
                        for n, name in LAYER_NAMES.items())
-        return verdict.Verdict(subject.artefact, outcome, reason, layers, verdict.fingerprint(defined), defined,
-                               {"visible": seeds.visible, "holdout": seeds.holdout}, ran_on, evidence, tuple(notes),
-                               subject.manual_items)
+        return verdict.Verdict(subject.artefact, subject.snapshot, outcome, reason, layers, verdict.fingerprint(defined),
+                               defined, {"visible": seeds.visible, "holdout": seeds.holdout}, ran_on, evidence,
+                               tuple(notes), subject.manual_items, tuple(inputs))
 
     def runner(open_it: Callable, side: str):
         made = open_it()
@@ -144,7 +151,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         statuses[3] = verdict.NOT_BUILT
         source = runner(open_source, "source")
         for layer, role, chosen in ((4, "visible", seeds.visible), (5, "holdout", seeds.holdout)):
-            _reconcile(subject, layer, role, chosen, source, target, same_type, statuses, notes)
+            _reconcile(subject, layer, role, chosen, source, target, same_type, statuses, notes, inputs)
         statuses[6] = verdict.NOT_BUILT
     except _Stop as stop:
         return build(stop.outcome, stop.reason, stop.evidence)
@@ -183,7 +190,8 @@ def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.
 
 
 def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
-               target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict]) -> None:
+               target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict],
+               inputs: list[dict]) -> None:
     for seed in chosen:
         try:
             made = generator.generate(subject.tables, seed, role=role, accept=source.accept)
@@ -192,6 +200,8 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
         for note in made.notes:
             if note not in notes:
                 notes.append(note)
+        inputs.append({"seed": seed, "role": role,
+                       "sha256": hashlib.sha256(made.input.to_json().encode("utf-8")).hexdigest()})
         try:
             expected = source.observe(made.input)
         except ClientDisagrees as defect:

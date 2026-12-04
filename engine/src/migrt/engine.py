@@ -29,6 +29,7 @@ from .core.ir import FORMAT_VERSION, Artefact
 from .core import vocabulary
 from .core.testing import layers
 from .core.testing.layers import NotBuilt
+from .core.testing import verdict as verdict_definition
 from .core.testing.verdict import Verdict
 from .sources.sqlserver import differences as source_differences, error_comparisons, error_mapping as source_errors, extractor, lowering, names, shapes, statement_effects
 from .sources.sqlserver import folders as folder_source
@@ -49,7 +50,7 @@ __all__ = ["Engagement", "SqlServerSource", "Sandbox", "Folder", "FolderSettings
            "FolderExtractionError", "DuplicateCreate", "SandboxUnavailable", "EXTRACTION_ERRORS", "extract",
            "read_snapshot",
            "name_adjustments", "extraction_findings", "recognised_artefacts", "preview_run", "reconcile",
-           "ReconcileResult",
+           "ReconcileResult", "rerun", "StaleVerdict",
            "delete_engagement_data", "TOOL_VERSION"]
 
 TOOL_VERSION = "0.1.0"
@@ -337,7 +338,7 @@ def preview_run(engagement: Engagement, source: SqlServerSource | None, artefact
 @dataclasses.dataclass(frozen=True)
 class ReconcileResult:
     """One artefact's verdict, where it is written, and what was run: the delivered project, its entry point, the target
-    tables it ran over, and the seeds."""
+    tables it ran over, the snapshot and the seeds."""
     verdict: Verdict
     verdict_path: pathlib.Path
     project: pathlib.Path
@@ -345,6 +346,11 @@ class ReconcileResult:
     function: str
     target_tables: list[target_reconciliation.TargetTable]
     seeds: layers.Seeds
+    snapshot_id: str
+
+
+class StaleVerdict(Exception):
+    """A verdict record reached under another test definition: running it again would not be the same verification."""
 
 
 def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: str, out_dir: pathlib.Path,
@@ -358,7 +364,28 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     dsn = _control(engagement)
     snapshot = extract(engagement, source, folders, settings, sandbox)
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
-    out_dir = pathlib.Path(out_dir)
+    return _reconcile_snapshot(engagement, dsn, snapshot, artefact, pathlib.Path(out_dir), sandbox, None)
+
+
+def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.Path, sandbox: Sandbox) -> ReconcileResult:
+    """Run a verdict again from its own record: the snapshot it names, from the engagement's control database, and the
+    seeds it records, never drawn again. Raises StaleVerdict, before anything runs, for a record whose fingerprint is not
+    the one this tool pins: under another test definition the same seeds are not the same verification."""
+    record = Verdict.from_json(pathlib.Path(verdict_path).read_text(encoding="utf-8"))
+    pinned = verdict_definition.pinned_fingerprint(_differences().versions())
+    if record.fingerprint != pinned:
+        raise StaleVerdict(f"the verdict of {record.artefact} was reached under the test definition {record.fingerprint}, "
+                           f"and this tool pins {pinned}: reconcile it afresh instead")
+    dsn = _control(engagement)
+    snapshot = control_db.load_snapshot(dsn, record.snapshot)
+    return _reconcile_snapshot(engagement, dsn, snapshot, record.artefact, pathlib.Path(out_dir), sandbox,
+                               layers.Seeds.recorded(record))
+
+
+def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, artefact: str, out_dir: pathlib.Path,
+                        sandbox: Sandbox, seeds: layers.Seeds | None) -> ReconcileResult:
+    """Generate one artefact's delivered project from a stored snapshot and run the testing module's layers on it, with
+    the given seeds, or with the ones drawn for this snapshot and artefact."""
     differences = _differences()
     parts = {identity: value[:3] for identity, value in _name_parts(snapshot).items()}
     adjusted = target_names.Names(control_db.name_adjustments(dsn), parts)
@@ -373,7 +400,7 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
                   units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load())
 
     tables = source_reconciliation.slice_of(snapshot, identity)
-    subject = layers.Subject(identity, built.layer1.passed, tuple(built.layer1.failures),
+    subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables)
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
@@ -390,14 +417,14 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
                                             errors=out_dir / "error-mapping.json", label=sandbox.label)
 
     address = shapes.SandboxAddress(sandbox.host, sandbox.port, sandbox.login, sandbox.password, sandbox.label)
-    seeds = layers.seeds_for(f"{snapshot.id}:{identity}")
+    seeds = seeds or layers.seeds_for(f"{snapshot.id}:{identity}")
     verdict = layers.verify(subject, open_source=lambda: source_reconciliation.Runner(address, snapshot, identity),
                             open_target=open_target, same_type=target_reconciliation.same_type, seeds=seeds,
                             catalogue_versions=differences.versions())
     path = out_dir / "report" / "verdicts" / f"{identity}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(verdict.to_json() + "\n", encoding="utf-8", newline="\n")
-    return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds)
+    return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds, snapshot.id)
 
 
 def _extraction_degradations(findings: dict) -> list[dict]:
