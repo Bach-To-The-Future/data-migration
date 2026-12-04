@@ -27,7 +27,9 @@ RUN pip install delta-spark==4.0.0 pymssql==2.4.4
 # Fetch the Delta jars once at build time so sessions start offline. Ivy resolves them into a
 # BuildKit cache mount that outlives the build, so a rebuild finds them there instead of on Maven,
 # and a failed download is retried, so one flaky fetch does not fail the build (issue #156).
-# The resolved directory is then copied to Spark's default Ivy directory in the image.
+# The resolved directory is then copied to Spark's default Ivy directory in the image: Spark 4.0
+# names it after its Ivy version (~/.ivy2.5.2), so it moves when the pinned Spark does.
+# CI keeps the cache mount in GitHub's Actions cache (.github/workflows/sandbox.yml).
 RUN --mount=type=cache,id=migrt-delta-ivy,target=/var/cache/migrt-ivy,sharing=locked \
     for attempt in 1 2 3 4 5; do \
       python -c "from delta import configure_spark_with_delta_pip; from pyspark.sql import SparkSession; \
