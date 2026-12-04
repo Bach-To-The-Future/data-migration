@@ -262,7 +262,8 @@ jobs:
 
       # Lint (pyflakes), types (pyright) and every test (pytest), in the toolbox, against the
       # SQL Server and Postgres the build started: the whole suite, not the local fast gate, with
-      # the tests spread over pytest-xdist workers (as many as the runner's cores and memory allow).
+      # the tests spread over pytest-xdist workers (as many as the runner's cores and memory allow, 8 GB
+      # each: one on this 16 GB runner, where two at 6 GB each lost the runner).
       - name: Engine checks
         if: env.FULL == 'true'
         run: sh sandbox/engine-tests.sh --all

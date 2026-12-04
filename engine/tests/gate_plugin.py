@@ -16,8 +16,10 @@ SPARK_PROGRAMS = {"spark-submit", "spark-submit.cmd"}
 # the runner and on the support library it imports.
 RUNNER_NAME = "runner_process"
 # A worker's whole share: its session's 4 GB Spark driver, the JVM's overhead beyond its heap, the Spark of a
-# reconciliation it starts (runner_process, at Spark's default size) and Python. At 4 GiB, two workers filled a 12 GB VM.
-WORKER_MEMORY = 6 * 1024**3
+# reconciliation it starts (runner_process, at Spark's default size) and Python, plus what the memory available at the
+# start does not yet show: the sandbox's SQL Server growing to its 4 GB limit, and the SQL Server the tracer's test starts.
+# At 4 GiB, two workers filled a 12 GB VM; at 6 GiB, two workers lost CI's 16 GB runner.
+WORKER_MEMORY = 8 * 1024**3
 _KEEP = pytest.StashKey[object]()  # "all" or the set of listed module paths
 _SPARK_STARTS = pytest.StashKey[list]()
 _SHARED = pytest.StashKey[float]()  # seconds a test's setup spent setting up session-scoped fixtures

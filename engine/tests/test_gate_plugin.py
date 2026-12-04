@@ -517,16 +517,17 @@ def test_6_the_plugin_works_under_xdist(inner: pytest.Pytester):
 
 @pytest.mark.parametrize("cores, memory_bytes, expected", [
     (8, 64 * GIB, 8),
-    (16, 20 * GIB, 3),
-    (6, 24 * GIB - 1, 3),
-    (6, 24 * GIB, 4),
-    (2, 6 * GIB, 1),
-    (4, 12 * GIB - 1, 1),
+    (16, 20 * GIB, 2),
+    (6, 32 * GIB - 1, 3),
+    (6, 32 * GIB, 4),
+    (4, int(15.6 * GIB), 1),         # a 16 GB runner holding the sandbox's SQL Server and Postgres
+    (2, 8 * GIB, 1),
+    (4, 16 * GIB - 1, 1),
     (4, 5 * GIB, 1),
     (1, 512 * GIB, 1),
     (12, 0, 1),
 ])
-def test_7_default_workers_allows_6_gib_per_worker(cores, memory_bytes, expected):
+def test_7_default_workers_allows_8_gib_per_worker(cores, memory_bytes, expected):
     import gate_plugin
 
     assert gate_plugin.default_workers(cores, memory_bytes) == expected
@@ -537,7 +538,7 @@ def test_7_n_auto_uses_the_cpus_and_available_memory(inner: pytest.Pytester):
     inner.makepyfile(test_any="def test_a():\n    pass\n\ndef test_b():\n    pass\n")
     available = next(int(line.split()[1]) * 1024 for line in pathlib.Path("/proc/meminfo").read_text().splitlines()
                      if line.startswith("MemAvailable:"))
-    expected = max(1, min(len(os.sched_getaffinity(0)), available // (6 * GIB)))
+    expected = max(1, min(len(os.sched_getaffinity(0)), available // (8 * GIB)))
 
     result = run(inner, "-n", "auto")
 
