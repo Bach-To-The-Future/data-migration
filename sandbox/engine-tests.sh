@@ -7,7 +7,7 @@
 #                                              this branch changes (tools/changed_tests.py)
 #   sh sandbox/engine-tests.sh --all           lint, types and every test, as CI runs them
 #   sh sandbox/engine-tests.sh --workers 2     the number of pytest-xdist workers (default: from the cores and the
-#                                              memory the toolbox sees, 4 GB each; 0 runs the tests in one process)
+#                                              memory the toolbox sees, 6 GB each; 0 runs the tests in one process)
 #   sh sandbox/engine-tests.sh --base REV      what the branch is compared with (default origin/master)
 #
 # Other arguments go to pytest, for example: sh sandbox/engine-tests.sh -k layer1

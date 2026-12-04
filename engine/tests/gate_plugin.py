@@ -15,7 +15,9 @@ SPARK_PROGRAMS = {"spark-submit", "spark-submit.cmd"}
 # the name would make tools/changed_tests.py count it as an import, and so every test, through conftest, as depending on
 # the runner and on the support library it imports.
 RUNNER_NAME = "runner_process"
-WORKER_MEMORY = 4 * 1024**3  # each worker may hold a 4 GiB Spark driver
+# A worker's whole share: its session's 4 GB Spark driver, the JVM's overhead beyond its heap, the Spark of a
+# reconciliation it starts (runner_process, at Spark's default size) and Python. At 4 GiB, two workers filled a 12 GB VM.
+WORKER_MEMORY = 6 * 1024**3
 _KEEP = pytest.StashKey[object]()  # "all" or the set of listed module paths
 _SPARK_STARTS = pytest.StashKey[list]()
 _SHARED = pytest.StashKey[float]()  # seconds a test's setup spent setting up session-scoped fixtures
