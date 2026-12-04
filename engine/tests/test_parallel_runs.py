@@ -35,8 +35,10 @@ def test_the_suites_scratch_databases_carry_the_runs_suffix():
 def test_two_test_runs_at_once_do_not_interfere():
     runs = ["a1b2c3d4", "e5f6a7b8"]
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # Each is a pytest run of its own, not a worker of this one's (when this one runs under pytest-xdist).
+    env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST_XDIST_")}
     started = [subprocess.Popen([sys.executable, "-m", "pytest", *NODES, "-q", "-p", "no:cacheprovider"], cwd=root,
-                                env={**os.environ, "MIGRT_TEST_RUN": run}, stdout=subprocess.PIPE,
+                                env={**env, "MIGRT_TEST_RUN": run}, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True) for run in runs]
     outputs = [p.communicate(timeout=600)[0] for p in started]
 
