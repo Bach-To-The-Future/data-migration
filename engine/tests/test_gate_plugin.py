@@ -95,6 +95,7 @@ def without_summary(result: pytest.RunResult) -> str:
 SLOW_WORD = re.compile(r"\bslow\b")
 
 
+@pytest.mark.slow
 def test_1_slow_is_declared_and_a_typo_is_an_error(inner: pytest.Pytester):
     inner.makepyfile(test_right="import pytest\n\n@pytest.mark.slow\ndef test_marked():\n    pass\n")
     accepted = run(inner, "--strict-markers")
@@ -365,6 +366,7 @@ def test_quick(n):
 """
 
 
+@pytest.mark.slow
 def test_5_the_summary_lists_the_slowest_unmarked_tests_and_fails_the_session_over_the_limit(inner: pytest.Pytester):
     inner.makeconftest(CONFTEST_HEAVY)
     inner.makepyfile(test_timing=TIMING_TESTS)
@@ -383,8 +385,9 @@ def test_5_the_summary_lists_the_slowest_unmarked_tests_and_fails_the_session_ov
     durations = [seconds(line, re.search(r"\S*::\S*", line).group(0)) for line in entries]  # type: ignore[union-attr]
     assert durations == sorted(durations, reverse=True), entries
     marked = {shape(entries[0], heavy), shape(entries[1], long)}
-    quick = entry(entries, "test_timing.py::test_quick[3]")
-    unmarked = {shape(entries[2], mid), shape(quick, "test_timing.py::test_quick[3]")}
+    # Seven of the ten quick tests fit in the list, and which seven is down to timing noise: take the last one listed.
+    quick_id = re.search(r"test_timing\.py::test_quick\[\d\]", entries[-1]).group(0)  # type: ignore[union-attr]
+    unmarked = {shape(entries[2], mid), shape(entries[-1], quick_id)}
     assert len(marked) == 1 and len(unmarked) == 1 and marked != unmarked, entries
 
     under = run(inner, "-o", "slow_threshold=100")
@@ -400,7 +403,7 @@ import pytest
 
 @pytest.fixture(scope="session")
 def pool():
-    time.sleep(0.15)
+    time.sleep(0.8)
     yield
     time.sleep(1.0)
 """
@@ -416,7 +419,8 @@ def test_zlast(pool):
 """
 
 
-def test_5_the_last_test_s_teardown_is_not_counted(inner: pytest.Pytester):
+@pytest.mark.slow
+def test_5_neither_a_session_fixture_s_setup_nor_the_last_test_s_teardown_is_counted(inner: pytest.Pytester):
     inner.makeconftest(CONFTEST_POOL)
     inner.makepyfile(test_last=LAST_TESTS)
 
@@ -425,8 +429,8 @@ def test_5_the_last_test_s_teardown_is_not_counted(inner: pytest.Pytester):
     assert result.ret == pytest.ExitCode.OK, text_of(result)
     result.assert_outcomes(passed=2)
     last = "test_last.py::test_zlast"
-    # setup (0.15) + call (0.3) count; the session teardown (1.0) does not.
-    assert 0.4 <= seconds(entry(summary(result), last), last) < 0.6, summary(result)
+    # The call (0.3) counts; the session fixture's setup (0.8), shared by the whole run, and its teardown (1.0) do not.
+    assert 0.25 <= seconds(entry(summary(result), last), last) < 0.6, summary(result)
 
 
 @pytest.mark.slow
