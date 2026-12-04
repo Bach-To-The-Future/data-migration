@@ -74,8 +74,9 @@ ENV DOTNET_ROOT=/usr/share/dotnet \
     MIGRT_DOTNET_LIBS=/opt/migrt/dotnet
 
 # The engine's own dependencies: pythonnet for ScriptDom and SqlClient, psycopg for the
-# Postgres control database, pyflakes for layer-1 lint, pytest for the engine's tests.
-RUN pip install pythonnet==3.2.1 "psycopg[binary]==3.3.8" pyflakes==4.1.0 pytest==9.0.3
+# Postgres control database, pyflakes for layer-1 lint, pytest for the engine's tests and
+# pytest-xdist (MIT) to run its slow tests in parallel.
+RUN pip install pythonnet==3.2.1 "psycopg[binary]==3.3.8" pyflakes==4.1.0 pytest==9.0.3 pytest-xdist==3.8.0
 
 # Type checking for the engine (MIT); the nodejs extra bundles the Node runtime it needs,
 # fetched here so checks run offline.
