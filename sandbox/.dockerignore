@@ -1,0 +1,6 @@
+# The toolbox image's build context is sandbox/, which also holds the untracked .env with the
+# sandbox's passwords. Only what tools.Dockerfile copies goes in, so the image holds no secret.
+# tools/ci_paths.py hashes these same paths into the image's tag (IMAGE_INPUTS): keep them in step.
+*
+!dotnet
+!spark-catalog

@@ -1,10 +1,13 @@
 # The repo's guardrail beyond the local pre-commit hook (issue #37): on plain Docker Engine,
 # with no Docker Desktop, rebuild the sandbox and both corpora from scratch, check that the
 # corpus manifest is byte-identical, then run the engine's lint, types and tests.
+#
+# The toolbox image is built once for each version of what goes into it, published to GitHub's
+# container registry, and pulled by every other run (issue #156). A pull request whose changes
+# are all docs passes the required check through a fast path; tools/ci_paths.py holds the list.
 name: Sandbox and engine
 
 on:
-  # Most work lands directly on master; the repository is public, so runs are free.
   push:
     branches: [master]
   pull_request:
@@ -13,6 +16,7 @@ on:
     - cron: "17 2 * * *"      # nightly, 02:17 UTC
   workflow_dispatch:
 
+# Every job reads only, except toolbox-image, which alone may push packages.
 permissions:
   contents: read
 
@@ -24,30 +28,187 @@ concurrency:
   group: sandbox-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  TOOLBOX_REPOSITORY: ghcr.io/bach-to-the-future/data-migration-toolbox
+
 jobs:
-  build-and-check:
+  # What the run needs to know: the toolbox image's tag (a hash of every file that goes into it)
+  # and, for a pull request, whether every change it makes is docs.
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
+    outputs:
+      image-tag: ${{ steps.plan.outputs.image-tag }}
+      docs-only: ${{ steps.plan.outputs.docs-only }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Image tag and docs-only check
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tag="$(python3 tools/ci_paths.py image-tag)"
+          docs_only=false
+          if [ "$EVENT" = pull_request ]; then
+            # Both sides of a rename count, so moving code into docs/ is not docs-only.
+            git diff --name-only --no-renames "$BASE...$HEAD" > "$RUNNER_TEMP/changed.txt"
+            echo "Changed files:"
+            cat "$RUNNER_TEMP/changed.txt"
+            docs_only="$(python3 tools/ci_paths.py docs-only < "$RUNNER_TEMP/changed.txt")"
+          fi
+          echo "image-tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "docs-only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "Toolbox image tag: $tag. Docs only: $docs_only."
+
+  # Finds the toolbox image in the registry, or builds and pushes it when its tag is not there yet.
+  # Master's runs use the tag itself. A pull request that changes the image's inputs builds its own
+  # tag (pr-<number>-<tag>), so the change is tested by the image it makes and no other branch
+  # ever pulls it. A fork's pull request has no write token: its build-and-check builds the image
+  # locally and pushes nothing.
+  toolbox-image:
+    needs: plan
+    if: needs.plan.outputs.docs-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.pick.outputs.image }}
+    env:
+      FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Log in to GitHub's container registry
+        if: env.FORK != 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pick the image
+        id: pick
+        env:
+          TAG: ${{ needs.plan.outputs.image-tag }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          exists() { docker buildx imagetools inspect "$1" > /dev/null 2>&1; }
+          main="$TOOLBOX_REPOSITORY:$TAG"
+          if exists "$main"; then
+            image="$main"; build=false
+          elif [ "$FORK" = true ]; then
+            image=""; build=false
+          elif [ "$EVENT" = pull_request ]; then
+            image="$TOOLBOX_REPOSITORY:pr-$PR-$TAG"
+            if exists "$image"; then build=false; else build=true; fi
+          else
+            image="$main"; build=true
+          fi
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "Image: ${image:-built locally by build-and-check (fork)}. Build here: $build."
+
+      - name: Set up Buildx
+        if: steps.pick.outputs.build == 'true'
+        uses: docker/setup-buildx-action@v3
+
+      # The layer cache lives in GitHub's Actions cache, so a rebuild repeats only the layers
+      # after the first changed line, and the Delta jars are fetched again only when a layer
+      # before them changes (the Dockerfile retries that fetch).
+      - name: Build and push the toolbox image
+        if: steps.pick.outputs.build == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: sandbox
+          file: sandbox/tools.Dockerfile
+          push: true
+          tags: ${{ steps.pick.outputs.image }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          provenance: false
+          cache-from: type=gha,scope=toolbox
+          cache-to: type=gha,scope=toolbox,mode=max
+
+      # Retention: the nightly run keeps the newest ten images and deletes the rest. A run whose
+      # tag was deleted builds it again.
+      - name: Delete old toolbox images
+        if: github.event_name == 'schedule'
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: data-migration-toolbox
+          package-type: container
+          min-versions-to-keep: 10
+
+  # The required check. It always runs and always reports: a docs-only pull request passes it
+  # through the fast path; every other run pulls the toolbox image and runs everything.
+  build-and-check:
+    needs: [plan, toolbox-image]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    env:
+      FULL: ${{ needs.plan.outputs.docs-only != 'true' }}
+      TOOLBOX_IMAGE: ${{ needs.toolbox-image.outputs.image }}
+    steps:
+      - name: The plan and the toolbox image
+        env:
+          PLAN: ${{ needs.plan.result }}
+          IMAGE_JOB: ${{ needs.toolbox-image.result }}
+        run: |
+          echo "plan: $PLAN; toolbox-image: $IMAGE_JOB; full run: $FULL; image: ${TOOLBOX_IMAGE:-built locally}"
+          if [ "$PLAN" != success ]; then
+            echo "The plan job did not succeed, so nothing here can be trusted." >&2
+            exit 1
+          fi
+          if [ "$FULL" = true ] && [ "$IMAGE_JOB" != success ]; then
+            echo "The toolbox image job did not succeed." >&2
+            exit 1
+          fi
+          if [ "$FULL" != true ]; then
+            echo "Every change is docs (tools/ci_paths.py): the image and the engine checks are skipped."
+          fi
+
+      - uses: actions/checkout@v4
+        if: env.FULL == 'true'
 
       # The SQL Server and toolbox images and the restored public databases need more disk
       # than the runner leaves free; these preinstalled SDKs are unused here.
       - name: Free disk space
+        if: env.FULL == 'true'
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           sudo docker image prune --all --force
           df -h /
 
       - name: Docker Engine and Python
+        if: env.FULL == 'true'
         run: |
           docker version
           docker compose version
           python3 --version
 
+      - name: Log in to GitHub's container registry
+        if: env.FULL == 'true' && env.TOOLBOX_IMAGE != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       # The sample backups (about 330 MB) are downloaded only when backups.json changes;
       # build.py checks each one against its sha256 on every use, cached or not.
       - name: Restore the sample backups
+        if: env.FULL == 'true'
         id: backups
         uses: actions/cache/restore@v4
         with:
@@ -55,22 +216,24 @@ jobs:
           key: sample-backups-${{ hashFiles('corpus/public/backups.json') }}
 
       # From scratch otherwise: a fresh runner has no data volumes and no sandbox/.env, so
-      # this generates secrets, downloads any backup not cached and checks them all, builds the
-      # toolbox image (with the .NET libraries and pyright), restores and exports the public
-      # corpus, builds the sample, runs it, and rewrites the manifest.
+      # this generates secrets, downloads any backup not cached and checks them all, pulls the
+      # toolbox image (TOOLBOX_IMAGE; a fork's pull request builds it), restores and exports the
+      # public corpus, builds the sample, runs it, and rewrites the manifest.
       - name: Build the sandbox and both corpora
+        if: env.FULL == 'true'
         id: build
         run: python3 corpus/build.py
 
       # Saved as soon as the build has downloaded and checked both, even if a later step fails.
       - name: Save the sample backups
-        if: always() && steps.backups.outputs.cache-hit != 'true' && steps.build.outcome == 'success'
+        if: always() && env.FULL == 'true' && steps.backups.outputs.cache-hit != 'true' && steps.build.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: corpus/public/.cache
           key: ${{ steps.backups.outputs.cache-primary-key }}
 
       - name: The manifest is byte-identical
+        if: env.FULL == 'true'
         run: |
           python3 -c "import json; n = len(json.load(open('corpus/manifest.json', encoding='utf-8'))['artefacts']); print(n, 'artefacts'); assert n == 133, n"
           git diff --exit-code -- corpus/manifest.json corpus/public/backups.json
@@ -78,4 +241,5 @@ jobs:
       # Lint (pyflakes), types (pyright) and tests (pytest), in the toolbox, against the
       # SQL Server and Postgres the build started.
       - name: Engine checks
+        if: env.FULL == 'true'
         run: sh sandbox/engine-tests.sh

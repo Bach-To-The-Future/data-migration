@@ -52,7 +52,10 @@ services:
   # Python with PySpark, Delta, .NET with ScriptDom and SqlClient, and the engine's
   # dependencies. Runs the corpus build, the difference tests and the engine, so the
   # host needs only Docker and Python.
+  # TOOLBOX_IMAGE names a prebuilt image: CI pulls it from GitHub's container registry
+  # (issue #156). Unset, it is the local build's name and compose builds it as before.
   tools:
+    image: ${TOOLBOX_IMAGE:-data-migration-sandbox-tools}
     build:
       context: .
       dockerfile: tools.Dockerfile

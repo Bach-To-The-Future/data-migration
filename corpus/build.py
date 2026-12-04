@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import http.client
 import json
+import os
 import pathlib
 import secrets
 import shutil
@@ -129,7 +130,12 @@ def main():
     if args.reset:
         run(COMPOSE + ["--profile", "tools", "down", "--volumes"])
     run(COMPOSE + ["up", "--detach", "sqlserver", "postgres"])
-    run(COMPOSE + ["--profile", "tools", "build", "--quiet", "tools"])
+    # CI pulls the toolbox from GitHub's container registry (TOOLBOX_IMAGE, issue #156) instead
+    # of building it; anywhere else it is built here, as before.
+    if os.environ.get("TOOLBOX_IMAGE"):
+        run(["docker", "pull", "--quiet", os.environ["TOOLBOX_IMAGE"]])
+    else:
+        run(COMPOSE + ["--profile", "tools", "build", "--quiet", "tools"])
 
     tool = COMPOSE + ["--profile", "tools", "run", "--rm", "tools", "python"]
     build_args = [flag for flag, on in (("--skip-public", args.skip_public),

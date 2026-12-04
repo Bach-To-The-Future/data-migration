@@ -1,7 +1,10 @@
 """Fixtures for the engine's tests. They run in the sandbox tools container, against the
 sandbox SQL Server (with the corpus built and the extractor login granted) and Postgres."""
+import importlib.util
 import os
+import pathlib
 import re
+import sys
 import uuid
 
 import pytest
@@ -193,3 +196,28 @@ def duo(spark, support_database):
 
 # No failing test prints anything about the release hold-out: a report that names a held-out artefact is withheld.
 pytest_runtest_makereport = membership_helpers.pytest_runtest_makereport
+
+
+# A test that reads a docs-only (fast-pathed) file would pass on a pull request that skips the full suite while the file
+# changes under it: record every file the pytest process opens (it cannot see files other processes read), and fail the session if any is fast-pathed (tools/ci_paths.py).
+_ROOT = pathlib.Path(__file__).resolve().parents[2]
+_spec = importlib.util.spec_from_file_location("ci_paths", _ROOT / "tools" / "ci_paths.py")
+assert _spec is not None and _spec.loader is not None
+ci_paths = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ci_paths)
+_OPENED: set[str] = set()
+
+
+def _record_open(event, args):
+    if event == "open" and isinstance(args[0], (str, bytes, os.PathLike)):
+        _OPENED.add(os.path.abspath(os.fsdecode(args[0])))
+
+
+sys.addaudithook(_record_open)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    reads = ci_paths.fast_pathed_reads(_OPENED, _ROOT)
+    if reads:
+        print("\nTests read fast-pathed files (docs a docs-only pull request skips the suite for):\n  " + "\n  ".join(reads))
+        session.exitstatus = 1
