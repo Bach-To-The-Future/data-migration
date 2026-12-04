@@ -59,7 +59,11 @@ jobs:
             git diff --name-only --no-renames "$BASE...$HEAD" > "$RUNNER_TEMP/changed.txt"
             echo "Changed files:"
             cat "$RUNNER_TEMP/changed.txt"
-            docs_only="$(python3 tools/ci_paths.py docs-only < "$RUNNER_TEMP/changed.txt")"
+            # Judged by the base branch's rules, so a pull request cannot fast-path itself by
+            # editing them. A base without the rules runs everything.
+            if git show "$BASE:tools/ci_paths.py" > "$RUNNER_TEMP/ci_paths_base.py" 2> /dev/null; then
+              docs_only="$(python3 "$RUNNER_TEMP/ci_paths_base.py" docs-only < "$RUNNER_TEMP/changed.txt")"
+            fi
           fi
           echo "image-tag=$tag" >> "$GITHUB_OUTPUT"
           echo "docs-only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -84,6 +88,16 @@ jobs:
       FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
     steps:
       - uses: actions/checkout@v4
+
+      # Retention: the nightly run keeps the newest ten images and deletes the rest. It runs
+      # before the image is picked, so a tag it deletes is built again in this same job.
+      - name: Delete old toolbox images
+        if: github.event_name == 'schedule'
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: data-migration-toolbox
+          package-type: container
+          min-versions-to-keep: 10
 
       - name: Log in to GitHub's container registry
         if: env.FORK != 'true'
@@ -120,9 +134,27 @@ jobs:
         if: steps.pick.outputs.build == 'true'
         uses: docker/setup-buildx-action@v3
 
-      # The layer cache lives in GitHub's Actions cache, so a rebuild repeats only the layers
-      # after the first changed line, and the Delta jars are fetched again only when a layer
-      # before them changes (the Dockerfile retries that fetch).
+      # The Delta jars' Ivy directory (the Dockerfile's cache mount migrt-delta-ivy) is kept in
+      # GitHub's Actions cache and put back into BuildKit before the build, so a build that
+      # changes nothing about the jars does not fetch them, even when an earlier layer changed.
+      - name: Restore the Delta jars
+        if: steps.pick.outputs.build == 'true'
+        uses: actions/cache@v4
+        with:
+          path: delta-ivy-cache
+          key: delta-ivy-${{ hashFiles('sandbox/tools.Dockerfile') }}
+          restore-keys: delta-ivy-
+
+      - name: Put the Delta jars into BuildKit
+        if: steps.pick.outputs.build == 'true'
+        uses: reproducible-containers/buildkit-cache-dance@v3
+        with:
+          cache-map: |
+            {"delta-ivy-cache": {"target": "/var/cache/migrt-ivy", "id": "migrt-delta-ivy"}}
+
+      # The layer cache lives in GitHub's Actions cache too, so a rebuild repeats only the layers
+      # after the first changed line. Only master's runs write it: a pull request's cache could
+      # not be read by master and would only crowd out master's.
       - name: Build and push the toolbox image
         if: steps.pick.outputs.build == 'true'
         uses: docker/build-push-action@v6
@@ -134,17 +166,7 @@ jobs:
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           provenance: false
           cache-from: type=gha,scope=toolbox
-          cache-to: type=gha,scope=toolbox,mode=max
-
-      # Retention: the nightly run keeps the newest ten images and deletes the rest. A run whose
-      # tag was deleted builds it again.
-      - name: Delete old toolbox images
-        if: github.event_name == 'schedule'
-        uses: actions/delete-package-versions@v5
-        with:
-          package-name: data-migration-toolbox
-          package-type: container
-          min-versions-to-keep: 10
+          cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=toolbox,mode=max' || '' }}
 
   # The required check. It always runs and always reports: a docs-only pull request passes it
   # through the fast path; every other run pulls the toolbox image and runs everything.
