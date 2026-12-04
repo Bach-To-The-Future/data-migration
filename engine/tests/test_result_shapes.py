@@ -5,7 +5,6 @@ and the three corpus databases for the headline number.
 The sandbox is the tool's own SQL Server with full rights. In these tests it is the same
 server as the "client's", which the extractor reads only through its read-only login."""
 import csv
-import dataclasses
 import io
 import json
 import os
@@ -171,7 +170,9 @@ def test_each_module_is_created_under_the_settings_stored_with_it(engagement, so
     snapshot = engine.extract(engagement, source)
     sent: list[str] = []
 
-    shapes.attach(snapshot, shapes.SandboxAddress(**dataclasses.asdict(sandbox())), statements=sent)
+    given = sandbox()
+    address = shapes.SandboxAddress(given.host, given.port, given.login, given.password, given.label)
+    shapes.attach(snapshot, address, statements=sent)
 
     def settings_before(name: str) -> str:
         [at] = [i for i, s in enumerate(sent) if re.match(r"\s*CREATE\s+PROCEDURE\s+\[?s\]?\.\[?" + name + r"\b", s)]
