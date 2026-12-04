@@ -71,8 +71,8 @@ def never_opened():
 
 
 def subject(**kw):
-    defaults = dict(artefact="Db.s.vT", layer1_passed=True, layer1_failures=(), manual_items=(), shape=SHAPE,
-                    tables=SLICE)
+    defaults = dict(artefact="Db.s.vT", snapshot="snapshot-1", layer1_passed=True, layer1_failures=(), manual_items=(),
+                    shape=SHAPE, tables=SLICE)
     return layers.Subject(**{**defaults, **kw})
 
 
@@ -221,3 +221,39 @@ def test_the_verdict_lists_what_the_comparison_and_the_static_check_do_not_cover
     for gap in ("messages", "output parameters", "return value", "statements were reached", "hold-out seeds"):
         assert gap in texts, gap
     assert "#" not in texts                                        # ticket numbers only in waits_for
+
+
+# ---------------------------------------------------------------- re-running a verdict from its own record
+
+def test_the_verdict_records_its_snapshot_and_each_inputs_seed_role_and_digest():
+    import hashlib
+
+    v, source, _ = run()
+    assert v.snapshot == "snapshot-1"
+    assert [(i["seed"], i["role"]) for i in v.inputs] == (
+        [(s, "visible") for s in v.seeds["visible"]] + [(s, "holdout") for s in v.seeds["holdout"]])
+    assert [i["sha256"] for i in v.inputs] == [hashlib.sha256(t.to_json().encode("utf-8")).hexdigest()
+                                               for t in source.observed]
+    assert "seeds" not in json.dumps(v.definition)                # recorded with the verdict, not fingerprinted
+    assert v.definition["seed_counts"] == {"visible": 5, "holdout": 3}
+
+
+def test_a_verdict_reads_back_from_its_record():
+    for found in (run()[0], run(target=Target(wrong_on=layers.seeds_for("snapshot-1:Db.s.vT").visible[2]))[0]):
+        assert verdict.Verdict.from_json(found.to_json()) == found
+
+
+def test_a_verdict_rerun_from_its_own_record_draws_the_same_inputs_and_reaches_the_same_verdict():
+    """The record alone gives the seeds back: nothing is derived again from the snapshot or the artefact."""
+    wrong = layers.seeds_for("snapshot-1:Db.s.vT").holdout[0]
+    first, _, _ = run(target=Target(wrong_on=wrong))
+    record = verdict.Verdict.from_json(first.to_json())
+    seeds = layers.Seeds.recorded(record)
+    assert seeds == layers.Seeds(tuple(record.seeds["visible"]), tuple(record.seeds["holdout"]))
+
+    again, source, _ = run(target=Target(wrong_on=wrong), seeds=seeds)
+    assert again.to_json() == first.to_json()
+    assert again.evidence is not None and again.evidence["seed"] == wrong and again.outcome == verdict.FAILED
+
+    other, _, _ = run(target=Target(wrong_on=wrong), seeds=layers.seeds_for("another snapshot:Db.s.vT"))
+    assert other.inputs != first.inputs                           # other seeds, other inputs: the record is what decides

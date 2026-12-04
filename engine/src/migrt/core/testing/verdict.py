@@ -41,10 +41,17 @@ class Layer:
         return {"number": self.number, "name": self.name, "status": self.status, "notes": list(self.notes),
                 "waits_for": list(self.waits_for)}
 
+    @staticmethod
+    def from_json(data: dict) -> "Layer":
+        return Layer(data["number"], data["name"], data["status"], tuple(data["notes"]), tuple(data["waits_for"]))
+
 
 @dataclasses.dataclass(frozen=True)
 class Verdict:
+    """A verdict is its own record: with the snapshot it was reached on, the seeds and the digest of each input they
+    gave, it can be run again and must give the same inputs and the same verdict."""
     artefact: str
+    snapshot: str                              # the catalog snapshot the slice and the original came from
     outcome: str
     reason: str
     layers: tuple[Layer, ...]
@@ -55,14 +62,24 @@ class Verdict:
     evidence: dict | None = None
     notes: tuple[dict, ...] = ()               # degradations: listed with the verdict, each {"text", ...}
     manual_items: tuple[str, ...] = ()
+    inputs: tuple[dict, ...] = ()              # each input run, in order: {"seed", "role", "sha256" of its document}
 
     def to_json(self) -> str:
-        return json.dumps({"artefact": self.artefact, "outcome": self.outcome, "reason": self.reason,
+        return json.dumps({"artefact": self.artefact, "snapshot": self.snapshot, "outcome": self.outcome,
+                           "reason": self.reason, "inputs": list(self.inputs),
                            "layers": [layer.to_json() for layer in self.layers], "fingerprint": self.fingerprint,
                            "definition": self.definition,
                            "seeds": {k: list(v) for k, v in self.seeds.items()}, "ran_on": self.ran_on,
                            "evidence": self.evidence, "notes": list(self.notes),
                            "manual_items": list(self.manual_items)}, sort_keys=True, ensure_ascii=False, indent=2)
+
+    @staticmethod
+    def from_json(text: str) -> "Verdict":
+        data = json.loads(text)
+        return Verdict(data["artefact"], data["snapshot"], data["outcome"], data["reason"],
+                       tuple(Layer.from_json(layer) for layer in data["layers"]), data["fingerprint"], data["definition"],
+                       {role: tuple(values) for role, values in data["seeds"].items()}, data["ran_on"], data["evidence"],
+                       tuple(data["notes"]), tuple(data["manual_items"]), tuple(data["inputs"]))
 
 
 def definition(catalogue_versions: dict) -> dict:
