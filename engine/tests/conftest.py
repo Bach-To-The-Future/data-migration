@@ -16,7 +16,11 @@ pytest_plugins = ["gate_plugin"]
 # Sessions working in parallel share one sandbox SQL Server and one Postgres server
 # (docs/agents/worktrees.md). Every scratch database, schema and engagement the tests create
 # carries this run's suffix, so no run drops or reads another's. MIGRT_TEST_RUN fixes it, for
-# a test that starts runs of its own.
+# a test that starts runs of its own. Each pytest-xdist worker is a process of its own with a
+# suffix of its own; a fixed one would be shared by every worker, so a worker refuses it.
+if os.environ.get("MIGRT_TEST_RUN") and os.environ.get("PYTEST_XDIST_WORKER"):
+    raise RuntimeError("MIGRT_TEST_RUN fixes one run's suffix, and every pytest-xdist worker would share it: "
+                       "unset it, or run without workers (-n 0)")
 RUN = os.environ.get("MIGRT_TEST_RUN") or uuid.uuid4().hex[:8]
 assert re.fullmatch(r"[0-9a-f]{1,16}", RUN), "MIGRT_TEST_RUN is hexadecimal"
 
@@ -218,8 +222,22 @@ def _record_open(event, args):
 sys.addaudithook(_record_open)
 
 
+_WORKER_READS: set[str] = set()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_testnodedown(node, error):
+    """On the pytest-xdist controller: a worker's fast-pathed reads, which its own session cannot fail the run for."""
+    _WORKER_READS.update(getattr(node, "workeroutput", {}).get("fast_pathed_reads", []))
+
+
 def pytest_sessionfinish(session, exitstatus):
     reads = ci_paths.fast_pathed_reads(_OPENED, _ROOT)
+    workeroutput = getattr(session.config, "workeroutput", None)
+    if workeroutput is not None:  # a pytest-xdist worker: the controller reports them
+        workeroutput["fast_pathed_reads"] = reads
+        return
+    reads = sorted(set(reads) | _WORKER_READS)
     if reads:
         print("\nTests read fast-pathed files (docs a docs-only pull request skips the suite for):\n  " + "\n  ".join(reads))
         session.exitstatus = 1
