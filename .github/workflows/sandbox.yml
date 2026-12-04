@@ -260,8 +260,9 @@ jobs:
           python3 -c "import json; n = len(json.load(open('corpus/manifest.json', encoding='utf-8'))['artefacts']); print(n, 'artefacts'); assert n == 133, n"
           git diff --exit-code -- corpus/manifest.json corpus/public/backups.json
 
-      # Lint (pyflakes), types (pyright) and tests (pytest), in the toolbox, against the
-      # SQL Server and Postgres the build started.
+      # Lint (pyflakes), types (pyright) and every test (pytest), in the toolbox, against the
+      # SQL Server and Postgres the build started: the whole suite, not the local fast gate, with
+      # the tests spread over pytest-xdist workers (as many as the runner's cores and memory allow).
       - name: Engine checks
         if: env.FULL == 'true'
-        run: sh sandbox/engine-tests.sh
+        run: sh sandbox/engine-tests.sh --all
