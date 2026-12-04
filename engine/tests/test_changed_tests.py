@@ -345,6 +345,16 @@ def test_8_a_change_to_the_engine_module_selects_the_result_shapes_test_on_this_
     assert "engine/tests/test_result_shapes.py" in selected
 
 
+def test_a_change_to_the_support_library_does_not_select_every_test_module_on_this_repository():
+    # The gate's own plugin names the PySpark runner only to recognise it; that must not make every test module, through
+    # conftest, depend on the runner and so on the support library it imports.
+    selected = changed_tests.select(["engine/src/migrt_spark/session.py"], ROOT)
+
+    assert isinstance(selected, list)
+    assert "engine/tests/test_support_session.py" in selected
+    assert "engine/tests/test_catalog.py" not in selected
+
+
 def run_cli(stdin: str) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, str(TOOL)], input=stdin, capture_output=True, text=True, cwd=ROOT)
 

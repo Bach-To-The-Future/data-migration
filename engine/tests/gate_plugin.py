@@ -10,7 +10,10 @@ import sys
 import pytest
 
 SPARK_PROGRAMS = {"spark-submit", "spark-submit.cmd"}
-RUNNER_MODULE = "migrt.targets.pyspark.runner_process"
+# The PySpark runner's module (migrt.targets.pyspark, module runner_process), recognised by its last name: written whole,
+# the name would make tools/changed_tests.py count it as an import, and so every test, through conftest, as depending on
+# the runner and on the support library it imports.
+RUNNER_NAME = "runner_process"
 WORKER_MEMORY = 4 * 1024**3  # each worker may hold a 4 GiB Spark driver
 _KEEP = pytest.StashKey[object]()  # "all" or the set of listed module paths
 _SPARK_STARTS = pytest.StashKey[list]()
@@ -71,7 +74,7 @@ def _starts_spark(command) -> bool:
     on whitespace outside double quotes, keeping backslashes."""
     if isinstance(command, (str, bytes, os.PathLike)):
         command = [token.strip('"') for token in re.findall(r'"[^"]*"|\S+', _text(command))]
-    return any(arg == RUNNER_MODULE or pathlib.PureWindowsPath(arg).name in SPARK_PROGRAMS
+    return any(arg.rpartition(".")[2] == RUNNER_NAME or pathlib.PureWindowsPath(arg).name in SPARK_PROGRAMS
                for arg in map(_text, command))
 
 
