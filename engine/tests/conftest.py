@@ -11,6 +11,8 @@ import pytest
 
 import membership_helpers
 
+pytest_plugins = ["gate_plugin"]
+
 # Sessions working in parallel share one sandbox SQL Server and one Postgres server
 # (docs/agents/worktrees.md). Every scratch database, schema and engagement the tests create
 # carries this run's suffix, so no run drops or reads another's. MIGRT_TEST_RUN fixes it, for

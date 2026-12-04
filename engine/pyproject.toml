@@ -20,7 +20,7 @@ migrt_spark = ["spark-failures.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-p no:cacheprovider"
+addopts = "-p no:cacheprovider --strict-markers"
 
 [tool.pyright]
 include = ["src", "tests"]
