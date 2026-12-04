@@ -64,6 +64,10 @@ printf '%s\n' "$changed" | docker compose -f "$compose" --profile tools run $dep
     mode="$1"; workers="$2"; shift 2
     started=$(date +%s)
     took() { s=$(( $(date +%s) - $1 )); printf "%dm%02ds" $((s / 60)) $((s % 60)); }
+    # The times are printed however the run ends, so a gate that slows down is seen.
+    lint="-"; types="-"; tests="-"
+    if [ "$mode" = fast ]; then what="fast gate"; else what="whole suite"; fi
+    trap '"'"'status=$?; echo "== $what: $(took "$started") (lint $lint, types $types, tests $tests); exit status $status"'"'"' EXIT
 
     selection=/tmp/slow-tests.txt
     if [ "$mode" = fast ]; then
@@ -98,7 +102,6 @@ printf '%s\n' "$changed" | docker compose -f "$compose" --profile tools run $dep
         python -m pytest engine --slow-tests-from="$selection" -n "$workers" --dist loadfile "$@"
     fi
     status=$?
-    if [ "$mode" = fast ]; then what="fast gate"; else what="whole suite"; fi
-    echo "== $what: $(took "$started") (lint $lint, types $types, tests $(took "$step")); pytest exit status $status"
+    tests=$(took "$step")
     exit $status
 ' engine-tests "$mode" "$workers" "$@"
