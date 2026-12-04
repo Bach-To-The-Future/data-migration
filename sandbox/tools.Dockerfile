@@ -1,3 +1,7 @@
+# syntax=docker/dockerfile:1
+# CI builds this once per change into GitHub's container registry and pulls it otherwise
+# (.github/workflows/sandbox.yml, engine/README.md); its tag is tools/ci_paths.py's image_tag.
+
 # The .NET libraries the engine loads through pythonnet (ScriptDom, Microsoft.Data.SqlClient),
 # published in a build stage so the toolbox carries only the runtime and the assemblies.
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS dotnet-libs
@@ -20,9 +24,27 @@ ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 \
 RUN pip install pyspark==4.0.0
 RUN pip install delta-spark==4.0.0 pymssql==2.4.4
 
-# Fetch the Delta jars once at build time so sessions start offline.
-RUN python -c "from delta import configure_spark_with_delta_pip; from pyspark.sql import SparkSession; \
-b = SparkSession.builder.master('local[1]') \
+# Fetch the Delta jars once at build time so sessions start offline. Ivy resolves them into a
+# BuildKit cache mount that outlives the build, so a rebuild finds them there instead of on Maven,
+# and a failed download is retried, so one flaky fetch does not fail the build (issue #156).
+# The resolved directory is then copied to Spark's default Ivy directory in the image.
+RUN --mount=type=cache,id=migrt-delta-ivy,target=/var/cache/migrt-ivy,sharing=locked \
+    for attempt in 1 2 3 4 5; do \
+      python -c "from delta import configure_spark_with_delta_pip; from pyspark.sql import SparkSession; \
+b = SparkSession.builder.master('local[1]').config('spark.jars.ivy', '/var/cache/migrt-ivy') \
+  .config('spark.sql.extensions', 'io.delta.sql.DeltaSparkSessionExtension') \
+  .config('spark.sql.catalog.spark_catalog', 'org.apache.spark.sql.delta.catalog.DeltaCatalog'); \
+s = configure_spark_with_delta_pip(b).getOrCreate(); s.sql('select 1').collect(); s.stop()" && break; \
+      if [ "$attempt" = 5 ]; then echo "the Delta jars could not be fetched after 5 attempts" >&2; exit 1; fi; \
+      echo "fetching the Delta jars failed (attempt $attempt of 5); retrying in $((attempt * 20)) s" >&2; \
+      sleep $((attempt * 20)); \
+    done \
+    && cp -a /var/cache/migrt-ivy /root/.ivy2.5.2
+
+# The proof that sessions start offline: with no network at all, a Delta session starts from the
+# jars above at Spark's default Ivy directory.
+RUN --network=none python -c "from delta import configure_spark_with_delta_pip; from pyspark.sql import SparkSession; \
+b = SparkSession.builder.master('local[1]').config('spark.driver.host', '127.0.0.1') \
   .config('spark.sql.extensions', 'io.delta.sql.DeltaSparkSessionExtension') \
   .config('spark.sql.catalog.spark_catalog', 'org.apache.spark.sql.delta.catalog.DeltaCatalog'); \
 s = configure_spark_with_delta_pip(b).getOrCreate(); s.sql('select 1').collect(); s.stop()"
