@@ -190,6 +190,16 @@ def check_row_counts(client: list[int], server: list[int]) -> None:
 
 # ---------------------------------------------------------------------------- the runner
 
+def environment(address: shapes.SandboxAddress, image: str | None) -> dict:
+    """The versions this side runs on: the image the sandbox declares it runs (None where it was not declared, since
+    the server cannot say), and the version and update level the server reports of itself."""
+    with Connection(address.host, address.port, address.login, address.password, "master") as master:
+        found = master.query("SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS version, "
+                             "CAST(SERVERPROPERTY('ProductUpdateLevel') AS nvarchar(128)) AS level")[0]
+    version = found["version"] + (f" {found['level']}" if found["level"] else "")
+    return {"sql_server_image": image, "sql_server_version": version}
+
+
 def _q(identity_parts: tuple[str, str]) -> str:
     return f"{shapes.quote(identity_parts[0])}.{shapes.quote(identity_parts[1])}"
 
@@ -197,8 +207,9 @@ def _q(identity_parts: tuple[str, str]) -> str:
 class Runner:
     """A verification's SQL Server side: its own scratch database, reverted to a snapshot before each input."""
 
-    def __init__(self, address: shapes.SandboxAddress, snapshot: Snapshot, identity: str):
+    def __init__(self, address: shapes.SandboxAddress, snapshot: Snapshot, identity: str, *, image: str | None = None):
         self.address, self.snapshot, self.identity = address, snapshot, identity
+        self.image = image
         closure = _closure(snapshot, identity)
         if closure.problems:
             raise NotReconcilableLocally("; ".join(closure.problems))
@@ -221,10 +232,10 @@ class Runner:
         try:
             self._build(database.identity, closure)
             self._take_snapshot()
-            with self._master() as master:
-                version = master.query("SELECT CAST(SERVERPROPERTY('ProductVersion') AS nvarchar(128)) AS v")[0]["v"]
+            self.environment = environment(address, image)
             # No per-run name: the same inputs give the same verdict.
-            self.where = f"sandbox SQL Server {version}, a scratch database of its own: {described}"
+            self.where = (f"sandbox SQL Server {self.environment['sql_server_version']}, a scratch database of its own: "
+                          f"{described}")
             self.query = f"SELECT * FROM {_q(tuple(snapshot.get(identity).fact('name_parts').value[1:]))}"
             self._result_types = self._describe()
         except BaseException:

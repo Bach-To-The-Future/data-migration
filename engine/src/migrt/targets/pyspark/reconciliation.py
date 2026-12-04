@@ -11,9 +11,12 @@ dropped with the runner.
 from __future__ import annotations
 
 import dataclasses
+import importlib
+import importlib.metadata
 import json
 import os
 import pathlib
+import platform
 import shutil
 import subprocess
 import sys
@@ -65,6 +68,13 @@ def same_type(source: dict, target: dict) -> bool:
     return mapped is not None and mapped.ddl == target["spark"]
 
 
+def environment() -> dict:
+    """The versions this side runs on, as this interpreter has them: the runner's process is started from it."""
+    return {"spark": importlib.metadata.version("pyspark"), "delta": importlib.metadata.version("delta-spark"),
+            "python": platform.python_version(),
+            "support_library": importlib.import_module("migrt_spark.config").VERSION}
+
+
 class RunnerFailed(Exception):
     """The runner's process failed: a defect of the runner or its sandbox, never an observation."""
 
@@ -92,9 +102,10 @@ class Runner:
                         "settings": str(settings) if settings else None, "errors": str(errors) if errors else None,
                         "tables": [{"name": list(t.name), "columns": [list(c) for c in t.columns],
                                     "identity": t.identity} for t in tables]})
+            self.environment = started["environment"]
             # No per-run path: the same inputs give the same verdict.
-            self.where = (f"local Spark {started['spark']} with Delta {started['delta']}, a session and warehouse of "
-                          "its own")
+            self.where = (f"local Spark {self.environment['spark']} with Delta {self.environment['delta']}, a session "
+                          "and warehouse of its own")
         except BaseException:
             self.close()
             raise

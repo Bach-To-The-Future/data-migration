@@ -58,6 +58,7 @@ class NotBuilt(Exception):
 
 class SourceRunner(Protocol):
     where: str
+    environment: dict                                # the versions this side runs on, by component; None if not known
 
     def accept(self, table: str, rows: list[dict]) -> list[set[str]]: ...
 
@@ -68,6 +69,7 @@ class SourceRunner(Protocol):
 
 class TargetRunner(Protocol):
     where: str
+    environment: dict
 
     def observe(self, test_input: TestInput) -> Observation: ...
 
@@ -127,9 +129,10 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
             notes.extend(n for n in NOT_BUILT_NOTES if n not in notes)
         layers = tuple(verdict.Layer(n, name, statuses[n], tuple(layer_notes[n]), NOT_BUILT.get(n, ()))
                        for n, name in LAYER_NAMES.items())
+        environment = {k: v for made in opened for k, v in sorted(made.environment.items())}
         return verdict.Verdict(subject.artefact, subject.snapshot, outcome, reason, layers, verdict.fingerprint(defined),
                                defined, {"visible": seeds.visible, "holdout": seeds.holdout}, ran_on, evidence,
-                               tuple(notes), subject.manual_items, tuple(inputs))
+                               tuple(notes), subject.manual_items, tuple(inputs), environment)
 
     def runner(open_it: Callable, side: str):
         made = open_it()

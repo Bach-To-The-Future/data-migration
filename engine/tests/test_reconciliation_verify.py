@@ -28,8 +28,13 @@ def rows_of(test_input):
     return next(iter(test_input.tables.values())).rows
 
 
+SOURCE_ENVIRONMENT = {"sql_server_image": "stand-in:1", "sql_server_version": "16.0.1"}
+TARGET_ENVIRONMENT = {"spark": "4.0.0", "delta": "4.0.0", "python": "3.12.3", "support_library": "0.1.0"}
+
+
 class Source:
     where = "stand-in SQL Server"
+    environment = SOURCE_ENVIRONMENT
 
     def __init__(self, *, disagree=False):
         self.observed, self.disagree, self.closed = [], disagree, False
@@ -49,6 +54,7 @@ class Source:
 
 class Target:
     where = "stand-in Spark"
+    environment = TARGET_ENVIRONMENT
 
     def __init__(self, *, wrong_on=None, static_error=False, columns=("Id", "Qty")):
         self.observed, self.wrong_on, self.static_error, self.columns, self.closed = [], wrong_on, static_error, columns, False
@@ -257,3 +263,55 @@ def test_a_verdict_rerun_from_its_own_record_draws_the_same_inputs_and_reaches_t
 
     other, _, _ = run(target=Target(wrong_on=wrong), seeds=layers.seeds_for("another snapshot:Db.s.vT"))
     assert other.inputs != first.inputs                           # other seeds, other inputs: the record is what decides
+
+
+# ---------------------------------------------------------------- the environment a verdict ran in
+
+def test_the_verdict_records_the_environment_each_runner_ran_in():
+    v, _, _ = run()
+    assert v.environment == {**SOURCE_ENVIRONMENT, **TARGET_ENVIRONMENT}
+    assert "environment" not in v.definition                      # where it ran is not the test definition
+
+
+def again_with(record, **changes):
+    import dataclasses
+
+    return dataclasses.replace(record, **changes)
+
+
+def test_a_rerun_in_the_same_environment_with_the_same_result_says_so():
+    record = run()[0]
+    found = verdict.compare_rerun(record, again_with(record))
+    assert found.differences == () and not found.outcome_changed and found.identical_environment
+
+
+def test_a_rerun_names_every_version_that_differs_from_the_record():
+    record = run()[0]
+    current = {**record.environment, "spark": "4.0.1", "sql_server_version": "16.0.2"}
+    found = verdict.compare_rerun(record, again_with(record, environment=current))
+    assert found.differences == ({"component": "spark", "recorded": "4.0.0", "current": "4.0.1"},
+                                 {"component": "sql_server_version", "recorded": "16.0.1", "current": "16.0.2"})
+    assert not found.outcome_changed and "spark 4.0.0 -> 4.0.1" in found.statement
+
+
+def test_a_different_outcome_says_whether_the_environment_differed():
+    record = run()[0]
+    failed = run(target=Target(wrong_on=layers.seeds_for("snapshot-1:Db.s.vT").visible[0]))[0]
+    found = verdict.compare_rerun(record, again_with(failed, environment={**record.environment, "delta": "4.0.1"}))
+    assert found.outcome_changed and not found.identical_environment
+    assert "the environment differed" in found.statement and "delta 4.0.0 -> 4.0.1" in found.statement
+
+
+def test_a_different_outcome_in_an_identical_environment_is_a_defect_raised_loudly():
+    record = run()[0]
+    failed = run(target=Target(wrong_on=layers.seeds_for("snapshot-1:Db.s.vT").visible[0]))[0]
+    with pytest.raises(verdict.RerunDefect, match="identical environment"):
+        verdict.compare_rerun(record, failed)
+
+
+def test_an_environment_with_a_version_unknown_is_never_called_identical():
+    record = again_with(run()[0], environment={**SOURCE_ENVIRONMENT, **TARGET_ENVIRONMENT, "sql_server_image": None})
+    failed = run(target=Target(wrong_on=layers.seeds_for("snapshot-1:Db.s.vT").visible[0]))[0]
+    found = verdict.compare_rerun(record, again_with(failed, environment=record.environment))
+    assert found.outcome_changed and not found.identical_environment and found.unknown == ("sql_server_image",)
+    assert "not known" in found.statement
