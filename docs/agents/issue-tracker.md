@@ -15,7 +15,26 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 ## The build tickets and their blocking graph
 
-`python tools/tickets.py` lists every build ticket (sub-issues of #35, and their sub-issues in turn: GitHub holds at most 100 under one parent, #35 is nearly full, so later tickets sit under open grouping parents such as #151 and #152) on one line each, with its open blockers, and checks the blocking graph for cycles. `--ticket N` shows what blocks one ticket and what it blocks; `--open` and `--json` filter and format. Use it instead of looping `gh issue view` over tickets, and after changing any blocking edge.
+`python tools/tickets.py` lists every build ticket (sub-issues of #35, and their sub-issues in turn: GitHub holds at most 100 under one parent and #35 is full, so later tickets sit under open grouping parents, as the next section says) on one line each, with its open blockers, and checks the blocking graph for cycles. `--ticket N` shows what blocks one ticket and what it blocks; `--open` and `--json` filter and format. Use it instead of looping `gh issue view` over tickets, and after changing any blocking edge.
+
+### Which parent a new ticket goes under
+
+#35 is full (100 sub-issues), so a new build ticket is made a sub-issue of the open grouping parent for its kind. A grouping parent holds no work of its own, sits under #35 itself, and closes when every ticket under it does. `tools/tickets.py` lists everything under #35 at any depth, so it finds tickets under a grouping parent too.
+
+| Kind of ticket | Parent |
+|---|---|
+| Procedural generation | [#151](https://github.com/Bach-To-The-Future/data-migration/issues/151) |
+| Lowering gaps, and constructs that read the server | [#152](https://github.com/Bach-To-The-Future/data-migration/issues/152) |
+| Build infrastructure and developer tooling: CI, the sandbox and its toolbox image, the test gate, the tools under `tools/` that serve the build | [#175](https://github.com/Bach-To-The-Future/data-migration/issues/175) |
+| Anything else | A new grouping parent for that kind |
+
+To make a new grouping parent:
+
+1. Move one finished, closed ticket of that kind from #35 to the new parent, to free a slot in #35. Choose a ticket whose blocking edges no open ticket still waits on.
+2. Make the new parent a sub-issue of #35.
+3. Add a row to the table above.
+
+Moving a ticket keeps its blocking edges. Update the `## Parent` link at the top of its body.
 
 ## Pull requests as a triage surface
 
