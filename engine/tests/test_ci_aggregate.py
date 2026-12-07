@@ -128,3 +128,23 @@ def test_7_a_missing_or_unreadable_jobs_file_is_said_and_changes_no_status(tmp_p
 
     assert status == expected, output
     assert output != without, output
+
+
+def with_job(text: str, name: str, result: str) -> str:
+    return json.dumps({**json.loads(text), name: {"result": result, "outputs": {}}})
+
+
+@pytest.mark.parametrize("text, result, expected", [
+    (needs(), "success", 0),
+    (needs(docs_only="true", **ALL_SKIPPED), "skipped", 0),
+    (needs(), "failure", 1),
+    (needs(), "skipped", 1),
+    (needs(), "cancelled", 1),
+    (needs(docs_only="true", **ALL_SKIPPED), "failure", 1),
+], ids=["succeeded", "skipped-docs-only", "failed", "skipped-not-docs", "cancelled", "failed-docs-only"])
+def test_10_an_extra_job_in_needs_is_judged_too(text, result, expected):
+    status, output = aggregate(with_job(text, "wheel-smoke", result))
+
+    assert status == expected, output
+    if expected:
+        assert any("wheel-smoke" in line and result in line for line in output.splitlines()), output

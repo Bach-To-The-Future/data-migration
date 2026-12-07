@@ -39,6 +39,13 @@ while [ $# -gt 0 ]; do
         *) break ;;
     esac
 done
+# The rest goes to pytest, where a mode option would not choose what runs.
+for arg in "$@"; do
+    case "$arg" in
+        --all|--not-slow|--shard|--shard=*)
+            echo "engine-tests: $arg must come before pytest's arguments" >&2; exit 2 ;;
+    esac
+done
 case "$workers" in
     auto|[0-9]|[0-9][0-9]) ;;
     *) echo "engine-tests: --workers takes a number, not '$workers'" >&2; exit 2 ;;

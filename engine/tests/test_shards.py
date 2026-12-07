@@ -419,3 +419,24 @@ def test_6_the_usage_comment_lists_the_new_options():
 
     usage = "\n".join(comment)
     assert "engine-tests.sh --not-slow" in usage and "engine-tests.sh --shard" in usage, usage
+
+
+@pytest.mark.parametrize("args", [
+    ("-v", "--shard", "1/4"), ("--all", "-k", "x", "--shard=1/4"), ("-x", "--all"), ("-k", "x", "--not-slow"),
+    ("--workers", "2", "-q", "--shard=2/3"), ("--not-slow", "-v", "--all"), ("-v", "-x", "--shard"),
+], ids=" ".join)
+def test_9_a_mode_option_after_a_pytest_argument_exits_2_before_docker(tmp_path: pathlib.Path, args):
+    result, calls = script(tmp_path, *args)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert result.stderr.startswith("engine-tests:"), result.stderr
+    assert calls == []
+
+
+def test_9_other_late_arguments_that_only_look_alike_still_reach_pytest(tmp_path: pathlib.Path):
+    late = ["-v", "--shard-durations=d.json", "--allow-x", "--not-slower"]
+
+    result, calls = script(tmp_path, "--all", *late)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert pytest_arguments(calls)[-4:] == late, calls

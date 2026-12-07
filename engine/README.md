@@ -189,9 +189,7 @@ CI runs everything on every push to master, on pull requests to master, nightly 
 
 ```
 gh run download <run id> -p 'slow-durations-*' -D .durations
-python -c "import json, sys; merged = {k: v for f in sys.argv[1:] for k, v in json.load(open(f)).items()}; open('engine/tests/slow_durations.json', 'w', newline='
-').write(json.dumps(merged, indent=1, sort_keys=True) + '
-')" .durations/*/*.json
+python -c "import json, sys; merged = {k: v for f in sys.argv[1:] for k, v in json.load(open(f)).items()}; print(json.dumps(merged, indent=2, sort_keys=True), file=open('engine/tests/slow_durations.json', 'w', newline=chr(10)))" .durations/*/*.json
 ```
 
 
