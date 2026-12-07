@@ -7,13 +7,13 @@ import os
 import pathlib
 import sys
 
-CHECKS = ("toolbox-image", "checks", "slow-tests")
+REQUIRED_JOBS = ("toolbox-image", "checks", "slow-tests")
 
 
 def offences(needs: dict) -> list[str]:
     docs_only = ((needs.get("plan") or {}).get("outputs") or {}).get("docs-only") == "true"
     found = []
-    for name in ("plan", *CHECKS):
+    for name in dict.fromkeys(("plan", *REQUIRED_JOBS, *needs)):  # and any other job needed
         result = (needs.get(name) or {}).get("result", "missing")
         allowed = ("success", "skipped") if docs_only and name != "plan" else ("success",)
         if result not in allowed:
