@@ -1,6 +1,7 @@
 # The repo's guardrail beyond the local pre-commit hook (issue #37): on plain Docker Engine,
 # with no Docker Desktop, rebuild the sandbox and both corpora from scratch, check that the
-# corpus manifest is byte-identical, then run the engine's lint, types and tests.
+# corpus manifest is byte-identical, then run the engine's lint, types and tests: the tests not
+# marked slow in one job, the slow tests in parallel shard jobs.
 #
 # The toolbox image is built once for each version of what goes into it, published to GitHub's
 # container registry, and pulled by every other run (issue #156). A pull request whose changes
@@ -72,7 +73,7 @@ jobs:
   # Finds the toolbox image in the registry, or builds and pushes it when its tag is not there yet.
   # Master's runs use the tag itself. A pull request that changes the image's inputs builds its own
   # tag (pr-<number>-<tag>), so the change is tested by the image it makes and no other branch
-  # ever pulls it. A fork's pull request has no write token: its build-and-check builds the image
+  # ever pulls it. A fork's pull request has no write token: each of its test jobs builds the image
   # locally and pushes nothing.
   toolbox-image:
     needs: plan
@@ -128,7 +129,7 @@ jobs:
           fi
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
-          echo "Image: ${image:-built locally by build-and-check (fork)}. Build here: $build."
+          echo "Image: ${image:-built locally by the test jobs (fork)}. Build here: $build."
 
       - name: Set up Buildx
         if: steps.pick.outputs.build == 'true'
@@ -168,102 +169,103 @@ jobs:
           cache-from: type=gha,scope=toolbox
           cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,scope=toolbox,mode=max' || '' }}
 
-  # The required check. It always runs and always reports: a docs-only pull request passes it
-  # through the fast path; every other run pulls the toolbox image and runs everything.
-  build-and-check:
+  # Lint (pyflakes), types (pyright) and every test not marked slow, in the toolbox, against the
+  # SQL Server and Postgres the build started. A docs-only pull request skips this and slow-tests.
+  checks:
     needs: [plan, toolbox-image]
-    if: ${{ !cancelled() }}
+    if: needs.plan.outputs.docs-only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: read
       packages: read
     env:
-      FULL: ${{ needs.plan.outputs.docs-only != 'true' }}
       TOOLBOX_IMAGE: ${{ needs.toolbox-image.outputs.image }}
     steps:
-      - name: The plan and the toolbox image
-        env:
-          PLAN: ${{ needs.plan.result }}
-          IMAGE_JOB: ${{ needs.toolbox-image.result }}
-        run: |
-          echo "plan: $PLAN; toolbox-image: $IMAGE_JOB; full run: $FULL; image: ${TOOLBOX_IMAGE:-built locally}"
-          if [ "$PLAN" != success ]; then
-            echo "The plan job did not succeed, so nothing here can be trusted." >&2
-            exit 1
-          fi
-          if [ "$FULL" = true ] && [ "$IMAGE_JOB" != success ]; then
-            echo "The toolbox image job did not succeed." >&2
-            exit 1
-          fi
-          if [ "$FULL" != true ]; then
-            echo "Every change is docs (tools/ci_paths.py): the image and the engine checks are skipped."
-          fi
-
       - uses: actions/checkout@v4
-        if: env.FULL == 'true'
 
-      # The SQL Server and toolbox images and the restored public databases need more disk
-      # than the runner leaves free; these preinstalled SDKs are unused here.
-      - name: Free disk space
-        if: env.FULL == 'true'
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          sudo docker image prune --all --force
-          df -h /
-
-      - name: Docker Engine and Python
-        if: env.FULL == 'true'
-        run: |
-          docker version
-          docker compose version
-          python3 --version
-
-      - name: Log in to GitHub's container registry
-        if: env.FULL == 'true' && env.TOOLBOX_IMAGE != ''
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      # The sample backups (about 330 MB) are downloaded only when backups.json changes;
-      # build.py checks each one against its sha256 on every use, cached or not.
-      - name: Restore the sample backups
-        if: env.FULL == 'true'
-        id: backups
-        uses: actions/cache/restore@v4
-        with:
-          path: corpus/public/.cache
-          key: sample-backups-${{ hashFiles('corpus/public/backups.json') }}
-
-      # From scratch otherwise: a fresh runner has no data volumes and no sandbox/.env, so
-      # this generates secrets, downloads any backup not cached and checks them all, pulls the
-      # toolbox image (TOOLBOX_IMAGE; a fork's pull request builds it), restores and exports the
-      # public corpus, builds the sample, runs it, and rewrites the manifest.
-      - name: Build the sandbox and both corpora
-        if: env.FULL == 'true'
-        id: build
-        run: python3 corpus/build.py
+      - name: Set up the sandbox
+        id: sandbox
+        uses: ./.github/actions/sandbox
 
       # Saved as soon as the build has downloaded and checked both, even if a later step fails.
       - name: Save the sample backups
-        if: always() && env.FULL == 'true' && steps.backups.outputs.cache-hit != 'true' && steps.build.outcome == 'success'
+        if: always() && steps.sandbox.outputs.backups-hit != 'true' && steps.sandbox.outcome == 'success'
         uses: actions/cache/save@v4
         with:
           path: corpus/public/.cache
-          key: ${{ steps.backups.outputs.cache-primary-key }}
+          key: ${{ steps.sandbox.outputs.backups-key }}
 
       - name: The manifest is byte-identical
-        if: env.FULL == 'true'
         run: |
           python3 -c "import json; n = len(json.load(open('corpus/manifest.json', encoding='utf-8'))['artefacts']); print(n, 'artefacts'); assert n == 133, n"
           git diff --exit-code -- corpus/manifest.json corpus/public/backups.json
 
-      # Lint (pyflakes), types (pyright) and every test (pytest), in the toolbox, against the
-      # SQL Server and Postgres the build started: the whole suite, not the local fast gate, with
-      # the tests spread over pytest-xdist workers (as many as the runner's cores and memory allow, 8 GB
-      # each: one on this 16 GB runner, where two at 6 GB each lost the runner).
+      # Lint, types and the tests not marked slow; the slow tests run in slow-tests.
       - name: Engine checks
-        if: env.FULL == 'true'
-        run: sh sandbox/engine-tests.sh --all
+        run: sh sandbox/engine-tests.sh --not-slow
+
+  # The slow tests, one shard of test modules per runner, each with its own sandbox. The shards are
+  # balanced by engine/tests/slow_durations.json; each uploads the durations it measured.
+  slow-tests:
+    name: slow tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
+    needs: [plan, toolbox-image]
+    if: needs.plan.outputs.docs-only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      TOOLBOX_IMAGE: ${{ needs.toolbox-image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the sandbox
+        uses: ./.github/actions/sandbox
+
+      - name: Slow tests
+        id: tests
+        run: sh sandbox/engine-tests.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }} --record-durations=slow-durations.json
+
+      - name: Upload the durations
+        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: slow-durations-${{ matrix.shard }}
+          path: slow-durations.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The required check. It always runs and always reports, from the results of the jobs it needs
+  # (tools/ci_aggregate.py): a docs-only pull request passes it through the fast path.
+  build-and-check:
+    needs: [plan, toolbox-image, checks, slow-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Only to name the failing shard: without the list the result is the same.
+      - name: This attempt's jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+              --jq '.jobs[] | {name, conclusion}' > "$RUNNER_TEMP/jobs.jsonl"; then
+            echo "Could not list the run's jobs." >&2
+            rm -f "$RUNNER_TEMP/jobs.jsonl"
+          fi
+
+      - name: The result
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 tools/ci_aggregate.py "$RUNNER_TEMP/jobs.jsonl"

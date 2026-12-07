@@ -5,7 +5,10 @@
 #   sh sandbox/engine-tests.sh                 the fast gate, run before every push: lint, types, every test not
 #                                              marked slow, and the slow tests of the test modules that import what
 #                                              this branch changes (tools/changed_tests.py)
-#   sh sandbox/engine-tests.sh --all           lint, types and every test, as CI runs them
+#   sh sandbox/engine-tests.sh --all           lint, types and every test
+#   sh sandbox/engine-tests.sh --not-slow      lint, types and every test not marked slow
+#   sh sandbox/engine-tests.sh --shard K/N     only the slow tests of shard K of N, split by the durations in
+#                                              engine/tests/slow_durations.json; no lint or types
 #   sh sandbox/engine-tests.sh --workers 2     the number of pytest-xdist workers (default: from the cores and the
 #                                              memory the toolbox sees, 8 GB each; 0 runs the tests in one process)
 #   sh sandbox/engine-tests.sh --base REV      what the branch is compared with (default origin/master)
@@ -16,9 +19,17 @@ set -e
 mode=fast
 workers=auto
 base=origin/master
+shard=""
+one_mode() {
+    [ "$mode" = fast ] || { echo "engine-tests: give only one of --all, --not-slow and --shard" >&2; exit 2; }
+}
 while [ $# -gt 0 ]; do
     case "$1" in
-        --all) mode=all; shift ;;
+        --all) one_mode; mode=all; shift ;;
+        --not-slow) one_mode; mode=not-slow; shift ;;
+        --shard) [ $# -ge 2 ] || { echo "engine-tests: --shard needs K/N" >&2; exit 2; }
+                 one_mode; mode=shard; shard="$2"; shift 2 ;;
+        --shard=*) one_mode; mode=shard; shard="${1#--shard=}"; shift ;;
         --workers) [ $# -ge 2 ] || { echo "engine-tests: --workers needs a number" >&2; exit 2; }
                    workers="$2"; shift 2 ;;
         --workers=*) workers="${1#--workers=}"; shift ;;
@@ -32,6 +43,16 @@ case "$workers" in
     auto|[0-9]|[0-9][0-9]) ;;
     *) echo "engine-tests: --workers takes a number, not '$workers'" >&2; exit 2 ;;
 esac
+if [ "$mode" = shard ]; then
+    k="${shard%%/*}"; n="${shard#*/}"
+    case "$shard" in */*) ;; *) k="" ;; esac
+    case "$k$n" in *[!0-9]*) k="" ;; esac
+    if [ -z "$k" ] || [ -z "$n" ] || [ "$k" -lt 1 ] || [ "$k" -gt "$n" ]; then
+        echo "engine-tests: --shard takes K/N with 1 <= K <= N, not '$shard'" >&2
+        exit 2
+    fi
+    set -- --shard="$shard" --shard-durations=engine/tests/slow_durations.json "$@"
+fi
 
 if ! docker info >/dev/null 2>&1; then
     echo "engine-tests: Docker is not running. Start Docker Engine (or Docker Desktop), then run this again." >&2
@@ -66,7 +87,12 @@ printf '%s\n' "$changed" | docker compose -f "$compose" --profile tools run $dep
     took() { s=$(( $(date +%s) - $1 )); printf "%dm%02ds" $((s / 60)) $((s % 60)); }
     # The times are printed however the run ends, so a gate that slows down is seen.
     lint="-"; types="-"; tests="-"
-    if [ "$mode" = fast ]; then what="fast gate"; else what="whole suite"; fi
+    case "$mode" in
+        fast) what="fast gate" ;;
+        all) what="whole suite" ;;
+        not-slow) what="tests not marked slow" ;;
+        shard) what="a shard of the slow tests" ;;
+    esac
     trap '"'"'status=$?; echo "== $what: $(took "$started") (lint $lint, types $types, tests $tests); exit status $status"'"'"' EXIT
 
     selection=/tmp/slow-tests.txt
@@ -82,16 +108,18 @@ printf '%s\n' "$changed" | docker compose -f "$compose" --profile tools run $dep
         fi
     else
         cat > /dev/null
-        echo all > "$selection"
+        if [ "$mode" = not-slow ]; then : > "$selection"; else echo all > "$selection"; fi
     fi
 
     step=$(date +%s)
-    echo "== lint (pyflakes)"
-    python -m pyflakes engine tools
-    lint=$(took "$step"); step=$(date +%s)
-    echo "== types (pyright)"
-    pyright --project engine
-    types=$(took "$step"); step=$(date +%s)
+    if [ "$mode" != shard ]; then
+        echo "== lint (pyflakes)"
+        python -m pyflakes engine tools
+        lint=$(took "$step"); step=$(date +%s)
+        echo "== types (pyright)"
+        pyright --project engine
+        types=$(took "$step"); step=$(date +%s)
+    fi
     echo "== tests (pytest, workers: $workers)"
     set +e
     if [ "$workers" = 0 ]; then

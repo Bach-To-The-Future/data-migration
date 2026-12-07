@@ -1,0 +1,56 @@
+# The sandbox every test job of sandbox.yml starts from, on a fresh runner with the repository
+# checked out. TOOLBOX_IMAGE, in the job's environment, names the toolbox image to pull.
+name: Set up the sandbox
+description: Frees disk space, then builds the sandbox and both corpora.
+
+outputs:
+  backups-hit:
+    description: "'true' when the sample backups came from the cache."
+    value: ${{ steps.backups.outputs.cache-hit }}
+  backups-key:
+    description: The sample backups' cache key.
+    value: ${{ steps.backups.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    # The SQL Server and toolbox images and the restored public databases need more disk
+    # than the runner leaves free; these preinstalled SDKs are unused here.
+    - name: Free disk space
+      shell: bash
+      run: |
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+        sudo docker image prune --all --force
+        df -h /
+
+    - name: Docker Engine and Python
+      shell: bash
+      run: |
+        docker version
+        docker compose version
+        python3 --version
+
+    - name: Log in to GitHub's container registry
+      if: env.TOOLBOX_IMAGE != ''
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+
+    # The sample backups (about 330 MB) are downloaded only when backups.json changes;
+    # build.py checks each one against its sha256 on every use, cached or not.
+    - name: Restore the sample backups
+      id: backups
+      uses: actions/cache/restore@v4
+      with:
+        path: corpus/public/.cache
+        key: sample-backups-${{ hashFiles('corpus/public/backups.json') }}
+
+    # From scratch otherwise: a fresh runner has no data volumes and no sandbox/.env, so
+    # this generates secrets, downloads any backup not cached and checks them all, pulls the
+    # toolbox image (TOOLBOX_IMAGE; a fork's pull request builds it), restores and exports the
+    # public corpus, builds the sample, runs it, and rewrites the manifest.
+    - name: Build the sandbox and both corpora
+      shell: bash
+      run: python3 corpus/build.py
