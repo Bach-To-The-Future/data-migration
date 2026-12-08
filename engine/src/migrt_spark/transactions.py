@@ -21,11 +21,23 @@ if TYPE_CHECKING:
 NEEDS_MANUAL = "needs manual reconciliation"
 
 
-def restore_all(spark, versions: dict[str, int], mine: str) -> list[str]:
+def check_table(spark, table: str, to: int, mine: str, noted_id: str | None) -> bool:
+    """Whether a table moved since version `to` and so needs a restore; raises the refusal if it cannot have one."""
+    found = deltaops.table_id(spark, table)
+    if found is None or noted_id not in (None, found):
+        raise RestoreRefused(table, to, [])
+    now = deltaops.version(spark, table)
+    if now < to:
+        raise RestoreRefused(table, to, [])
+    if now == to:
+        return False
+    deltaops.check_restorable(spark, table, to, mine)
+    return True
+
+
+def restore_all(spark, versions: dict[str, int], mine: str, ids: dict[str, str | None]) -> list[str]:
     """Restore every table whose version moved, or none: returns the tables restored."""
-    moved = {t: v for t, v in versions.items() if deltaops.version(spark, t) != v}
-    for table, to in moved.items():
-        deltaops.check_restorable(spark, table, to, mine)
+    moved = {t: v for t, v in versions.items() if check_table(spark, t, v, mine, ids.get(t))}
     done: list[str] = []
     for table, to in moved.items():
         try:
@@ -44,6 +56,7 @@ class _Real:
     def __init__(self, implicit: bool, id: str):
         self.id = id
         self.versions: dict[str, int] = {}
+        self.ids: dict[str, str | None] = {}  # each table's identity when its version was noted
         self.saves: dict[str, dict[str, int]] = {}
         self.created: list[str] = []         # temp tables created inside it, dropped if it is rolled back
         self.depth = 0
@@ -96,6 +109,7 @@ class TxManager:
         self.ss = ss
         self.real: _Real | None = None
         self._frames = itertools.count()
+        self._flagged = False
 
     @property
     def trancount(self) -> int:
@@ -161,8 +175,9 @@ class TxManager:
             return
         v = deltaops.version(self.ss.spark, spec.target)
         real.versions[spec.target] = v
+        real.ids[spec.target] = deltaops.table_id(self.ss.spark, spec.target)
         self.ss.state.put("tx", f"{real.id}|{spec.target}", job=self.ss.job, run=self.ss.run, value=v,
-                          heartbeat=self.ss.clock(), status="open")
+                          heartbeat=self.ss.clock(), status="open", detail=real.ids[spec.target])
 
     def forget(self, target: str) -> None:
         """A table that no longer exists (a temp table dropped at the end of its scope) is not restored."""
@@ -172,7 +187,8 @@ class TxManager:
                 saved.pop(target, None)
             if self.real.created.count(target):
                 self.real.created.remove(target)
-            self.ss.state.delete(f"kind = 'tx' AND key = {lit(self.real.id + '|' + target)}")
+        if self.real is not None or self._flagged:          # a flagged transaction's entries outlive it
+            self.ss.state.delete(f"kind = 'tx' AND run = {lit(self.ss.run)} AND endswith(key, {lit('|' + target)})")
 
     def created(self, target: str) -> None:
         if self.real is not None:
@@ -182,12 +198,13 @@ class TxManager:
 
     def _restore(self, real: _Real, to: dict[str, int]) -> None:
         try:
-            restore_all(self.ss.spark, to, deltaops.marker(self.ss.job, self.ss.run))
+            restore_all(self.ss.spark, to, deltaops.marker(self.ss.job, self.ss.run), real.ids)
         except (RestoreRefused, VersionVacuumed):
             self.flag(real)
             raise
 
     def flag(self, real: _Real) -> None:
+        self._flagged = True
         self.ss.state.update(f"kind = 'tx' AND key LIKE {lit(real.id + '|%')}", status=lit(NEEDS_MANUAL))
 
     def _undo(self, real: _Real, to: dict[str, int]) -> None:

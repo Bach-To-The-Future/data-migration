@@ -11,6 +11,9 @@ One row is a fact about a run or a counter:
   tx            <transaction>|<table>       the owner         the start version   yes        open / needs manual reconciliation
   scratch       <schema>|<name prefix>      the owner         -                   yes        -
   forced        <time>|<holder run>         the holder        -                   -          detail: who forced it
+  cleared       <time>|<transaction>        the holder        -                   -          detail: why, and who cleared it
+
+The detail of a `tx` row is the table's Delta id, so a table dropped and created again is not restored.
 """
 from __future__ import annotations
 

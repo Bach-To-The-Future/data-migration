@@ -28,8 +28,8 @@ from pyspark.sql import functions as F
 from . import constraints, deltaops, raiserror, recovery
 from .config import TRIGGER_NESTING_LIMIT, VERSION_TAG, Config
 from .errors import (CounterNotInitialised, ErrorFieldUnknown, ErrorMappingNotLoaded, Failure, LeaseHeld, LeaseLost,
-                     LeaseWaitTimeout, ManualWrite, RethrowOutsideHandler, ScopeAborted, TsqlError, UnknownTable,
-                     UnsupportedRaise)
+                     LeaseWaitTimeout, ManualWrite, RestoreRefused, RethrowOutsideHandler, ScopeAborted, TsqlError,
+                     UnknownTable, UnsupportedRaise, VersionVacuumed)
 from .procedures import ProcedureResult
 from .settings import Settings
 from .twins import Twins
@@ -37,7 +37,7 @@ from .source_errors import Rendered, SourceErrors
 from .target_errors import Classified, SparkFailures
 from .state import StateTable, lit
 from .tables import ForeignKey, TableSpec
-from .transactions import Transaction, TxManager
+from .transactions import NEEDS_MANUAL, Transaction, TxManager
 
 ORD = "__ord"
 
@@ -145,11 +145,15 @@ class SessionState:
         if owner not in (None, "", mine):
             raise ValueError(f"This Spark session already writes commits as {owner!r}: the job run id marks every commit "
                              f"the session makes, so give each run its own session (spark.newSession()).")
+        if ss.state.rows(f"kind = 'tx' AND run = {lit(run)} AND status = {lit(NEEDS_MANUAL)}"):
+            raise ValueError(f"Run id {run!r} already has a transaction flagged for manual reconciliation. Every run, retries "
+                             f"included, needs a run id of its own.")
         spark.conf.set(deltaops.MARKER_CONF, mine)
         ss.startup = recovery.start_up(spark, ss.state, config, job, run)
-        if ss.startup.refused:
+        if ss.startup.refused or ss.startup.blocked:    # a live run's flag holds back with no refusal here
             warnings.warn("Recovery on start left unfinished transactions for manual reconciliation; writes to their tables "
-                          "will fail until a person has reconciled them: " + " | ".join(ss.startup.refused), stacklevel=2)
+                          "will fail until a person has reconciled them: "
+                          + " | ".join(ss.startup.refused + ss.startup.blocked), stacklevel=2)
         ss._heartbeat = _Heartbeat(ss)
         ss._heartbeat.start()
         return ss
@@ -536,8 +540,12 @@ class SessionState:
                         raise LeaseWaitTimeout(spec.target, row["job"], row["run"], error.expires_at, now, now - started)
                     time.sleep(self.config.poll_seconds)
                     continue
-                theirs = recovery.entries_by_run(self.state).get(row["run"], [])        # expired: first undo what it left
-                recovery.recover_run(self.spark, self.state, row["run"], theirs, recovery.Report())
+                try:                                                # expired: first undo what it left
+                    recovery.take_over(self.spark, self.state, self.config, self.run, row["run"])
+                except (RestoreRefused, VersionVacuumed):
+                    left = self.state.get("lease", spec.target)
+                    if left is not None and left["run"] == row["run"]:      # still held: flagged, or held back
+                        raise
                 continue
             if row is None:
                 self.state.insert_if_absent("lease", spec.target, job=self.job, run=self.run, heartbeat=self.clock())
@@ -553,6 +561,17 @@ class SessionState:
             if row is not None and row["run"] == self.run:
                 self._held.add(spec.target)
                 return
+
+    def _lease_before_reading(self, spec: TableSpec) -> None:
+        """For a write that reads its table first: a table another run left flagged may since have been dropped or changed by
+        hand, so a lease that is expired or flagged is dealt with before the read, and gives the refusal."""
+        if spec.target in self._held or spec.target in self._scratch_targets:
+            return
+        row = self.state.get("lease", spec.target)
+        if row is not None and row["run"] != self.run and (
+                self.clock() - row["hb"] >= self.config.lease_expiry_seconds or self.state.rows(
+                    f"kind = 'tx' AND status = {lit(NEEDS_MANUAL)} AND endswith(key, {lit('|' + spec.target)})")):
+            self._lease(spec)
 
     # ------------------------------------------------------------------ counters
 
@@ -646,6 +665,7 @@ class SessionState:
         assignments = {spec.column(c).name: (v if isinstance(v, SparkColumn) else F.lit(v)) for c, v in set.items()}
 
         def body() -> int:
+            self._lease_before_reading(spec)
             base = self._read(spec)
             matched = base.where(F.coalesce(cond, F.lit(False))) if cond is not None else base
             pairs = matched.select(*[F.col(f"`{c.name}`").alias(f"o_{c.name}") for c in spec.columns],
@@ -661,6 +681,7 @@ class SessionState:
         cond = F.expr(where) if isinstance(where, str) else where
 
         def body() -> int:
+            self._lease_before_reading(spec)
             base = self._read(spec)
             old = base.where(F.coalesce(cond, F.lit(False))) if cond is not None else base
             return self._run_delete(spec, old, fast=(cond,))
@@ -851,6 +872,8 @@ class SessionState:
             if not low & {r.lower() for r in fk.ref_columns}:
                 continue
             lost = self._lost_keys(spec, fk, pairs, rest.unionByName(new))
+            if fk.on_update != "NO ACTION" or not self.spark.catalog.tableExists(child.target):
+                self._lease_before_reading(child)
             kids = self._children(spec, child, fk, lost, rest)
             if fk.on_update == "NO ACTION" and kids.limit(1).count():
                 raise constraints.reference_error(spec, child, fk, "UPDATE")
@@ -898,6 +921,7 @@ class SessionState:
             constraints.normalised(spec, spec.column(rc), F.col(f"c.`{c}`"), default)
             == constraints.normalised(spec, spec.column(rc), F.col(f"p.`o_{rc}`"), default)
             for c, rc in zip(fk.columns, fk.ref_columns)])
+        self._lease_before_reading(child)
         kids = self._read(child).alias("c").join(changed.alias("p"), cond, "inner")
         replacement: dict[str, SparkColumn] = {}
         for c, rc in zip(fk.columns, fk.ref_columns):
@@ -942,6 +966,8 @@ class SessionState:
                 actions = []
                 for child, fk in incoming:
                     lost = self._lost_keys(spec, fk, pairs, rest)
+                    if fk.on_delete != "NO ACTION" or not self.spark.catalog.tableExists(child.target):
+                        self._lease_before_reading(child)
                     kids = self._children(spec, child, fk, lost, rest)
                     if fk.on_delete == "NO ACTION":
                         if kids.limit(1).count():
@@ -1023,7 +1049,8 @@ class SessionState:
         self._closed = True
 
     def close(self) -> None:
-        """End the run: roll back an open transaction, drop the scratch tables and release the leases."""
+        """End the run: roll back an open transaction, drop the scratch tables and release the leases. The start versions of
+        a transaction that could not be rolled back stay, with the leases on its tables (`recovery.keep_unrestored`)."""
         if self._closed:
             return
         if self._heartbeat:
@@ -1039,7 +1066,8 @@ class SessionState:
                 for t in self.spark.catalog.listTables(self.scratch_schema):
                     if t.name.startswith(self.prefix):
                         self.spark.sql(f"DROP TABLE IF EXISTS {self.scratch_schema}.{t.name}")
-            self.state.delete(f"run = {lit(self.run)} AND kind IN ('lease', 'tx', 'scratch')")
+            self.state.delete(f"run = {lit(self.run)} AND kind = 'scratch'")
+            recovery.keep_unrestored(self.state, self.run)
             self._closed = True
         if self._heartbeat and self._heartbeat.error:                      # a run that never wrote again must hear of it too
             raise LeaseLost(f"This run's heartbeat failed ({self._heartbeat.error}), so its leases may have expired while it ran.")

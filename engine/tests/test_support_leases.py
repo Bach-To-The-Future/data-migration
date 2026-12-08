@@ -8,7 +8,7 @@ from delta import DeltaTable
 
 import migrt_spark as lib
 from migrt_spark.state import StateTable
-from support_harness import C
+from support_harness import C, FK
 
 pytestmark = pytest.mark.slow
 
@@ -349,3 +349,513 @@ def test_a_heartbeat_that_keeps_meeting_a_dropped_block_still_ends_the_run_in_le
     wait_until(refused)                                              # it is not retried for ever
     with pytest.raises(lib.LeaseLost, match=f"Block rdd_{DROPPED}_0 does not exist"):
         ss.close()
+
+
+# ---------------------------------------------------------------------- a refused restore stays on record
+
+FLAGGED = "needs manual reconciliation"
+REFUSALS = (lib.RestoreRefused, lib.VersionVacuumed)
+
+
+def version_of(duo, name):
+    return duo.spark.sql(f"DESCRIBE HISTORY {duo.target(name)}").agg({"version": "max"}).collect()[0][0]
+
+
+def refuse(duo, monkeypatch, how, name="T1"):
+    """Make a later rollback of `name` refused: a commit by another writer, or files VACUUM removed (as the up-front check
+    sees them). Returns the refusal's type."""
+    if how == "foreign":
+        duo.spark.sql(f"INSERT INTO {duo.target(name)} VALUES (9, 90)")
+        return lib.RestoreRefused
+    from migrt_spark import deltaops
+    monkeypatch.setattr(deltaops, "missing_files", lambda *a: ["part-00000-gone.snappy.parquet"])
+    return lib.VersionVacuumed
+
+
+def refused_close(duo, monkeypatch, how="foreign", job="nightly", run="r1", also_in_tx=False):
+    """A run that writes T2 outside its transaction and T1 (and T2 if `also_in_tx`) inside it, and whose close() is
+    refused the rollback. Returns the start versions and the refusal's type."""
+    ss = duo.session(job=job, run=run, config=config(duo))
+    if not also_in_tx:
+        ss.update(duo.target("T2"), set={"V": 2})
+    start = {"T1": version_of(duo, "T1"), "T2": version_of(duo, "T2")}
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T1"), set={"V": 0})
+    if also_in_tx:
+        ss.update(duo.target("T2"), set={"V": 0})
+    kind = refuse(duo, monkeypatch, how)
+    with pytest.raises(kind):
+        ss.close()
+    return start, kind
+
+
+def flagged_rows(duo, run="r1"):
+    return state_rows(duo, f"kind = 'tx' AND run = '{run}'")
+
+
+def quietly(fn):
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return fn()
+
+
+@pytest.mark.parametrize("how", ["foreign", "vacuumed"])
+@pytest.mark.parametrize("where", ["in-close", "earlier"])
+def test_1_after_a_refused_rollback_close_keeps_the_flagged_rows_drops_scratch_and_frees_the_other_leases(
+        duo, monkeypatch, how, where):
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    ss.create_temp_table(lib.TableSpec(target="#t", database=duo.database, schema="dbo", name="#t",
+                                       columns=(lib.Column("Id", "INT"),)))
+    ss.update(duo.target("T2"), set={"V": 2})                                 # outside the transaction
+    start = version_of(duo, "T1")
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T1"), set={"V": 0})
+    kind = refuse(duo, monkeypatch, how)
+    if where == "in-close":
+        with pytest.raises(kind, match=duo.target("T1")):
+            ss.close()                                                        # its own rollback is refused: it says so
+    else:
+        with pytest.raises(kind):
+            tx.rollback()
+        try:
+            ss.close()
+        except REFUSALS:
+            pass                                                              # the contract leaves this open
+    rows = flagged_rows(duo)
+    assert [(r.key.split("|", 1)[1], r.value, r.status) for r in rows] == [(duo.target("T1"), start, FLAGGED)]
+    assert duo.target("T2") not in leases(duo)
+    assert not [t for t in duo.spark.catalog.listTables(duo.schema) if "r1" in t.name]
+
+
+@pytest.mark.parametrize("how", ["foreign", "vacuumed"])
+def test_2_a_flagged_table_stops_other_jobs_at_once_with_the_refusal_and_nothing_else(duo, monkeypatch, how):
+    tables(duo)
+    _, kind = refused_close(duo, monkeypatch, how)                            # no clock advance from here on
+    with pytest.warns(UserWarning, match="manual reconciliation"):
+        other = duo.session(job="other", run="r2", config=config(duo))
+    assert other.startup.refused
+    other.update(duo.target("T2"), set={"V": 5}, where="Id = 1")              # a table that is not flagged
+    started = time.monotonic()
+    with pytest.raises(kind, match=duo.target("T1")):
+        other.update(duo.target("T1"), set={"V": 7})
+    assert time.monotonic() - started < EXPIRY / 2
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 5)]
+
+
+def test_2_a_restart_of_the_same_job_after_a_refused_close_does_not_wait(duo, monkeypatch):
+    tables(duo)
+    refused_close(duo, monkeypatch, "foreign")
+    started = time.monotonic()
+    again = quietly(lambda: duo.session(job="nightly", run="r3",
+                                        config=config(duo, restart_wait_timeout_seconds=EXPIRY / 2)))
+    assert time.monotonic() - started < EXPIRY / 3
+    again.update(duo.target("T2"), set={"V": 6})
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 6)]
+
+
+def test_2_a_crashed_run_whose_recovery_is_refused_frees_its_tables_that_are_not_flagged(duo):
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    ss.update(duo.target("T2"), set={"V": 2})                                 # leased, outside the transaction
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T1"), set={"V": 0})
+    ss.abandon()
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")
+    duo.clock.skip(EXPIRY + 1)
+    other = quietly(lambda: duo.session(job="other", run="r2", config=config(duo)))
+    other.update(duo.target("T2"), set={"V": 5})
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 5)]
+    with pytest.raises(lib.RestoreRefused, match=duo.target("T1")):
+        other.update(duo.target("T1"), set={"V": 7})
+
+
+@pytest.mark.parametrize("at", ["start-up", "take-over", "recover"])
+def test_3_a_retry_that_succeeds_clears_the_flag_by_itself(duo, monkeypatch, at):
+    tables(duo)
+    refused_close(duo, monkeypatch, "vacuumed", also_in_tx=True)
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0)]
+    if at == "start-up":
+        monkeypatch.undo()                                                    # the files are back: it can be restored
+        duo.session(job="other", run="r2", config=config(duo))
+    elif at == "take-over":
+        other = quietly(lambda: duo.session(job="other", run="r2", config=config(duo)))   # still refused here
+        assert flagged_rows(duo)
+        monkeypatch.undo()
+        other.update(duo.target("T1"), set={"V": 7}, where="Id = 2")
+    else:
+        monkeypatch.undo()
+        report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+        assert duo.target("T1") in report.restored and report.cleared == []
+    expected_t1 = [(1, 10), (2, 7)] if at == "take-over" else [(1, 10), (2, 20)]
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == expected_t1
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 10)]
+    assert flagged_rows(duo) == []
+    assert lib.cleared_transactions(duo.spark.newSession(), duo.state_table) == []
+
+
+def test_3_a_close_whose_restore_fails_otherwise_keeps_the_start_versions_for_the_next_start_up(duo, monkeypatch):
+    from migrt_spark import deltaops
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    start = version_of(duo, "T1")
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T1"), set={"V": 0})
+
+    def storage_down(*a, **k):
+        raise OSError("the storage account did not answer")
+
+    monkeypatch.setattr(deltaops, "restore", storage_down)                   # a storage fault, not a refusal
+    with pytest.raises(OSError):
+        ss.close()
+    monkeypatch.undo()
+    assert [(r.key.split("|", 1)[1], r.value) for r in flagged_rows(duo)] == [(duo.target("T1"), start)]
+    duo.clock.skip(EXPIRY + 1)
+    quietly(lambda: duo.session(job="other", run="r2", config=config(duo)))
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 10), (2, 20)]
+    assert flagged_rows(duo) == []
+
+
+def test_4_clearing_first_retries_and_a_retry_that_succeeds_needs_nothing_more(duo, monkeypatch):
+    tables(duo)
+    refused_close(duo, monkeypatch, "vacuumed")
+    monkeypatch.undo()
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                         clear_flagged_run="r1")
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 10), (2, 20)]
+    assert flagged_rows(duo) == [] and report.cleared == []
+    assert lib.cleared_transactions(duo.spark.newSession(), duo.state_table) == []
+
+
+@pytest.mark.parametrize("by", [None, "", "   "], ids=["none", "empty", "blank"])
+def test_4_clearing_a_run_still_refused_without_a_name_is_refused_and_says_why_for_each_table(duo, monkeypatch, by):
+    tables(duo)
+    start, _ = refused_close(duo, monkeypatch, "foreign", also_in_tx=True)    # T1 has a foreign commit; T2 is held back
+    current = {"T1": version_of(duo, "T1"), "T2": version_of(duo, "T2")}
+    before = sorted((r.key, r.value, r.status) for r in flagged_rows(duo))
+    with pytest.raises(lib.RecoveryRefused) as refused:
+        lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                    clear_flagged_run="r1", tables_reconciled_by=by)
+    lines = [line for line in str(refused.value).splitlines() if "start version" in line]
+    t1 = [line for line in lines if duo.target("T1") in line and duo.target("T2") not in line]
+    t2 = [line for line in lines if duo.target("T2") in line]
+    assert len(lines) == 2 and len(t1) == 1 and len(t2) == 1
+    for line, name in ((t1[0], "T1"), (t2[0], "T2")):
+        assert f"start version {start[name]}" in line and f"current version {current[name]}" in line
+        assert "not made by this job run" in line                             # T1's own refusal; T2 held back by it
+    assert duo.target("T1") in t2[0]                                          # the refusal that held T2 back
+    assert sorted((r.key, r.value, r.status) for r in flagged_rows(duo)) == before
+    assert lib.cleared_transactions(duo.spark.newSession(), duo.state_table) == []
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0), (9, 90)]
+
+
+def test_5_clearing_with_a_name_removes_the_flag_and_keeps_a_cleared_record_in_every_later_report(duo, monkeypatch):
+    tables(duo)
+    refused_close(duo, monkeypatch, "foreign")
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                         clear_flagged_run="r1", tables_reconciled_by="Dana from data ops")
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0), (9, 90)]          # nothing restored
+    assert state_rows(duo, "run = 'r1' AND kind IN ('tx', 'lease', 'scratch')") == []
+    recorded = lib.cleared_transactions(duo.spark.newSession(), duo.state_table)
+    assert [(c.holder_job, c.holder_run, c.confirmed_by, c.by_job, c.by_run) for c in recorded] == [
+        ("nightly", "r1", "Dana from data ops", "ops", "cmd")]
+    assert duo.target("T1") in recorded[0].reason and "not made by this job run" in recorded[0].reason
+    assert isinstance(recorded[0].at, float)
+    assert isinstance(recorded[0], lib.ClearedTransaction)
+    assert report.cleared == recorded
+    other = duo.session(job="other", run="r2", config=config(duo))           # other jobs can write again
+    other.update(duo.target("T1"), set={"V": 7}, where="Id = 9")
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0), (9, 7)]
+    assert other.startup.cleared == recorded
+    later = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd2", config=config(duo))
+    assert later.cleared == recorded
+
+
+@pytest.mark.parametrize("case", ["no-flagged-transaction", "unknown-run", "still-live"])
+def test_5_clearing_is_refused_for_a_run_with_nothing_flagged_or_still_live(duo, monkeypatch, case):
+    tables(duo)
+    if case == "no-flagged-transaction":
+        holder = duo.session(job="nightly", run="r1", config=config(duo))
+        holder.update(duo.target("T1"), set={"V": 1})
+        holder.abandon()
+        duo.clock.skip(EXPIRY + 1)                                            # dead, with a lease and nothing flagged
+    elif case == "unknown-run":
+        refused_close(duo, monkeypatch, "foreign", run="r0")
+    else:
+        live = duo.session(job="nightly", run="r1", config=config(duo))
+        with pytest.raises(lib.RestoreRefused):
+            with live.transaction() as tx:
+                live.update(duo.target("T1"), set={"V": 0})
+                refuse(duo, monkeypatch, "foreign")
+                tx.rollback()
+    before = sorted((r.kind, r.key, r.run, r.status) for r in state_rows(duo, "kind IN ('tx', 'lease')"))
+    with pytest.raises(lib.RecoveryRefused):
+        lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                    clear_flagged_run="r1", tables_reconciled_by="Dana from data ops")
+    assert sorted((r.kind, r.key, r.run, r.status) for r in state_rows(duo, "kind IN ('tx', 'lease')")) == before
+    assert lib.cleared_transactions(duo.spark.newSession(), duo.state_table) == []
+
+
+@pytest.mark.parametrize("case", ["temp-table-dropped", "table-dropped", "table-recreated"])
+def test_6_a_flagged_transaction_whose_tables_changed_by_hand_gives_a_refusal_and_nothing_else(duo, monkeypatch, case):
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    ss.create_temp_table(lib.TableSpec(target="#t", database=duo.database, schema="dbo", name="#t",
+                                       columns=(lib.Column("Id", "INT"),)))
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.insert_values("#t", [{"Id": 1}])                                       # the temp table is in the transaction
+    ss.update(duo.target("T1"), set={"V": 0})
+    refuse(duo, monkeypatch, "foreign")
+    with pytest.raises(lib.RestoreRefused):
+        ss.close()                                                            # and close() drops it
+    if case != "temp-table-dropped":
+        duo.spark.sql(f"DROP TABLE {duo.target('T1')}")
+    if case == "table-recreated":
+        duo.spark.sql(f"CREATE TABLE {duo.target('T1')} (Id INT NOT NULL, V INT) USING DELTA")
+    duo.clock.skip(EXPIRY + 1)                                                # whatever counts as live, r1 is not now
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+    assert report.refused and duo.target("T1") in report.needs_manual
+    with pytest.warns(UserWarning, match="manual reconciliation"):
+        other = duo.session(job="other", run="r2", config=config(duo))
+    with pytest.raises(lib.RestoreRefused, match=duo.target("T1")):
+        other.update(duo.target("T1"), set={"V": 7})
+
+
+def test_6_recovery_without_clearing_lists_a_refused_run_and_recovers_the_others(duo):
+    tables(duo)
+    crashed_mid_transaction(duo, job="a", run="r1")                          # T1, refused below
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")
+    other = duo.session(job="b", run="r3", config=config(duo))
+    tx = other.transaction()
+    tx.__enter__()
+    other.update(duo.target("T2"), set={"V": 0})
+    other.abandon()
+    duo.clock.skip(EXPIRY + 1)
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+    assert report.refused and any(duo.target("T1") in why for why in report.refused)
+    assert duo.target("T1") in report.needs_manual
+    assert "r3" in report.recovered and "r1" not in report.recovered
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 10)]
+    assert state_rows(duo, "run = 'r3' AND kind IN ('tx', 'lease', 'scratch')") == []
+
+
+def crashed_in_tx(duo, job, run, name):
+    """A run that updated `name` inside a transaction and died, without a scratch table."""
+    ss = duo.session(job=job, run=run, config=config(duo))
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target(name), set={"V": 0})
+    ss.abandon()
+
+
+def entries(duo, run):
+    return sorted((r.kind, r.key, r.value, r.status) for r in state_rows(duo, f"run = '{run}' AND kind IN ('tx', 'lease')"))
+
+
+@pytest.mark.parametrize("refused,blocked", [("r1", "r2"), ("r2", "r1")], ids=["refused-sorts-first", "blocked-sorts-first"])
+@pytest.mark.parametrize("via", ["recover", "start-up", "take-over"])
+def test_7_a_refused_restore_holds_back_every_run_sharing_a_table_and_recovery_goes_on_for_the_rest(
+        duo, via, refused, blocked):
+    tables(duo)
+    duo.table("T3", [C("Id", "int", nullable=False), C("V", "int")], primary_key=("Id",))
+    setup = duo.session(job="setup", run="setup3")
+    setup.insert_values(duo.target("T3"), [{"Id": 1, "V": 30}])
+    setup.close()
+    crashed_in_tx(duo, "a", refused, "T1")
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")          # the refused run's restore is refused
+    crashed_in_tx(duo, "b", blocked, "T2")
+    StateTable(duo.spark, duo.state_table, duo.clock).put(                    # the blocked run also has T1 in a transaction
+        "tx", f"{blocked}-0|{duo.target('T1')}", job="b", run=blocked, value=version_of(duo, "T1"),
+        heartbeat=duo.clock(), status="open")
+    crashed_in_tx(duo, "c", "r3", "T3")                                       # shares no table: recovered
+    held_back = entries(duo, blocked)
+    line = f"{blocked}: blocked by {refused}"
+    if via == "recover":
+        duo.clock.skip(EXPIRY + 1)
+        report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+        assert report.blocked == [line]
+        assert report.refused and "r3" in report.recovered and blocked not in report.recovered
+    elif via == "start-up":
+        duo.clock.skip(EXPIRY + 1)
+        other = quietly(lambda: duo.session(job="other", run="r9", config=config(duo)))
+        assert other.startup.blocked == [line]
+        assert other.startup.refused and "r3" in other.startup.recovered
+    else:
+        other = duo.session(job="other", run="r9", config=config(duo))      # everything is live: nothing recovered yet
+        duo.clock.skip(EXPIRY + 1)
+        with pytest.raises(lib.RestoreRefused, match=duo.target("T1")):
+            other.update(duo.target("T2"), set={"V": 7})                      # a held-back run's table
+        other.update(duo.target("T3"), set={"V": 33}, where="Id = 2")         # takes over r3's lease, recovering it
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 0)]                # the held-back run was not touched
+    assert entries(duo, blocked) == held_back
+    assert {r.status for r in state_rows(duo, f"kind = 'tx' AND run = '{refused}'")} == {FLAGGED}
+    assert duo.delta_rows("T3", ["Id", "V"], "Id") == [(1, 30)]
+    assert state_rows(duo, "run = 'r3' AND kind IN ('tx', 'scratch')") == []
+
+
+def test_7_a_live_run_with_a_refused_rollback_on_record_holds_back_a_dead_run_sharing_its_table(duo):
+    tables(duo)
+    live = duo.session(job="a", run="r1", config=config(duo))
+    with pytest.raises(lib.RestoreRefused):
+        with live.transaction() as tx:
+            live.update(duo.target("T1"), set={"V": 0})
+            duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")
+            tx.rollback()                                                     # refused; the run carries on, live
+    crashed_in_tx(duo, "b", "r2", "T2")
+    state = StateTable(duo.spark, duo.state_table, duo.clock)
+    old = duo.clock() - EXPIRY - 1                                            # r2 is dead; r1's heartbeat keeps it live
+    tx_id = None
+    for r in state_rows(duo, "run = 'r2' AND kind IN ('tx', 'lease')"):
+        state.put(r.kind, r.key, job=r.job, run=r.run, value=r.value, heartbeat=old, status=r.status)
+        tx_id = r.key.split("|", 1)[0] if r.kind == "tx" else tx_id
+    state.put("tx", f"{tx_id}|{duo.target('T1')}", job="b", run="r2", value=version_of(duo, "T1"),
+              heartbeat=old, status="open")                                  # r2 also has T1 in its transaction
+    held_back = entries(duo, "r2")
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+    assert report.blocked == ["r2: blocked by r1"]
+    assert "r2" not in report.recovered
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 0)]                # nothing restored
+    assert entries(duo, "r2") == held_back                                    # nothing released
+    assert {r.status for r in state_rows(duo, "kind = 'tx' AND run = 'r1'")} == {FLAGGED}
+
+
+def make_dead(duo, run):
+    """Age every lease and transaction row of `run` past the expiry, so it is dead while other runs stay live."""
+    state = StateTable(duo.spark, duo.state_table, duo.clock)
+    old = duo.clock() - EXPIRY - 1
+    for r in state_rows(duo, f"run = '{run}' AND kind IN ('tx', 'lease', 'scratch')"):
+        state.put(r.kind, r.key, job=r.job, run=r.run, value=r.value, heartbeat=old, status=r.status, detail=r.detail)
+    return state, old
+
+
+def split_transaction(duo, run, keys):
+    """Give each of `run`'s transaction rows the transaction id `keys` names for its table (target -> new id)."""
+    state = StateTable(duo.spark, duo.state_table, duo.clock)
+    for r in state_rows(duo, f"run = '{run}' AND kind = 'tx'"):
+        table = r.key.split("|", 1)[1]
+        state.delete(f"kind = 'tx' AND key = '{r.key}'")
+        state.put("tx", f"{keys[table]}|{table}", job=r.job, run=r.run, value=r.value, heartbeat=r.hb, status=r.status)
+
+
+def test_6a_a_cascade_into_a_flagged_child_dropped_by_hand_gives_the_refusal_naming_the_child(duo, monkeypatch):
+    duo.table("P", [C("Id", "int", nullable=False), C("V", "int")], primary_key=("Id",))
+    duo.table("Ch", [C("Id", "int", nullable=False), C("PId", "int")], primary_key=("Id",),
+              fks=(FK("FK_Ch", ("PId",), "P", ("Id",), on_update="CASCADE"),))
+    setup = duo.session(job="setup", run="setup")
+    setup.insert_values(duo.target("P"), [{"Id": 1, "V": 10}, {"Id": 2, "V": 20}])
+    setup.insert_values(duo.target("Ch"), [{"Id": 1, "PId": 1}])
+    setup.close()
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("Ch"), set={"PId": 2})
+    duo.spark.sql(f"INSERT INTO {duo.target('Ch')} VALUES (9, 1)")           # another writer
+    with pytest.raises(lib.RestoreRefused):
+        ss.close()
+    duo.spark.sql(f"DROP TABLE {duo.target('Ch')}")                           # by hand
+    other = quietly(lambda: duo.session(job="other", run="r2", config=config(duo)))
+    with pytest.raises(lib.RestoreRefused, match=duo.target("Ch")):
+        other.update(duo.target("P"), set={"Id": 5}, where="Id = 1")          # cascades into the child
+
+
+def test_7a_a_transaction_on_a_table_another_run_flagged_is_never_restored_even_if_its_run_is_refused_otherwise(duo):
+    tables(duo)
+    t1_before = version_of(duo, "T1")
+    crashed_in_tx(duo, "b", "r2", "T1")                                       # B: T1 in one transaction ...
+    state = StateTable(duo.spark, duo.state_table, duo.clock)
+    t2_start = version_of(duo, "T2")
+    duo.spark.sql(f"INSERT INTO {duo.target('T2')} VALUES (9, 90)")          # ... and T2 in another, refused
+    state.put("tx", f"r2-9|{duo.target('T2')}", job="b", run="r2", value=t2_start, heartbeat=duo.clock(), status="open")
+    state.put("tx", f"r1-0|{duo.target('T1')}", job="a", run="r1", value=t1_before,   # A: T1 flagged
+              heartbeat=duo.clock(), status=FLAGGED)
+    b_t1 = sorted((r.key, r.value) for r in state_rows(duo, f"run = 'r2' AND key LIKE '%|{duo.target('T1')}'"))
+    duo.clock.skip(EXPIRY + 1)
+    quietly(lambda: lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo)))
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0)]        # B's T1 transaction was not restored
+    assert sorted((r.key, r.value) for r in state_rows(duo, f"run = 'r2' AND key LIKE '%|{duo.target('T1')}'")) == b_t1
+
+
+def test_7b_a_flagged_run_is_retried_first_and_a_late_refusal_holds_back_the_run_sharing_its_table(duo, monkeypatch):
+    from migrt_spark import deltaops
+    tables(duo)
+    crashed_in_tx(duo, "s", "r1", "T2")                                       # the sharing run: its id sorts first
+    f = duo.session(job="f", run="r2", config=config(duo))
+    tx = f.transaction()
+    tx.__enter__()
+    f.update(duo.target("T1"), set={"V": 0})
+    monkeypatch.setattr(deltaops, "missing_files", lambda *a: ["part-00000-gone.snappy.parquet"])
+    with pytest.raises(lib.VersionVacuumed):
+        f.close()                                                             # flagged
+    duo.spark.sql(f"VACUUM {duo.target('T1')} RETAIN 0 HOURS")                # really gone now ...
+    monkeypatch.setattr(deltaops, "missing_files", lambda *a: [])            # ... but found only during the restore
+    state, old = make_dead(duo, "r1")
+    state.put("tx", f"r1-7|{duo.target('T1')}", job="s", run="r1", value=version_of(duo, "T1"), heartbeat=old,
+              status="open")                                                  # the sharing run has T1 in a transaction
+    held_back = entries(duo, "r1")
+    duo.clock.skip(EXPIRY + 1)
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo))
+    assert report.blocked == ["r1: blocked by r2"]
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 0)]                # not restored
+    assert entries(duo, "r1") == held_back
+    assert {r.status for r in state_rows(duo, "kind = 'tx' AND run = 'r2'")} == {FLAGGED}
+
+
+def test_4a_a_refused_clearance_names_the_tables_it_restored_before_the_refusal(duo):
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T2"), set={"V": 0})
+    ss.update(duo.target("T1"), set={"V": 0})
+    ss.abandon()
+    split_transaction(duo, "r1", {duo.target("T2"): "r1-1", duo.target("T1"): "r1-2"})   # T2's sorts first
+    state = StateTable(duo.spark, duo.state_table, duo.clock)
+    row = state_rows(duo, f"run = 'r1' AND key = 'r1-2|{duo.target('T1')}'")[0]
+    state.put("tx", row.key, job=row.job, run=row.run, value=row.value, heartbeat=row.hb, status=FLAGGED)
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")          # T1 stays refused
+    duo.clock.skip(EXPIRY + 1)
+    with pytest.raises(lib.RecoveryRefused) as refused:
+        lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                    clear_flagged_run="r1")
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 10)]               # restored by the retry
+    text = str(refused.value)
+    assert duo.target("T2") in text and "restored" in text.lower()
+
+
+def test_5a_each_transaction_is_checked_against_the_table_it_was_noted_for(duo):
+    tables(duo)
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    with pytest.raises(lib.RestoreRefused):
+        with ss.transaction() as tx:
+            ss.update(duo.target("T1"), set={"V": 0})
+            duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")
+            tx.rollback()
+    first = [(r.key, r.value) for r in state_rows(duo, "kind = 'tx' AND run = 'r1'")]
+    duo.spark.sql(f"DROP TABLE {duo.target('T1')}")                           # by hand: a new table of the same name
+    duo.spark.sql(f"CREATE TABLE {duo.target('T1')} (Id INT NOT NULL, V INT) USING DELTA")
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (1, 11), (3, 33)")
+    tx2 = ss.transaction()
+    tx2.__enter__()
+    ss.update(duo.target("T1"), set={"V": 5})
+    ss.abandon()
+    duo.clock.skip(EXPIRY + 1)
+    quietly(lambda: lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo)))
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 11), (3, 33)]      # the second transaction was restored
+    assert [(r.key, r.value, r.status) for r in state_rows(duo, "kind = 'tx' AND run = 'r1'")] == [
+        (key, value, FLAGGED) for key, value in first]                        # the first stays flagged
+
+
+def test_8_opening_a_session_with_a_run_id_that_has_a_flagged_transaction_is_refused(duo, monkeypatch):
+    tables(duo)
+    refused_close(duo, monkeypatch, "foreign", run="run-7f3a")
+    every = lambda: sorted(tuple(r) for r in state_rows(duo, "true"))  # noqa: E731
+    before = every()
+    with pytest.raises(ValueError, match="run-7f3a"):
+        quietly(lambda: duo.session(job="nightly", run="run-7f3a", config=config(duo)))
+    assert every() == before

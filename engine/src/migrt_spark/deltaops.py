@@ -6,6 +6,7 @@ import time
 from typing import Callable, TypeVar
 
 from delta import DeltaTable
+from pyspark.errors import AnalysisException
 
 from .errors import RestoreRefused, VersionVacuumed
 
@@ -44,6 +45,16 @@ def retrying(fn: Callable[[], T], attempts: int = 12, is_lost_race: Callable[[Ba
 
 def version(spark, table: str) -> int:
     return int(DeltaTable.forName(spark, table).history(1).collect()[0]["version"])
+
+
+def table_id(spark, table: str) -> str | None:
+    """The identity of a Delta table, which a table dropped and created again does not keep; None if there is none."""
+    if not spark.catalog.tableExists(table):
+        return None
+    try:
+        return spark.sql(f"DESCRIBE DETAIL {table}").collect()[0]["id"]
+    except AnalysisException:                       # something else has the name now, such as a view
+        return None
 
 
 # VACUUM only records that it ran: it changes no data, so it is not another writer's commit.
