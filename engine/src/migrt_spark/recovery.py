@@ -3,7 +3,7 @@
 A run is live while the newest heartbeat among its entries (leases, transaction start versions, scratch registrations) is
 fresher than the expiry. Recovery undoes what a run that is no longer live left unfinished: it restores the recorded start
 versions, drops the scratch tables and releases the leases. It never touches anything of a live run, unless a forced
-recovery names that run, and a forced recovery is recorded in the state table."""
+recovery names that run and confirms it, and a forced recovery is recorded in the state table."""
 from __future__ import annotations
 
 import dataclasses
@@ -134,20 +134,20 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
     """The recovery command. By default it touches only runs that are no longer live.
 
     Forcing recovery of a live run needs the holder's run named (`force_holder_run`) and named again as a confirmation
-    (`confirm_mid_write_of`), because THE HOLDER MAY BE IN THE MIDDLE OF A WRITE. A write it has already begun can still
-    commit after its table is restored, leaving part of the undone transaction in the table. The command cannot tell and does
-    not stop it: make sure the holder's job has stopped before you confirm. A forced recovery is recorded in the state table
+    (`confirm_mid_write_of`), because THE HOLDER MAY BE IN THE MIDDLE OF A WRITE. A write it has already begun, or begins
+    before its next heartbeat, can still commit after its table is restored, leaving part of the undone transaction in the
+    table. The command cannot tell and does not stop it: make sure the holder's job has stopped before you confirm. A forced recovery is recorded in the state table
     and shown in the next report."""
     state = StateTable(spark, state_table, config.clock)
     now = config.clock()
     grouped = entries_by_run(state)
     live = {r: rows for r, rows in grouped.items() if r != run and is_live(rows, now, config.lease_expiry_seconds)}
-    if force_holder_run is not None and force_holder_run not in live:
-        raise RecoveryRefused(f"No live lease is held by run {force_holder_run!r}: name the run of the holder to force. "
-                              f"Live runs: {sorted(live) or 'none'}.")
     if force_holder_run is not None:
-        warning = (f"Run {force_holder_run!r} may be in the middle of a write: a write it has already begun can still commit "
-                   f"after its table is restored.")
+        if force_holder_run not in live:
+            raise RecoveryRefused(f"No live lease is held by run {force_holder_run!r}: name the run of the holder to force. "
+                                  f"Live runs: {sorted(live) or 'none'}.")
+        warning = (f"Run {force_holder_run!r} may be in the middle of a write: a write it has already begun, or begins before "
+                   f"its next heartbeat, can still commit after its table is restored.")
         if confirm_mid_write_of != force_holder_run:
             raise RecoveryRefused(f"{warning} Make sure its job has stopped, then confirm with "
                                   f"confirm_mid_write_of={force_holder_run!r}.")
