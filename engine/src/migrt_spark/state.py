@@ -55,11 +55,12 @@ _SCHEMA = StructType([StructField(n, t, True) for n, t in (
     ("hb", DoubleType()), ("status", StringType()), ("detail", StringType()), ("now", DoubleType()))])
 
 
-def _again(fn: Callable[[], T]) -> T:
+def _retried(fn: Callable[[], T]) -> T:
     """Run a read or write of the state table again when it lost a race. A job's thread and its heartbeat use the table at
-    once, so either can meet a commit conflict or a dropped block. Every operation here leaves the same rows when run twice,
-    which a write to a user table need not, so only the state table is retried after a dropped block."""
-    return retrying(fn, lost_race=lambda exc: is_conflict(exc) or is_dropped_block(exc))
+    once, so either can meet a commit conflict or a dropped block. A failure may come after the commit, so every operation here
+    must leave the same rows when run twice: an assignment given to `update` never counts from the value it replaces. A write
+    to a user table need not hold to that, so only the state table is retried after a dropped block."""
+    return retrying(fn, is_lost_race=lambda exc: is_conflict(exc) or is_dropped_block(exc))
 
 
 class StateTable:
@@ -71,7 +72,7 @@ class StateTable:
 
     def rows(self, where: str = "true") -> list[Row]:
         """Rows matching a predicate, with `hb`, the heartbeat as seconds since the epoch."""
-        return _again(lambda: self.spark.table(self.name).where(where)
+        return _retried(lambda: self.spark.table(self.name).where(where)
                       .selectExpr("*", "cast(heartbeat as double) as hb").collect())
 
     def get(self, kind: str, key: str) -> Row | None:
@@ -92,7 +93,7 @@ class StateTable:
             src = self._source(kind, key, job, run, value, heartbeat, status, detail)
             (self._table().alias("t").merge(src.alias("s"), "t.kind = s.kind AND t.key = s.key")
              .whenMatchedUpdateAll().whenNotMatchedInsertAll().execute())
-        _again(go)
+        _retried(go)
 
     def insert_if_absent(self, kind: str, key: str, **fields: Any) -> None:
         def go():
@@ -100,14 +101,14 @@ class StateTable:
                                fields.get("heartbeat"), fields.get("status"), fields.get("detail"))
             (self._table().alias("t").merge(src.alias("s"), "t.kind = s.kind AND t.key = s.key")
              .whenNotMatchedInsertAll().execute())
-        _again(go)
+        _retried(go)
 
     def update(self, where: str, **assignments: Any) -> None:
         """Set columns, each to a SQL expression, on the rows matching `where`."""
-        _again(lambda: self._table().update(where, assignments))
+        _retried(lambda: self._table().update(where, assignments))
 
     def delete(self, where: str) -> None:
-        _again(lambda: self._table().delete(where))
+        _retried(lambda: self._table().delete(where))
 
     def beat(self, run: str, now: float) -> None:
         kinds = ", ".join(lit(k) for k in LIVENESS_KINDS)

@@ -30,13 +30,13 @@ def is_dropped_block(exc: BaseException) -> bool:
     return re.search(r"Block rdd_\d+_\d+ does not exist", str(exc)) is not None
 
 
-def retrying(fn: Callable[[], T], attempts: int = 12, lost_race: Callable[[BaseException], bool] = is_conflict) -> T:
-    """Run it again when it lost a race: by default, a Delta commit when another committer got in first."""
+def retrying(fn: Callable[[], T], attempts: int = 12, is_lost_race: Callable[[BaseException], bool] = is_conflict) -> T:
+    """Run `fn` again when it lost a race: by default, a Delta commit that another committer got in ahead of."""
     for attempt in range(attempts):
         try:
             return fn()
         except Exception as exc:
-            if not lost_race(exc) or attempt == attempts - 1:
+            if not is_lost_race(exc) or attempt == attempts - 1:
                 raise
             time.sleep(0.05 * (attempt + 1))
     raise AssertionError("unreachable")
