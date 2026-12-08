@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import time
+import warnings
 from collections import defaultdict
 
 from pyspark.sql import Row, SparkSession
@@ -129,9 +130,14 @@ def start_up(spark: SparkSession, state: StateTable, config: Config, job: str, m
 
 
 def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config: Config = Config(),
-            force_holder_run: str | None = None) -> Report:
-    """The recovery command. By default it touches only runs that are no longer live. Forcing recovery of a live run needs the
-    holder's run named; it is recorded in the state table and shown in the next report."""
+            force_holder_run: str | None = None, confirm_mid_write_of: str | None = None) -> Report:
+    """The recovery command. By default it touches only runs that are no longer live.
+
+    Forcing recovery of a live run needs the holder's run named (`force_holder_run`) and named again as a confirmation
+    (`confirm_mid_write_of`), because THE HOLDER MAY BE IN THE MIDDLE OF A WRITE. A write it has already begun can still
+    commit after its table is restored, leaving part of the undone transaction in the table. The command cannot tell and does
+    not stop it: make sure the holder's job has stopped before you confirm. A forced recovery is recorded in the state table
+    and shown in the next report."""
     state = StateTable(spark, state_table, config.clock)
     now = config.clock()
     grouped = entries_by_run(state)
@@ -139,6 +145,13 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
     if force_holder_run is not None and force_holder_run not in live:
         raise RecoveryRefused(f"No live lease is held by run {force_holder_run!r}: name the run of the holder to force. "
                               f"Live runs: {sorted(live) or 'none'}.")
+    if force_holder_run is not None:
+        warning = (f"Run {force_holder_run!r} may be in the middle of a write: a write it has already begun can still commit "
+                   f"after its table is restored.")
+        if confirm_mid_write_of != force_holder_run:
+            raise RecoveryRefused(f"{warning} Make sure its job has stopped, then confirm with "
+                                  f"confirm_mid_write_of={force_holder_run!r}.")
+        warnings.warn(warning, stacklevel=2)
     report = Report()
     for other, rows in sorted(grouped.items()):
         if other == run:
