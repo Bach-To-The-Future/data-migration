@@ -26,7 +26,10 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 | Procedural generation | [#151](https://github.com/Bach-To-The-Future/data-migration/issues/151) |
 | Lowering gaps, and constructs that read the server | [#152](https://github.com/Bach-To-The-Future/data-migration/issues/152) |
 | Build infrastructure and developer tooling: CI, the sandbox and its toolbox image, the test gate, the tools under `tools/` that serve the build | [#175](https://github.com/Bach-To-The-Future/data-migration/issues/175) |
+| Defects and hardening of the shipped support library (`engine/src/migrt_spark/`); new helpers stay with the build tickets that own them | [#183](https://github.com/Bach-To-The-Future/data-migration/issues/183), which is top-level |
 | Anything else | A new grouping parent for that kind |
+
+[#183](https://github.com/Bach-To-The-Future/data-migration/issues/183) is not a sub-issue of #35, by the owner's decision, so `python tools/tickets.py` does not list its tickets and does not check their edges for cycles. Run `python tools/tickets.py --parent 183` as well when looking for work. A ticket under #35 that one of them blocks still shows that blocker.
 
 To make a new grouping parent:
 
