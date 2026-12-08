@@ -16,11 +16,13 @@ A rebase can conflict with another session that changed the same file. Resolve i
 
 **The one exception: blind-build's throwaway worktrees** (standing rule 6). The `blind-build` skill gives its agents and its evaluation worktrees of their own, outside the ticket's worktree. Their changes are never committed there; they leave as patches, and each throwaway worktree gets `sandbox/.env` through the contract's install command. A session may remove those worktrees with `git worktree remove --force`, and their branches with `git branch -D`, only when all of these hold:
 
-- this blind-build run recorded the worktree or branch as created by itself: a path its agents' results name, or the evaluation worktree it added, confirmed in `git worktree list`;
+- this blind-build run recorded the worktree or branch as created by itself: a path its agents' results name, or a worktree it added with `git worktree add` (the evaluation's, or an agent's), confirmed in `git worktree list`;
 - the run's patches are committed on the ticket's branch;
 - that commit is verified to contain them: `git show --stat <commit>` lists every file the patches name, and `git apply --check --reverse` of the patches succeeds in the ticket's worktree.
 
 Never for the ticket's own worktree or branch, which follow the rules above, and never for one that another run or session created.
+
+**Make the agents' worktrees by hand.** On the owner's Windows machine, an agent started with `isolation: "worktree"` was refused over a `c:` / `C:` path mismatch (2026-12-07, #174), and the refused attempt still left two locked agent worktrees and their branches behind. So go straight to the skill's fallback: `git worktree add --detach` into a temporary folder, one per agent, and start the agents without `isolation`.
 
 **A session removes only the worktree and the branch it created itself, never another session's, even one that looks finished** (its pull request merged, its directory idle, its branch gone from the remote). Another session may still be working in it, or may be about to remove it as part of its own step 4, and a worktree that disappears under a running session loses what that session had not yet committed. `git worktree list` shows what exists; leave every entry that is not yours, and if one looks abandoned, say so to the owner instead of removing it.
 
