@@ -34,3 +34,18 @@ Decided by the owner on [the architecture review](https://github.com/Bach-To-The
 ## Amendment, 14 November 2026: transactions are statements as well as blocks
 
 A transaction a procedure opens and does not close is still open in its caller, so a `transaction()` block cannot express every transaction. Lowering keeps `BEGIN`, `COMMIT`, `ROLLBACK` and `SAVE` as statements ([issue #85](https://github.com/Bach-To-The-Future/data-migration/issues/85)), and the support library offers one call for each besides the block (`begin_transaction()`, `commit_transaction()`, `rollback_transaction()`, `save_transaction()`, `rollback_to_save_point()`), on the same mechanism. The block is the form for a transaction that begins and ends in the same place.
+
+## Amendment, 8 December 2026: how a transaction marked for manual reconciliation ends
+
+The mark was erased when the run that met the refusal ended, and nothing could end it on purpose: the recovery command tried the same restore and was refused again, because the other writer's commit stays in the table's history ([#186](https://github.com/Bach-To-The-Future/data-migration/issues/186)).
+
+**The mark stays until a restore succeeds or a person clears it.** A run that ends keeps the start versions it could not restore, and the leases on those tables, marked expired: the next writer of one of them retries the restore at once, and is refused if it still fails. Writers of other tables go on.
+
+- **A retry that succeeds ends it,** with no human step: at start-up, at a lease take-over or from the recovery command.
+- **A person clears it** after reconciling the tables by hand. The recovery command, told the run, first shows each table's start version, current version and why it was not restored. Told who reconciled them, it removes the run's entries, restores nothing, and keeps a cleared record (the run, the refusal, who, when), shown in later reports. Nothing checks that the tables were reconciled: the name makes a person answer for it.
+- **A refused run holds back the runs that share its tables,** live or not, directly or through another run held back. They are not touched, and are listed as blocked by it: restoring one would move a table that a person is about to reconcile. Recovery goes on for the rest.
+- **A table dropped or created again** since the transaction began is a refusal. Each start version is recorded with the table's Delta id.
+
+The cost: until someone clears it, a refused transaction stops every writer of its tables, and every run held back by it.
+
+Decided by the owner: the two ends, what the command shows, the cleared record and holding back runs that share a table. The rest was settled when it was built.
