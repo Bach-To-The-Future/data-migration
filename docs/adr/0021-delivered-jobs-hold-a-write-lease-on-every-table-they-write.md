@@ -58,12 +58,16 @@ The cost of the first: a restart after a crash can wait up to the expiry, 10 min
 
 Decided by the owner on [the architecture review](https://github.com/Bach-To-The-Future/data-migration/issues/35#issuecomment-6707883287).
 
-## Amendment, 8 December 2026: a failed heartbeat is retried until the lease expires
+## Amendment, 8 December 2026: a failed heartbeat is retried until the lease expires, and holds back writes
 
 A single failed heartbeat ended the run in `LeaseLost`, although its lease was still live. A passing fault, of Spark or of storage, failed a delivered job that had lost nothing ([#179](https://github.com/Bach-To-The-Future/data-migration/issues/179) was one).
 
 **A failed heartbeat is tried again until the lease's expiry,** counted from the last one that succeeded. The run ends in `LeaseLost` only if the lease has actually expired, or another holder took it; a forced recovery that removed the lease counts as taking it.
 
-The cost: while its heartbeat fails, a run goes on writing and cannot see a forced recovery of its lease until a beat succeeds. Before, it stopped at the first failure. A forced recovery is an operator's explicit act, naming the run.
+**A write guard.** A run commits a write only while a heartbeat confirms its lease. After a failed heartbeat, or while one is overdue, the next commit waits for a successful one. If the lease expires first, the run ends in `LeaseLost`. The restores of a rollback are commits too: a run that ends in `LeaseLost` restores nothing, and leaves its transaction's entries for recovery. Without the guard, a run retrying its heartbeat would go on writing, unable to see a forced recovery of its lease.
+
+The cost: while its heartbeat fails, a job that has something to write stands still, for up to the expiry.
+
+**What the guard does not stop,** as nothing did before it: it is checked before a commit begins, so a commit already running when a heartbeat fails still lands. And a forced recovery made while heartbeats succeed is seen only at the next one, so a commit begun in between lands too.
 
 Decided by the owner; built by [#184](https://github.com/Bach-To-The-Future/data-migration/issues/184).
