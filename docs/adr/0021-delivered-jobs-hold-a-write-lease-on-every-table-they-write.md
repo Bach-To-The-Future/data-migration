@@ -70,4 +70,6 @@ The cost: while its heartbeat fails, a job that has something to write stands st
 
 **What the guard does not stop,** as nothing did before it: it is checked before a commit begins, so a commit already running when a heartbeat fails still lands. And a forced recovery made while heartbeats succeed is seen only at the next one, so a commit begun in between lands too.
 
-Decided by the owner; built by [#184](https://github.com/Bach-To-The-Future/data-migration/issues/184).
+**Until a design closes that** ([#189](https://github.com/Bach-To-The-Future/data-migration/issues/189)), forcing recovery of a live lease warns that the holder may be in the middle of a write, and requires an explicit confirmation naming the run, besides naming the run to force. The command's help says the same. The confirmation makes a person answer for the holder having stopped; nothing checks that it has.
+
+Decided by the owner. The retry and the guard are built by [#184](https://github.com/Bach-To-The-Future/data-migration/issues/184); the confirmation is in place.

@@ -228,6 +228,20 @@ def test_the_recovery_command_by_default_leaves_a_live_lease_alone(duo):
     assert leases(duo) == {duo.target("T1"): ("nightly", "r1")}
 
 
+@pytest.mark.parametrize("confirmation", [None, "r-wrong"], ids=["none", "another-run"])
+def test_forcing_recovery_is_refused_until_the_holder_possibly_mid_write_is_confirmed_by_name(duo, confirmation):
+    tables(duo)
+    crashed_mid_transaction(duo, job="nightly", run="r1")             # its lease is still live
+    with pytest.raises(lib.RecoveryRefused) as refused:
+        lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                    force_holder_run="r1", confirm_mid_write_of=confirmation)
+    text = str(refused.value)
+    assert "may be in the middle of a write" in text and "confirm_mid_write_of='r1'" in text
+    assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0)]        # nothing was restored or released
+    assert leases(duo) == {duo.target("T1"): ("nightly", "r1")}
+    assert lib.forced_recoveries(duo.spark.newSession(), duo.state_table) == []
+
+
 def test_forcing_recovery_of_a_live_lease_needs_the_holders_run_and_is_recorded(duo):
     tables(duo)
     live = duo.session(job="nightly", run="r1", config=config(duo))
@@ -236,8 +250,9 @@ def test_forcing_recovery_of_a_live_lease_needs_the_holders_run_and_is_recorded(
         with pytest.raises(lib.RecoveryRefused, match="r-wrong"):
             lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
                         force_holder_run="r-wrong")
-        report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
-                             force_holder_run="r1")
+        with pytest.warns(UserWarning, match="may be in the middle of a write"):
+            report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                                 force_holder_run="r1", confirm_mid_write_of="r1")
         assert report.forced == [("nightly", "r1")]
         recorded = lib.forced_recoveries(duo.spark.newSession(), duo.state_table)
         assert [(f.holder_job, f.holder_run, f.by_job, f.by_run) for f in recorded] == [("nightly", "r1", "ops", "cmd")]
