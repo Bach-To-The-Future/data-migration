@@ -41,10 +41,11 @@ The mark was erased when the run that met the refusal ended, and nothing could e
 
 **The mark stays until a restore succeeds or a person clears it.** A run that ends keeps the start versions it could not restore, and the leases on those tables, marked expired: the next writer of one of them retries the restore at once, and is refused if it still fails. Writers of other tables go on.
 
-- **A retry that succeeds ends it,** with no human step: at start-up, at a lease take-over or from the recovery command.
-- **A person clears it** after reconciling the tables by hand. The recovery command, told the run, first shows each table's start version, current version and why it was not restored. Told who reconciled them, it removes the run's entries, restores nothing, and keeps a cleared record (the run, the refusal, who, when), shown in later reports. Nothing checks that the tables were reconciled: the name makes a person answer for it.
-- **A refused run holds back the runs that share its tables,** live or not, directly or through another run held back. They are not touched, and are listed as blocked by it: restoring one would move a table that a person is about to reconcile. Recovery goes on for the rest.
+- **A retry that succeeds ends it,** with no human step: at start-up, at a lease take-over or from the recovery command. Flagged runs are retried before the others.
+- **A person clears it** after reconciling the tables by hand. The recovery command, told only the run, retries the restore and, if it is still refused, shows each table's start version, current version and why it was not restored. Told who reconciled them, it removes the run's entries, restores nothing of that run, and keeps a cleared record (the run, the refusal, who, when), shown in later reports. Nothing checks that the tables were reconciled: the name makes a person answer for it.
+- **A refused run holds back the runs that share its tables,** live or not, directly or through another run held back. They are not touched, and are listed as blocked by it: restoring one would move a table that a person is about to reconcile. For the same reason no transaction on a table another run has flagged is restored. Recovery goes on for the rest.
 - **A table dropped or created again** since the transaction began is a refusal. Each start version is recorded with the table's Delta id.
+- **A run id with a flagged transaction cannot be used again:** the run fails when it starts. A new run under that id would overwrite or release what the mark keeps.
 
 The cost: until someone clears it, a refused transaction stops every writer of its tables, and every run held back by it.
 
