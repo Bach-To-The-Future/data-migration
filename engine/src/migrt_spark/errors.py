@@ -111,13 +111,14 @@ class UnknownSetting(SupportLibraryError):
 
 
 class RestoreRefused(SupportLibraryError):
-    """A rollback found a commit on a table that this job run did not make."""
+    """A rollback found a commit on a table that this job run did not make, or the table itself was dropped or recreated."""
 
     def __init__(self, table: str, version: int, foreign: list[int]):
+        why = (f"the commits at versions {foreign} were not made by this job run, and a restore would discard them" if foreign
+               else "the table was dropped or recreated since the transaction began")
         super().__init__(
-            f"Cannot restore {table} to version {version}: the commits at versions {foreign} were not made by this job "
-            f"run, and a restore would discard them. The transaction is marked for manual reconciliation in the state "
-            f"table, and nothing was restored.")
+            f"Cannot restore {table} to version {version}: {why}. The transaction is marked for manual reconciliation in "
+            f"the state table, and nothing was restored.")
         self.table, self.version, self.foreign = table, version, foreign
 
 
@@ -132,7 +133,8 @@ class VersionVacuumed(SupportLibraryError):
 
 
 class RecoveryRefused(SupportLibraryError):
-    """A forced recovery named a run that holds no live lease, or did not confirm that the run may be mid-write."""
+    """A forced recovery named a run that holds no live lease, or did not confirm that the run may be mid-write; or a
+    clearance named a run that is live or has nothing flagged, or did not say who reconciled its tables."""
 
 
 class LeaseLost(SupportLibraryError):
