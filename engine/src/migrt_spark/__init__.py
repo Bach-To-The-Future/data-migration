@@ -8,7 +8,7 @@ from .errors import (CounterNotInitialised, ErrorFieldUnknown, ErrorMappingNotLo
                      LeaseWaitTimeout, ManualWrite, MissingDetail, RecoveryRefused, RestoreRefused, RethrowOutsideHandler,
                      ScopeAborted, SettingNotSet, TsqlError, UnknownSetting, UnknownTable, UnsupportedCollation,
                      UnsupportedRaise, VersionVacuumed)
-from .recovery import ClearedTransaction, ForcedRecovery, Report, cleared_transactions, forced_recoveries, recover
+from .recovery import ClearancePreview, ClearedTransaction, ForcedRecovery, Report, cleared_transactions, forced_recoveries, recover
 from .procedures import DEFAULT, ProcedureResult
 from .session import Guard, Message, SessionState, TryBlock
 from .source_errors import Rendered, SourceErrors
@@ -24,5 +24,5 @@ __all__ = [
     "Failure", "ErrorMappingNotLoaded", "MissingDetail", "ErrorFieldUnknown", "RethrowOutsideHandler", "ScopeAborted",
     "UnsupportedRaise", "TryBlock", "Guard", "Message", "SourceErrors", "Rendered", "SparkFailures", "Classified",
     "recover", "forced_recoveries", "Report", "ForcedRecovery",
-    "ClearedTransaction", "cleared_transactions", "create_state_table", "state_table_ddl",
+    "ClearancePreview", "ClearedTransaction", "cleared_transactions", "create_state_table", "state_table_ddl",
 ]

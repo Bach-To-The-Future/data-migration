@@ -130,11 +130,13 @@ class VersionVacuumed(SupportLibraryError):
             f"Cannot restore {table} to version {version}: VACUUM removed files that version needs. The transaction is "
             f"marked for manual reconciliation in the state table, and nothing was restored. {detail}".strip())
         self.table, self.version = table, version
+        self.restored: list[str] = []        # tables already restored when it was found
 
 
 class RecoveryRefused(SupportLibraryError):
     """A forced recovery named a run that holds no live lease, or did not confirm that the run may be mid-write; or a
-    clearance named a run that is live or has nothing flagged, or did not say who reconciled its tables."""
+    clearance named a run that is live or has nothing flagged, gave a token without a name or a name without a token, or
+    gave a token that no longer matches the run's tables."""
 
 
 class LeaseLost(SupportLibraryError):

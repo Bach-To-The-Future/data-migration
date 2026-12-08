@@ -75,7 +75,7 @@ def check_restorable(spark, table: str, to_version: int, mine: str) -> None:
         raise RestoreRefused(table, to_version, foreign)
     missing = missing_files(spark, table, to_version)
     if missing:
-        raise VersionVacuumed(table, to_version, f"Missing: {', '.join(missing[:3])}.")
+        raise VersionVacuumed(table, to_version, f"Missing: {', '.join(sorted(missing)[:3])}.")
 
 
 def missing_files(spark, table: str, to_version: int) -> list[str]:
