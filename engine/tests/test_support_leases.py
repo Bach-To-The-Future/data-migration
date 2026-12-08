@@ -7,6 +7,7 @@ import pytest
 from delta import DeltaTable
 
 import migrt_spark as lib
+from migrt_spark.state import StateTable
 from support_harness import C
 
 pytestmark = pytest.mark.slow
@@ -29,8 +30,14 @@ def tables(duo):
     setup.close()
 
 
+def state_rows(duo, where):
+    """Rows of the state table, read as the library reads them: a live session's heartbeat commits to the table meanwhile,
+    so a plain read can meet a dropped block too."""
+    return StateTable(duo.spark, duo.state_table, duo.clock).rows(where)
+
+
 def leases(duo):
-    return {r.key: (r.job, r.run) for r in duo.spark.table(duo.state_table).where("kind = 'lease'").collect()}
+    return {r.key: (r.job, r.run) for r in state_rows(duo, "kind = 'lease'")}
 
 
 def crashed_mid_transaction(duo, job="nightly", run="r1"):
@@ -71,9 +78,9 @@ def test_a_heartbeat_on_a_background_thread_keeps_the_lease_live_while_the_job_i
     expiry = 6.0                                              # real time here: the heartbeat is what is being tested
     ss = duo.session(job="nightly", run="r1", config=config(duo, lease_expiry_seconds=expiry))
     ss.update(duo.target("T1"), set={"V": 1})
-    first = duo.spark.table(duo.state_table).where("kind = 'lease'").collect()[0].heartbeat
+    first = state_rows(duo, "kind = 'lease'")[0].heartbeat
     time.sleep(expiry + 2 * HEARTBEAT)                        # the job does nothing for longer than the expiry
-    last = duo.spark.table(duo.state_table).where("kind = 'lease'").collect()[0].heartbeat
+    last = state_rows(duo, "kind = 'lease'")[0].heartbeat
     assert last > first
     other = duo.session(job="other", run="r2", config=config(duo, lease_expiry_seconds=expiry))
     with pytest.raises(lib.LeaseHeld):
@@ -137,8 +144,7 @@ def test_an_expired_lease_is_taken_over_after_recovering_the_crashed_runs_transa
     duo.clock.skip(EXPIRY + 1)
     other.update(duo.target("T1"), set={"V": 7}, where="Id = 1")
     assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 7), (2, 20)]        # the crashed transaction was undone first
-    state = duo.spark.table(duo.state_table)
-    assert state.where("kind IN ('tx', 'scratch')").count() == 0
+    assert state_rows(duo, "kind IN ('tx', 'scratch')") == []
     assert leases(duo) == {duo.target("T1"): ("other", "r2")}
     assert not [t for t in duo.spark.catalog.listTables(duo.schema) if "r1" in t.name]
 
@@ -154,7 +160,7 @@ def test_a_recovery_that_a_restore_refuses_stops_only_writers_of_that_table_and_
     other.update(duo.target("T2"), set={"V": 5})                              # a table the crashed run never touched
     with pytest.raises(lib.RestoreRefused, match=duo.target("T1")):
         other.update(duo.target("T1"), set={"V": 7})                          # the table needing a person
-    assert {r.status for r in duo.spark.table(duo.state_table).where("kind = 'tx'").collect()} == {"needs manual reconciliation"}
+    assert {r.status for r in state_rows(duo, "kind = 'tx'")} == {"needs manual reconciliation"}
 
 
 def test_a_start_up_recovery_leaves_alone_everything_under_a_live_lease_and_recovers_what_has_expired(duo):
@@ -162,11 +168,11 @@ def test_a_start_up_recovery_leaves_alone_everything_under_a_live_lease_and_reco
     crashed_mid_transaction(duo)
     other = duo.session(job="other", run="r2", config=config(duo))           # its start-up recovery runs here
     assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0)]        # the lease is live: nothing was touched
-    assert duo.spark.table(duo.state_table).where("kind = 'tx'").count() == 1
+    assert len(state_rows(duo, "kind = 'tx'")) == 1
     duo.clock.skip(EXPIRY + 1)
     again = duo.session(job="third", run="r3", config=config(duo))           # now it has expired
     assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 10), (2, 20)]
-    assert duo.spark.table(duo.state_table).where("kind IN ('tx', 'scratch', 'lease')").count() == 0
+    assert state_rows(duo, "kind IN ('tx', 'scratch', 'lease')") == []
     assert other is not again
 
 
@@ -242,27 +248,32 @@ def test_forcing_recovery_of_a_live_lease_needs_the_holders_run_and_is_recorded(
             live.update(duo.target("T1"), set={"V": 5})
 
 
-def drop_blocks(monkeypatch, duo, operation, thread, times=None):
+DROPPED = 15530                                  # the cached block's RDD in the error these tests raise
+
+
+def drop_blocks(monkeypatch, duo, operation, thread, times=None, after=False):
     """Make the state table's reads or writes on one thread fail as when Spark drops a cached block that a task is reading:
-    the error is Spark's own, from releasing a block that is gone. It fails the first `times` calls, or every call, and
-    returns the list it adds to each time it does."""
+    the error is Spark's own, from releasing a block that is gone. It fails the first `times` calls, or every call, before
+    the call does anything or `after` it has done it, and returns the list it adds to each time it fails."""
     jvm = duo.spark._jvm
     owner, method = {"write": (DeltaTable, "update"), "read": (type(duo.spark.range(1)), "collect")}[operation]
     original, failed = getattr(owner, method), []
 
     def faulty(*args, **kwargs):
-        if threading.current_thread().name == thread and (times is None or len(failed) < times):
-            failed.append(operation)
-            jvm.org.apache.spark.SparkEnv.get().blockManager().releaseLock(
-                jvm.org.apache.spark.storage.RDDBlockId(15530, 0), jvm.scala.Option.apply(None))
-        return original(*args, **kwargs)
+        if threading.current_thread().name != thread or (times is not None and len(failed) >= times):
+            return original(*args, **kwargs)
+        if after:
+            original(*args, **kwargs)
+        failed.append(operation)
+        jvm.org.apache.spark.SparkEnv.get().blockManager().releaseLock(
+            jvm.org.apache.spark.storage.RDDBlockId(DROPPED, 0), jvm.scala.Option.apply(None))
 
     monkeypatch.setattr(owner, method, faulty)
     return failed
 
 
 def heartbeat_of(duo, run):
-    return duo.spark.table(duo.state_table).where(f"kind = 'lease' AND run = '{run}'").collect()[0].heartbeat
+    return state_rows(duo, f"kind = 'lease' AND run = '{run}'")[0].heartbeat
 
 
 def wait_until(condition, seconds=60.0):
@@ -296,6 +307,17 @@ def test_a_write_whose_lease_read_meets_a_dropped_block_goes_through(duo, monkey
     assert leases(duo) == {duo.target("T1"): ("nightly", "r1")}
 
 
+def test_a_counter_write_that_commits_and_then_meets_a_dropped_block_reserves_no_value_twice(duo, monkeypatch):
+    duo.table("Seq", [C("Id", "int", nullable=False, identity=(1, 1)), C("V", "int")])
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    ss.insert_values(duo.target("Seq"), [{"V": 10}])                  # the counter now exists
+    failed = drop_blocks(monkeypatch, duo, "write", thread=threading.current_thread().name, times=1, after=True)
+    ss.insert_values(duo.target("Seq"), [{"V": 20}])
+    assert failed
+    assert duo.delta_rows("Seq", ["Id", "V"], "Id") == [(1, 10), (2, 20)]
+    assert ss.ident_current(duo.target("Seq")) == 2
+
+
 def test_a_heartbeat_that_keeps_meeting_a_dropped_block_still_ends_the_run_in_lease_lost(duo, monkeypatch):
     tables(duo)
     ss = duo.session(job="nightly", run="r1", config=config(duo))
@@ -310,5 +332,5 @@ def test_a_heartbeat_that_keeps_meeting_a_dropped_block_still_ends_the_run_in_le
         return False
 
     wait_until(refused)                                              # it is not retried for ever
-    with pytest.raises(lib.LeaseLost, match="Block rdd_15530_0 does not exist"):
+    with pytest.raises(lib.LeaseLost, match=f"Block rdd_{DROPPED}_0 does not exist"):
         ss.close()
