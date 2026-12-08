@@ -1,6 +1,7 @@
-"""The few things done to Delta tables directly: versions, commit history, restore, and retrying a commit that lost a race."""
+"""The few things done to Delta tables directly: versions, commit history, restore, and retrying what lost a race."""
 from __future__ import annotations
 
+import re
 import time
 from typing import Callable, TypeVar
 
@@ -23,13 +24,19 @@ def is_conflict(exc: BaseException) -> bool:
                                          "ProtocolChanged", "ConcurrentWrite", "DELTA_CONCURRENT"))
 
 
-def retrying(fn: Callable[[], T], attempts: int = 12) -> T:
-    """Run a Delta commit again when another committer got in first."""
+def is_dropped_block(exc: BaseException) -> bool:
+    """Spark's own race: a task that reads a cached block while it is being unpersisted fails with this. Delta unpersists a
+    table's cached state when a newer version of the table is installed, so it takes two threads using one table."""
+    return re.search(r"Block rdd_\d+_\d+ does not exist", str(exc)) is not None
+
+
+def retrying(fn: Callable[[], T], attempts: int = 12, lost_race: Callable[[BaseException], bool] = is_conflict) -> T:
+    """Run it again when it lost a race: by default, a Delta commit when another committer got in first."""
     for attempt in range(attempts):
         try:
             return fn()
         except Exception as exc:
-            if not is_conflict(exc) or attempt == attempts - 1:
+            if not lost_race(exc) or attempt == attempts - 1:
                 raise
             time.sleep(0.05 * (attempt + 1))
     raise AssertionError("unreachable")
