@@ -14,7 +14,7 @@ One row is a fact about a run or a counter:
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, TypeVar
 
 from delta import DeltaTable
 from pyspark.sql import Row, SparkSession
@@ -22,11 +22,12 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import DoubleType, LongType, StringType, StructField, StructType
 
 from .config import STATE_SCHEMA_VERSION
-from .deltaops import retrying
+from .deltaops import is_conflict, is_dropped_block, retrying
 
 COLUMNS = [("kind", "STRING"), ("key", "STRING"), ("job", "STRING"), ("run", "STRING"), ("value", "BIGINT"),
            ("heartbeat", "TIMESTAMP"), ("status", "STRING"), ("detail", "STRING"), ("updated", "TIMESTAMP")]
 LIVENESS_KINDS = ("lease", "tx", "scratch")
+T = TypeVar("T")
 
 
 def state_table_ddl(name: str) -> str:
@@ -54,6 +55,13 @@ _SCHEMA = StructType([StructField(n, t, True) for n, t in (
     ("hb", DoubleType()), ("status", StringType()), ("detail", StringType()), ("now", DoubleType()))])
 
 
+def _again(fn: Callable[[], T]) -> T:
+    """Run a read or write of the state table again when it lost a race. A job's thread and its heartbeat use the table at
+    once, so either can meet a commit conflict or a dropped block. Every operation here leaves the same rows when run twice,
+    which a write to a user table need not, so only the state table is retried after a dropped block."""
+    return retrying(fn, lost_race=lambda exc: is_conflict(exc) or is_dropped_block(exc))
+
+
 class StateTable:
     def __init__(self, spark: SparkSession, name: str, clock):
         self.spark, self.name, self.clock = spark, name, clock
@@ -63,8 +71,8 @@ class StateTable:
 
     def rows(self, where: str = "true") -> list[Row]:
         """Rows matching a predicate, with `hb`, the heartbeat as seconds since the epoch."""
-        df = self.spark.table(self.name).where(where)
-        return df.selectExpr("*", "cast(heartbeat as double) as hb").collect()
+        return _again(lambda: self.spark.table(self.name).where(where)
+                      .selectExpr("*", "cast(heartbeat as double) as hb").collect())
 
     def get(self, kind: str, key: str) -> Row | None:
         found = self.rows(f"kind = {lit(kind)} AND key = {lit(key)}")
@@ -84,7 +92,7 @@ class StateTable:
             src = self._source(kind, key, job, run, value, heartbeat, status, detail)
             (self._table().alias("t").merge(src.alias("s"), "t.kind = s.kind AND t.key = s.key")
              .whenMatchedUpdateAll().whenNotMatchedInsertAll().execute())
-        retrying(go)
+        _again(go)
 
     def insert_if_absent(self, kind: str, key: str, **fields: Any) -> None:
         def go():
@@ -92,14 +100,14 @@ class StateTable:
                                fields.get("heartbeat"), fields.get("status"), fields.get("detail"))
             (self._table().alias("t").merge(src.alias("s"), "t.kind = s.kind AND t.key = s.key")
              .whenNotMatchedInsertAll().execute())
-        retrying(go)
+        _again(go)
 
     def update(self, where: str, **assignments: Any) -> None:
         """Set columns, each to a SQL expression, on the rows matching `where`."""
-        retrying(lambda: self._table().update(where, assignments))
+        _again(lambda: self._table().update(where, assignments))
 
     def delete(self, where: str) -> None:
-        retrying(lambda: self._table().delete(where))
+        _again(lambda: self._table().delete(where))
 
     def beat(self, run: str, now: float) -> None:
         kinds = ", ".join(lit(k) for k in LIVENESS_KINDS)
