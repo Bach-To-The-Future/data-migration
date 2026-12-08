@@ -132,7 +132,7 @@ class VersionVacuumed(SupportLibraryError):
 
 
 class RecoveryRefused(SupportLibraryError):
-    """A forced recovery named a run that holds no live lease."""
+    """A forced recovery named a run that holds no live lease, or did not confirm that the run may be mid-write."""
 
 
 class LeaseLost(SupportLibraryError):
