@@ -57,3 +57,13 @@ The cost of the first: a restart after a crash can wait up to the expiry, 10 min
 **Same-job restarts wait** (finding A20, replacing the 25 October decision for the same job). A run of the same job restarted within the expiry waits, by default, for the lease to expire, polling up to a bounded timeout, instead of failing at once, because Databricks retries jobs within minutes. A different job finding a live lease still fails at once. The deployment steps state the required retry settings.
 
 Decided by the owner on [the architecture review](https://github.com/Bach-To-The-Future/data-migration/issues/35#issuecomment-6707883287).
+
+## Amendment, 8 December 2026: a failed heartbeat is retried until the lease expires
+
+A single failed heartbeat ended the run in `LeaseLost`, although its lease was still live. A passing fault, of Spark or of storage, failed a delivered job that had lost nothing ([#179](https://github.com/Bach-To-The-Future/data-migration/issues/179) was one).
+
+**A failed heartbeat is tried again until the lease's expiry,** counted from the last one that succeeded. The run ends in `LeaseLost` only if the lease has actually expired, or another holder took it; a forced recovery that removed the lease counts as taking it.
+
+The cost: while its heartbeat fails, a run goes on writing and cannot see a forced recovery of its lease until a beat succeeds. Before, it stopped at the first failure. A forced recovery is an operator's explicit act, naming the run.
+
+Decided by the owner; built by [#184](https://github.com/Bach-To-The-Future/data-migration/issues/184).

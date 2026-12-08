@@ -23,7 +23,7 @@ Issues and specs live in this repo's GitHub Issues, managed with the `gh` CLI. S
 
 ### Triage labels
 
-The five canonical triage roles use their default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Of the five canonical triage roles, `ready-for-agent`, `ready-for-human` and `wontfix` are labels; `needs-triage` and `needs-info` are shown by having none. See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
