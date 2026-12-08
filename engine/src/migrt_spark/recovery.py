@@ -7,6 +7,7 @@ recovery names that run and confirms it, and a forced recovery is recorded in th
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import time
 import warnings
@@ -32,6 +33,14 @@ class ClearedTransaction:
     at: float
 
 
+@dataclasses.dataclass(frozen=True)
+class ClearancePreview:
+    """What a person is shown of a flagged run before clearing it, and the token that confirms having seen it."""
+    run: str
+    token: str
+    tables: list[str]
+
+
 @dataclasses.dataclass
 class Report:
     recovered: list[str] = dataclasses.field(default_factory=list)           # runs whose leftovers were undone
@@ -43,6 +52,7 @@ class Report:
     refused: list[str] = dataclasses.field(default_factory=list)             # why, for each refusal
     cleared: list[ClearedTransaction] = dataclasses.field(default_factory=list)  # every manual clearance on record
     blocked: list[str] = dataclasses.field(default_factory=list)             # runs left alone, sharing a refused run's table
+    awaiting_confirmation: ClearancePreview | None = None                    # a clearance still to be confirmed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -95,11 +105,10 @@ def drop_leftovers(spark: SparkSession, state: StateTable, run: str, rows: list[
 
 
 def recover_run(spark: SparkSession, state: StateTable, run: str, rows: list[Row], report: Report,
-                refused: dict[str, tuple[set[str], Exception]], held: dict[str, str] | None = None) -> None:
+                refused: dict[str, tuple[set[str], Exception]]) -> None:
     """Undo one run's leftovers. If a restore is refused, that transaction's entries and the leases on its tables stay,
     flagged, and the error is raised: nobody writes to those tables until a retry succeeds or a person has cleared them.
-    A transaction on a table another run has in `refused` is not restored either; this run's own refusals are added to it.
-    `held` receives the refusal of each transaction not restored."""
+    A transaction on a table another run has in `refused` is not restored either; this run's own refusals are added to it."""
     job = rows[0]["job"]
     transactions: dict[str, dict[str, int]] = defaultdict(dict)
     ids: dict[str, dict[str, str | None]] = defaultdict(dict)
@@ -129,8 +138,6 @@ def recover_run(spark: SparkSession, state: StateTable, run: str, rows: list[Row
                 if own:
                     raise next(iter(own.values()))
                 waiting.append(why)
-                if held is not None:
-                    held[tx_id] = str(why)
                 continue
             report.restored += restore_all(spark, versions, deltaops.marker(job, run), ids[tx_id])
         except (RestoreRefused, VersionVacuumed) as exc:
@@ -139,8 +146,8 @@ def recover_run(spark: SparkSession, state: StateTable, run: str, rows: list[Row
             report.refused.append(str(exc))
             refusals.append(exc)
             refused.setdefault(run, (set(), exc))[0].update(versions)
-            if held is not None:
-                held[tx_id] = str(exc)
+            if isinstance(exc, VersionVacuumed):
+                report.restored += exc.restored             # found late, after these were restored
         else:
             state.delete(mine)
     if blocker is not None:
@@ -294,7 +301,8 @@ def start_up(spark: SparkSession, state: StateTable, config: Config, job: str, m
 
 def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config: Config = Config(),
             force_holder_run: str | None = None, confirm_mid_write_of: str | None = None,
-            clear_flagged_run: str | None = None, tables_reconciled_by: str | None = None) -> Report:
+            clear_flagged_run: str | None = None, tables_reconciled_by: str | None = None,
+            clearance_token: str | None = None) -> Report:
     """The recovery command. By default it touches only runs that are no longer live.
 
     Forcing recovery of a live run needs the holder's run named (`force_holder_run`) and named again as a confirmation
@@ -306,11 +314,19 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
     A run whose restore is refused is listed in the report. A run that shares a table with it is left alone and listed as
     blocked, as is a run with a transaction left unrestored for that reason; the others are still recovered.
 
-    To end such a flag, name the run in `clear_flagged_run`: its restore is retried, and if it is still refused the error
-    lists the tables. Reconcile them by hand, then say who did in `tables_reconciled_by`. With that name no table of the run
+    To end such a flag, name the run in `clear_flagged_run`: its restore is retried. If it is still refused, the command
+    goes on to recover the other runs as above, warns, and the report's `awaiting_confirmation` lists the tables and gives
+    a token. Reconcile them by hand, then call again with `clear_flagged_run`, that token in `clearance_token` and who did
+    it in `tables_reconciled_by`; both or neither must be given. The token is refused if a table shown has since had a
+    commit, been dropped or created again, or the reason it is not restored has changed: call again without it. With the token and the name no table of the run
     is restored, even one that could be now: its entries and leases are removed, its scratch tables dropped, and the
     clearance is recorded and shown in every later report. The cleared run holds nothing back, so the same command recovers
     the runs that only it held back."""
+    named = bool((tables_reconciled_by or "").strip())                        # a blank name is no name
+    if named or clearance_token is not None:
+        if not named or clearance_token is None or clear_flagged_run is None:
+            raise RecoveryRefused("Confirming a clearance takes clear_flagged_run, clearance_token and a name in "
+                                  "tables_reconciled_by together. To get a token, call with clear_flagged_run alone.")
     state = StateTable(spark, state_table, config.clock)
     now = config.clock()
     grouped = entries_by_run(state)
@@ -326,17 +342,19 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
                                   f"confirm_mid_write_of={force_holder_run!r}.")
         warnings.warn(warning, stacklevel=2)
     report = Report()
-    confirmed = (tables_reconciled_by or "").strip()
-    if clear_flagged_run is not None and confirmed:      # before anything is checked: the cleared run holds nothing back
-        _clear_confirmed(spark, state, config, clear_flagged_run, grouped.pop(clear_flagged_run, []),
+    if clear_flagged_run is not None and clearance_token is not None:  # before any check: a cleared run holds nothing back
+        _clear_confirmed(spark, state, config, clear_flagged_run, grouped.pop(clear_flagged_run, []), clearance_token,
                          str(tables_reconciled_by), job, run, report)
     pending = {r: rows for r, rows in grouped.items() if r != run and (r not in live or r == force_holder_run)}
     refused = refusals_found(spark, grouped, pending)
-    if clear_flagged_run is not None and not confirmed:  # first, so that a refusal here leaves everything as it was
+    still_refused, restored_by_retry = False, []
+    if clear_flagged_run is not None and clearance_token is None:  # first, so that a refusal holds back what shares its tables
         blocked_by = held_back(pending, refused).get(clear_flagged_run)
-        pending.pop(clear_flagged_run, None)
-        _retry_flagged(spark, state, config, clear_flagged_run, grouped.pop(clear_flagged_run, []), blocked_by, refused,
-                       report)
+        still_refused = not _retry_flagged(spark, state, config, clear_flagged_run, grouped.pop(clear_flagged_run, []),
+                                           blocked_by, refused, report)
+        restored_by_retry = list(report.restored)
+        if not still_refused:
+            del pending[clear_flagged_run]
     for other in in_order(grouped, refused):
         rows = grouped[other]
         if other == run:
@@ -359,6 +377,12 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
             state.put("forced", f"{now}|{other}", job=holder_job, run=other, status="forced",
                       detail=json.dumps({"by_job": job, "by_run": run, "at": now}))
     report.cleared = cleared_transactions(spark, state_table)
+    if clear_flagged_run is not None and still_refused:     # last, so that the token fits the state this call leaves
+        preview = report.awaiting_confirmation = _preview(spark, state, clear_flagged_run)
+        done = f" Restored before the refusal: {', '.join(restored_by_retry)}." if restored_by_retry else ""
+        warnings.warn(f"Run {preview.run!r} still cannot be restored.{done} Reconcile these tables by hand, then confirm "
+                      f"with clear_flagged_run={preview.run!r}, clearance_token={preview.token!r} and your name in "
+                      f"tables_reconciled_by:\n" + "\n".join(preview.tables), stacklevel=2)
     return report
 
 
@@ -369,10 +393,52 @@ def _check_clearable(config: Config, holder: str, rows: list[Row]) -> None:
         raise RecoveryRefused(f"Run {holder!r} is still live: its flagged transaction can be cleared once it has ended.")
 
 
-def _clear_confirmed(spark: SparkSession, state: StateTable, config: Config, holder: str, rows: list[Row],
+def _table_now(spark: SparkSession, table: str) -> tuple[str | None, int | None]:
+    """A table's identity and current version; neither if there is no such table."""
+    found = deltaops.table_id(spark, table)
+    return found, deltaops.version(spark, table) if found else None
+
+
+def _preview(spark: SparkSession, state: StateTable, holder: str) -> ClearancePreview:
+    """What a person is shown of a flagged run. It depends only on the state table and the tables, so that the token fits
+    for as long as what it shows does."""
+    grouped = {run: sorted(rows, key=lambda r: r["key"]) for run, rows in entries_by_run(state).items()}
+    rows = [r for r in grouped[holder] if r["kind"] == "tx"]
+    flagged = refusals_found(spark, {run: found for run, found in grouped.items() if run != holder}, {})
+    blocked = held_back(grouped, flagged).get(holder)
+    own: dict[str, str] = {}                    # row key -> its table's own refusal
+    first: dict[str, str] = {}                  # transaction -> the first of those
+    for r in rows:
+        tx_id, table = r["key"].split("|", 1)
+        try:
+            check_table(spark, table, int(r["value"]), deltaops.marker(r["job"], holder), r["detail"])
+        except (RestoreRefused, VersionVacuumed) as exc:
+            own[r["key"]] = str(exc)
+            first.setdefault(tx_id, str(exc))
+    lines, shown = [], []
+    for r in rows:
+        tx_id, table = r["key"].split("|", 1)
+        found, current = _table_now(spark, table)
+        why = own.get(r["key"])
+        if why is None:
+            held = first.get(tx_id) or (str(blocked[1]) if blocked else None)
+            why = f"held back by this refusal: {held}" if held else "its transaction was not restored"
+        others = [repr(run) for run, (tables, _) in sorted(flagged.items()) if table in tables]
+        if others:
+            why += f" [also flagged on this table by run {', '.join(others)}]"
+        lines.append(f"{table}: start version {int(r['value'])}, current version "
+                     f"{'none (no such table)' if current is None else current}: {why}")
+        shown.append((r["key"], found, lines[-1]))
+    return ClearancePreview(holder, hashlib.sha256(json.dumps([holder, shown]).encode()).hexdigest(), lines)
+
+
+def _clear_confirmed(spark: SparkSession, state: StateTable, config: Config, holder: str, rows: list[Row], token: str,
                      confirmed_by: str, job: str, run: str, report: Report) -> None:
     """A person has reconciled the tables: record each transaction and remove the run's entries, restoring nothing."""
     _check_clearable(config, holder, rows)
+    if token != _preview(spark, state, holder).token:
+        raise RecoveryRefused(f"The token does not match the tables of run {holder!r} as they are now. Call again with "
+                              f"clear_flagged_run={holder!r} and no token to see them. Nothing was restored or removed.")
     now = config.clock()
     holder_job = rows[0]["job"]
     reasons: dict[str, str] = {}
@@ -391,34 +457,16 @@ def _clear_confirmed(spark: SparkSession, state: StateTable, config: Config, hol
 
 def _retry_flagged(spark: SparkSession, state: StateTable, config: Config, holder: str, rows: list[Row],
                    blocked_by: tuple[str, Exception] | None, refused: dict[str, tuple[set[str], Exception]],
-                   report: Report) -> None:
-    """A clearance nobody has confirmed: retry the restore, and if it is still refused say what a person has to reconcile."""
+                   report: Report) -> bool:
+    """A clearance nobody has confirmed: retry the restore, and say whether it succeeded."""
     _check_clearable(config, holder, rows)
-    holder_job = rows[0]["job"]
-    attempt, held = Report(), {}
+    if blocked_by is not None:                  # held back by another run's refusal: not to be restored either
+        return False
     try:
-        if blocked_by is not None:              # held back by another run's refusal: not to be restored either
-            held = {r["key"].split("|", 1)[0]: str(blocked_by[1]) for r in rows if r["kind"] == "tx"}
-            raise blocked_by[1]
-        recover_run(spark, state, holder, rows, attempt, refused, held)
+        recover_run(spark, state, holder, rows, report, refused)
     except (RestoreRefused, VersionVacuumed):
-        lines = []
-        for r in sorted(state.rows(f"kind = 'tx' AND run = {lit(holder)}"), key=lambda r: r["key"]):
-            tx_id, table = r["key"].split("|", 1)
-            start = int(r["value"])
-            try:
-                check_table(spark, table, start, deltaops.marker(holder_job, holder), r["detail"])
-                why = f"held back by this refusal: {held[tx_id]}"
-            except (RestoreRefused, VersionVacuumed) as own:
-                why = str(own)
-            current = deltaops.version(spark, table) if deltaops.table_id(spark, table) else "none (no such table)"
-            lines.append(f"{table}: start version {start}, current version {current}: {why}")
-        done = f" Restored before the refusal: {', '.join(attempt.restored)}." if attempt.restored else ""
-        raise RecoveryRefused(f"Run {holder!r} still cannot be restored.{done} Reconcile these tables by hand, then say who "
-                              f"did with tables_reconciled_by:\n" + "\n".join(lines))
-    report.restored += attempt.restored
-    report.dropped += attempt.dropped
-    report.recovered += attempt.recovered
+        return False
+    return True
 
 
 def forced_recoveries(spark: SparkSession, state_table: str) -> list[ForcedRecovery]:

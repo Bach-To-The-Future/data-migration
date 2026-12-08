@@ -43,6 +43,7 @@ def restore_all(spark, versions: dict[str, int], mine: str, ids: dict[str, str |
         try:
             deltaops.restore(spark, table, to)
         except VersionVacuumed as exc:
+            exc.restored = done
             if done:                  # the up-front check could not run here, so this is found late: say what was done
                 exc.args = (f"{exc.args[0]} Already restored before it was found: {', '.join(done)}.",)
             raise
