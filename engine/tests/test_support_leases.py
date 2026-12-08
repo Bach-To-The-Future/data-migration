@@ -776,7 +776,9 @@ def test_7a_a_transaction_on_a_table_another_run_flagged_is_never_restored_even_
               heartbeat=duo.clock(), status=FLAGGED)
     b_t1 = sorted((r.key, r.value) for r in state_rows(duo, f"run = 'r2' AND key LIKE '%|{duo.target('T1')}'"))
     duo.clock.skip(EXPIRY + 1)
-    quietly(lambda: lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo)))
+    report = quietly(lambda: lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd",
+                                         config=config(duo)))
+    assert report.blocked == ["r2: blocked by r1"]                            # C: listed although refused itself too
     assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 0), (2, 0)]        # B's T1 transaction was not restored
     assert sorted((r.key, r.value) for r in state_rows(duo, f"run = 'r2' AND key LIKE '%|{duo.target('T1')}'")) == b_t1
 
@@ -859,3 +861,60 @@ def test_8_opening_a_session_with_a_run_id_that_has_a_flagged_transaction_is_ref
     with pytest.raises(ValueError, match="run-7f3a"):
         quietly(lambda: duo.session(job="nightly", run="run-7f3a", config=config(duo)))
     assert every() == before
+
+
+@pytest.mark.parametrize("case", ["partly-restorable", "fully-restorable"])
+def test_A_a_confirmed_clearance_restores_nothing_and_keeps_a_record_per_transaction(duo, monkeypatch, case):
+    tables(duo)
+    if case == "partly-restorable":
+        ss = duo.session(job="nightly", run="r1", config=config(duo))
+        tx = ss.transaction()
+        tx.__enter__()
+        ss.update(duo.target("T2"), set={"V": 0})
+        ss.update(duo.target("T1"), set={"V": 0})
+        ss.abandon()
+        split_transaction(duo, "r1", {duo.target("T2"): "r1-1", duo.target("T1"): "r1-2"})
+        state = StateTable(duo.spark, duo.state_table, duo.clock)
+        row = state_rows(duo, f"run = 'r1' AND key = 'r1-2|{duo.target('T1')}'")[0]
+        state.put("tx", row.key, job=row.job, run=row.run, value=row.value, heartbeat=row.hb, status=FLAGGED)
+        duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")      # T1's restore is refused; T2's would succeed
+        duo.clock.skip(EXPIRY + 1)
+        expected = {"T1": [(1, 0), (2, 0), (9, 90)], "T2": [(1, 0)]}
+        transactions = 2
+    else:
+        refused_close(duo, monkeypatch, "vacuumed", also_in_tx=True)
+        monkeypatch.undo()                                                    # now both would restore
+        expected = {"T1": [(1, 0), (2, 0)], "T2": [(1, 0)]}
+        transactions = 1
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                         clear_flagged_run="r1", tables_reconciled_by="Dana from data ops")
+    for name, rows in expected.items():
+        assert duo.delta_rows(name, ["Id", "V"], "Id") == rows                # nothing restored
+    assert not {duo.target("T1"), duo.target("T2")} & set(report.restored)
+    assert state_rows(duo, "run = 'r1' AND kind IN ('tx', 'lease')") == []
+    recorded = lib.cleared_transactions(duo.spark.newSession(), duo.state_table)
+    assert len(recorded) == transactions and report.cleared == recorded
+    assert {(c.holder_run, c.confirmed_by) for c in recorded} == {("r1", "Dana from data ops")}
+    if case == "partly-restorable":
+        assert any(duo.target("T1") in c.reason and "not made by this job run" in c.reason for c in recorded)
+
+
+def test_B_a_confirmed_clearance_frees_in_the_same_call_a_run_it_alone_held_back(duo):
+    tables(duo)
+    crashed_in_tx(duo, "b", "r2", "T2")                                       # held back only by r1, below
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
+    tx = ss.transaction()
+    tx.__enter__()
+    ss.update(duo.target("T1"), set={"V": 0})
+    duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (9, 90)")
+    with pytest.raises(lib.RestoreRefused):
+        ss.close()                                                            # r1 flagged on T1
+    state, old = make_dead(duo, "r2")
+    state.put("tx", f"r2-7|{duo.target('T1')}", job="b", run="r2", value=version_of(duo, "T1"), heartbeat=old,
+              status="open")                                                  # r2 shares T1
+    report = lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo),
+                         clear_flagged_run="r1", tables_reconciled_by="Dana from data ops")
+    assert report.blocked == []
+    assert "r2" in report.recovered
+    assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 10)]               # r2 restored by that same call
+    assert state_rows(duo, "run IN ('r1', 'r2') AND kind IN ('tx', 'lease', 'scratch')") == []
