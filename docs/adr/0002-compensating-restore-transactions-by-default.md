@@ -50,3 +50,11 @@ The mark was erased when the run that met the refusal ended, and nothing could e
 The cost: until someone clears it, a refused transaction stops every writer of its tables, and every run held back by it.
 
 Decided by the owner: the two ends, what the command shows, the cleared record and holding back runs that share a table. The rest was settled when it was built.
+
+## Amendment, 9 December 2026: clearing takes two steps
+
+A name was enough to clear a flagged transaction, so a first call could clear tables nobody had been shown. Now the first call, told only the run, shows the tables and returns a token derived from what it showed. Clearing takes that token and the name. A token that no longer matches, because something shown has since changed (a table's version or existence, why it is not restored, or another run's flag on it), is refused, and the command is run again to see the tables as they are now. The first call recovers the other runs as it would without a clearance.
+
+The cost: a person who reconciles after the first call has to run it again before confirming.
+
+Decided by the owner.
