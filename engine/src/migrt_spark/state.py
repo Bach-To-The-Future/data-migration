@@ -7,6 +7,7 @@ One row is a fact about a run or a counter:
   kind          key                         job, run          value               heartbeat  status
   identity      the table                   last writer       the last value      -          -
   rowversion    the database                last writer       the last value      -          -
+  sequence      the sequence's full name    last writer       the last value      -          -
   lease         the table                   the holder        -                   yes        -
   tx            <transaction>|<table>       the owner         the start version   yes        open / needs manual reconciliation
   scratch       <schema>|<name prefix>      the owner         -                   yes        -
@@ -17,6 +18,7 @@ The detail of a `tx` row is the table's Delta id, so a table dropped and created
 """
 from __future__ import annotations
 
+import uuid
 from typing import Any, Callable, TypeVar
 
 from delta import DeltaTable
@@ -121,21 +123,34 @@ class StateTable:
 
     def advance(self, kind: str, key: str, count: int, step: int, initial: int, job: str, run: str) -> int:
         """Reserve `count` values: move the counter by `count * step` and return the value it held before. A counter that does
-        not exist yet starts from `initial`, the value before the first."""
+        not exist yet starts from `initial`, the value before the first. Atomic and never the same reservation twice, whatever
+        leases are held: one statement writes, and the draw is won only if that statement changed or inserted the row. A draw
+        that finds the counter moved (or created) since it read it draws again, a gap at worst, never a repeat. Each attempt
+        writes a token to the row's `detail`: a statement that committed but was reported as changing nothing (it was run again
+        after a failure) is recognised by its token, and its reservation is returned with no gap.
+
+        An identity counter needs nothing beyond this: it is one per table and the table's write lease keeps a second writer
+        out. The row-version counter (one per database) and a sequence counter are shared by jobs that write different tables."""
+        counter = f"kind = {lit(kind)} AND key = {lit(key)}"
         for _ in range(20):
+            token = f"{run}|{uuid.uuid4().hex}"
             row = self.get(kind, key)
             if row is None:
-                self.insert_if_absent(kind, key, job=job, run=run, value=initial + count * step)
-                again = self.get(kind, key)
-                if again is not None and again["value"] == initial + count * step and again["run"] == run:
-                    return initial
-                continue
-            old = int(row["value"])
-            new = old + count * step
-            self.update(f"kind = {lit(kind)} AND key = {lit(key)} AND value = {old}", value=str(new), job=lit(job),
-                        run=lit(run), updated=ts(self.clock()))
-            check = self.get(kind, key)
-            if check is not None and int(check["value"]) == new:
+                old = initial
+                statement = (f"MERGE INTO {self.name} t USING (SELECT {lit(kind)} AS kind, {lit(key)} AS key) s "
+                             f"ON t.kind = s.kind AND t.key = s.key WHEN NOT MATCHED THEN INSERT (kind, key, job, run, value, "
+                             f"detail, updated) VALUES (s.kind, s.key, {lit(job)}, {lit(run)}, {old + count * step}, {lit(token)}, "
+                             f"{ts(self.clock())})")
+                won_column = "num_inserted_rows"
+            else:
+                old = int(row["value"])
+                statement = (f"UPDATE {self.name} SET value = {old + count * step}, job = {lit(job)}, run = {lit(run)}, "
+                             f"detail = {lit(token)}, updated = {ts(self.clock())} WHERE {counter} AND value = {old}")
+                won_column = "num_affected_rows"
+            if _retried(lambda: self.spark.sql(statement).collect()[0][won_column]) == 1:
+                return old
+            won = self.get(kind, key)
+            if won is not None and won["detail"] == token:
                 return old
         raise RuntimeError(f"the counter {kind}:{key} kept changing under this writer: is another writer using it?")
 

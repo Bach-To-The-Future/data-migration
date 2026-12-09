@@ -269,13 +269,16 @@ DROPPED = 15530                                  # the cached block's RDD in the
 def drop_blocks(monkeypatch, duo, operation, thread, times=None, after=False):
     """Make the state table's reads or writes on one thread fail as when Spark drops a cached block that a task is reading:
     the error is Spark's own, from releasing a block that is gone. It fails the first `times` calls, or every call, before
-    the call does anything or `after` it has done it, and returns the list it adds to each time it fails."""
+    the call does anything or `after` it has done it, and returns the list it adds to each time it fails. "counter" is a
+    counter's draw, which is one UPDATE or MERGE statement run with `spark.sql`."""
     jvm = duo.spark._jvm
-    owner, method = {"write": (DeltaTable, "update"), "read": (type(duo.spark.range(1)), "collect")}[operation]
+    owner, method = {"write": (DeltaTable, "update"), "read": (type(duo.spark.range(1)), "collect"),
+                     "counter": (type(duo.spark), "sql")}[operation]
     original, failed = getattr(owner, method), []
 
     def faulty(*args, **kwargs):
-        if threading.current_thread().name != thread or (times is not None and len(failed) >= times):
+        if threading.current_thread().name != thread or (times is not None and len(failed) >= times) or (
+                operation == "counter" and not str(args[1]).lstrip().upper().startswith(("UPDATE", "MERGE"))):
             return original(*args, **kwargs)
         if after:
             original(*args, **kwargs)
@@ -326,7 +329,7 @@ def test_a_counter_write_that_commits_and_then_meets_a_dropped_block_reserves_no
     duo.table("Seq", [C("Id", "int", nullable=False, identity=(1, 1)), C("V", "int")])
     ss = duo.session(job="nightly", run="r1", config=config(duo))
     ss.insert_values(duo.target("Seq"), [{"V": 10}])                  # the counter now exists
-    failed = drop_blocks(monkeypatch, duo, "write", thread=threading.current_thread().name, times=1, after=True)
+    failed = drop_blocks(monkeypatch, duo, "counter", thread=threading.current_thread().name, times=1, after=True)
     ss.insert_values(duo.target("Seq"), [{"V": 20}])
     assert failed
     assert duo.delta_rows("Seq", ["Id", "V"], "Id") == [(1, 10), (2, 20)]

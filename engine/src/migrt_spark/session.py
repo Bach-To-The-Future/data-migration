@@ -596,6 +596,15 @@ class SessionState:
             raise CounterNotInitialised(spec.target)
         return self.state.advance("rowversion", spec.database, n, 1, 0, self.job, self.run)
 
+    def next_sequence_values(self, name: str, count: int = 1, *, start: int = 1, increment: int = 1) -> int:
+        """Draw `count` values from the sequence `name` and return the first; the rest are first + increment, and so on. The
+        counter holds the last value handed out, so a rollback never hands one out again."""
+        if count < 1:
+            raise ValueError(f"a sequence draw takes at least one value, not {count}")
+        if increment == 0:
+            raise ValueError("a sequence's increment cannot be zero")
+        return self.state.advance("sequence", name, count, increment, start - increment, self.job, self.run) + increment
+
     def transaction(self) -> Transaction:
         """BEGIN TRANSACTION, as a block: `with ss.transaction() as tx:`. Leaving it commits, an exception rolls back (an
         error that ends only the scope of a procedure leaves the transaction open: see `Transaction`)."""
