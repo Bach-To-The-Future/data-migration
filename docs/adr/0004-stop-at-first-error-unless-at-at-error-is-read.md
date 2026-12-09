@@ -39,7 +39,7 @@ Some failures belong to the platform a delivered job runs on, and SQL Server has
 - a **refused restore** ([ADR 0002](0002-compensating-restore-transactions-by-default.md), amended on 9 December 2026);
 - **contention on a counter shared beyond one table:** a draw from the row-version counter or from a sequence's counter that lost its race the configured number of times ([ADR 0021](0021-delivered-jobs-hold-a-write-lease-on-every-table-they-write.md), amended on 9 December 2026; built by [#208](https://github.com/Bach-To-The-Future/data-migration/issues/208)). It fails the job with the named counter and the number of attempts.
 
-A failure that the error mapping simply does not cover yet is not one of these: it is a gap in the mapping, and it keeps the treatment it has.
+A failure that the error mapping simply does not cover yet is not one of these. It is still an error in the statement itself, and SQL Server's equivalent would have been caught by a `CATCH`, so it stays catchable and keeps the reserved number: that is the faithful behaviour, and the gap is in the mapping. The rule is only for failures of the platform underneath, which have no equivalent at all.
 
 Not taken: mapping contention to 1205 (deadlock victim) or 1222 (lock request time-out); a catchable error that carries the reserved number.
 
