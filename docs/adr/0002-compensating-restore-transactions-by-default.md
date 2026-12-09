@@ -58,3 +58,13 @@ A name was enough to clear a flagged transaction, so a first call could clear ta
 The cost: a person who reconciles after the first call has to run it again before confirming.
 
 Decided by the owner.
+
+## Amendment, 9 December 2026: CATCH does not see a refused restore
+
+SQL Server's `CATCH` never meets a rollback that cannot happen, and a handler often rolls back and then logs. A refused restore passes through `TRY`/`CATCH` and fails the job, because a handler that carried on would act as if the rollback had happened. It is not written to the application's own error-log tables: it appears in the job's failure and in the recovery report, which is where to monitor for it.
+
+Not taken: a design that runs the rest of the handler and still fails the job.
+
+The cost: the log row the source would have written is missing.
+
+Decided by the owner.
