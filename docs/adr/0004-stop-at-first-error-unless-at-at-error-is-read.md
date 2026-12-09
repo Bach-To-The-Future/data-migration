@@ -27,3 +27,22 @@ Running the errors the corpus raises on SQL Server ([issue #46](https://github.c
 ## Amendment, 14 November 2026: a scope-ending error inside a transaction leaves it open
 
 With `XACT_ABORT` off, an error that ends the scope of a procedure (a table or column that does not exist when the statement runs, 207 and 208) does not end the transaction the procedure opened: the caller goes on inside it, `@@TRANCOUNT` is unchanged, and the caller may commit it or roll it back. The support library's `transaction()` block used to roll back on any exception, which undid work SQL Server does not undo; it now lets the error that ends only the scope pass without a rollback. With `XACT_ABORT` on the error ends the batch, and the open transaction is rolled back. A procedure called with `EXEC` that ends with a different number of open transactions than it began with makes SQL Server raise error 266 in the caller, which goes on, so `@@ERROR` after such a call is 266 and not the number of the error that ended the procedure; the library raises it too, as the error class `transaction_count_mismatch`. Decided by the owner on [the errors ticket](https://github.com/Bach-To-The-Future/data-migration/issues/46), built by [issue #85](https://github.com/Bach-To-The-Future/data-migration/issues/85) and tested against SQL Server with the same procedures in both forms a transaction can take.
+
+## Amendment, 9 December 2026: a platform failure with no SQL Server equivalent is not a SQL Server error
+
+Some failures belong to the platform a delivered job runs on, and SQL Server has nothing like them: it never has a rollback that is refused, and it never has a counter that other jobs keep winning (it takes a lock and waits). Mapping such a failure to the nearest SQL Server error would send delivered code down a branch written for what that error means on SQL Server: a handler that retries on 1205 or 1222 would retry for ever on a counter that stays contended, and one that logs and carries on would act as if the rollback or the draw had happened.
+
+**The rule:** a platform failure with no SQL Server equivalent is never mapped to a SQL Server error, and a generated `CATCH` never sees it. It passes through `TRY`/`CATCH` and fails the job, with a message that names what failed, so it appears in the job's failure and in the report. Where it carries a number at all, it is the mapping's reserved number, never another error's. The source's half of the error mapping has no entry for it.
+
+**The current cases:**
+
+- a **refused restore** ([ADR 0002](0002-compensating-restore-transactions-by-default.md), amended on 9 December 2026);
+- **contention on a counter shared beyond one table:** a draw from the row-version counter or from a sequence's counter that lost its race the configured number of times ([ADR 0021](0021-delivered-jobs-hold-a-write-lease-on-every-table-they-write.md), amended on 9 December 2026; built by [#208](https://github.com/Bach-To-The-Future/data-migration/issues/208)). It fails the job with the named counter and the number of attempts.
+
+A failure that the error mapping simply does not cover yet is not one of these: it is a gap in the mapping, and it keeps the treatment it has.
+
+Not taken: mapping contention to 1205 (deadlock victim) or 1222 (lock request time-out); a catchable error that carries the reserved number.
+
+The cost: a handler the source would have run is not run, so a job that is contended fails where the original would have waited or handled it.
+
+Decided by the owner.
