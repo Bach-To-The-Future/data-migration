@@ -275,6 +275,17 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+      # A failed shard's times are kept for diagnosis (which tests made it slow), under a name the
+      # refresh's slow-durations-* never matches, so they never reach the cache.
+      - name: Upload a failed shard's durations
+        if: steps.tests.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-shard-durations-${{ matrix.shard }}
+          path: slow-durations.json
+          if-no-files-found: warn
+          overwrite: true
+
   # Master's runs refresh the durations: what the shards measured, merged into the file plan fixed
   # (tools/ci_durations.py), saved to GitHub's Actions cache for the next run's plan. A pull
   # request's run only reads the cache, and nothing is committed or pushed. It waits for
