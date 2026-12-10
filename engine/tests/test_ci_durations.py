@@ -424,6 +424,20 @@ def test_4_each_shard_downloads_the_run_durations_balances_by_them_and_uploads_o
                 or bare(condition) in ("success()", "${{success()}}")), condition
 
 
+def test_4_a_failed_shard_uploads_what_it_measured_under_a_name_the_refresh_never_merges():
+    steps = job_steps(workflow_jobs()["slow-tests"])
+    tests = [i for i, step in enumerate(steps) if scalar(step, "id") == "tests"]
+    failed = [i for i in find_steps(steps, "actions/upload-artifact@v4")
+              if bare(given(steps[i], "name") or "") == bare("failed-shard-durations-${{ matrix.shard }}")]
+    assert len(failed) == 1, "a failed shard keeps its measurements for diagnosis"
+    assert failed[0] > tests[0]
+    condition = flat(scalar(steps[failed[0]], "if") or "")
+    assert re.search(r"steps\.tests\.(outcome|conclusion)\s*==\s*'failure'", condition), condition
+    assert given(steps[failed[0]], "path") == "slow-durations.json", steps[failed[0]]
+    # The refresh downloads slow-durations-*, which this name must never match.
+    assert not "failed-shard-durations-1".startswith("slow-durations-")
+
+
 def test_5_master_runs_merge_the_measured_durations_and_save_them_to_the_cache():
     jobs = workflow_jobs()
     assert "durations" in jobs, "a job with the id durations"
