@@ -33,8 +33,9 @@ env:
   TOOLBOX_REPOSITORY: ghcr.io/bach-to-the-future/data-migration-toolbox
 
 jobs:
-  # What the run needs to know: the toolbox image's tag (a hash of every file that goes into it)
-  # and, for a pull request, whether every change it makes is docs.
+  # What the run needs to know: the toolbox image's tag (a hash of every file that goes into it),
+  # for a pull request whether every change it makes is docs, and the slow tests' durations that
+  # balance the shards, fixed here once for the whole run.
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -69,6 +70,31 @@ jobs:
           echo "image-tag=$tag" >> "$GITHUB_OUTPUT"
           echo "docs-only=$docs_only" >> "$GITHUB_OUTPUT"
           echo "Toolbox image tag: $tag. Docs only: $docs_only."
+
+      # The newest durations master's runs saved to GitHub's Actions cache. The key is this run's
+      # own, which never exists yet, so restore-keys finds the newest saved by any earlier run.
+      - name: Restore the slow tests' durations
+        if: steps.plan.outputs.docs-only != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .durations-cache
+          key: slow-durations-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: slow-durations-
+
+      # The cached durations, or the committed seed when the cache has none (tools/ci_durations.py).
+      # Every shard is balanced by this one file, so the shards agree on the split.
+      - name: Fix this run's durations
+        if: steps.plan.outputs.docs-only != 'true'
+        run: python3 tools/ci_durations.py pick .durations-cache/durations.json engine/tests/slow_durations.json run-durations/durations.json
+
+      - name: Hand the durations to the shards
+        if: steps.plan.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-durations
+          path: run-durations/
+          if-no-files-found: error
+          overwrite: true
 
   # Finds the toolbox image in the registry, or builds and pushes it when its tag is not there yet.
   # Master's runs use the tag itself. A pull request that changes the image's inputs builds its own
@@ -206,7 +232,8 @@ jobs:
         run: sh sandbox/engine-tests.sh --not-slow
 
   # The slow tests, one shard of test modules per runner, each with its own sandbox. The shards are
-  # balanced by engine/tests/slow_durations.json; each uploads the durations it measured.
+  # balanced by the durations plan fixed for the run; each shard whose tests passed uploads the
+  # durations it measured.
   slow-tests:
     name: slow tests, shard ${{ matrix.shard }} of ${{ strategy.job-total }}
     needs: [plan, toolbox-image]
@@ -228,18 +255,67 @@ jobs:
       - name: Set up the sandbox
         uses: ./.github/actions/sandbox
 
+      - name: Download this run's durations
+        uses: actions/download-artifact@v4
+        with:
+          name: run-durations
+          path: run-durations
+
       - name: Slow tests
         id: tests
-        run: sh sandbox/engine-tests.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }} --record-durations=slow-durations.json
+        run: sh sandbox/engine-tests.sh --shard ${{ matrix.shard }}/${{ strategy.job-total }} --shard-durations=run-durations/durations.json --record-durations=slow-durations.json
 
+      # Only a shard whose tests passed: a failed shard's times may be cut short.
       - name: Upload the durations
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
+        if: steps.tests.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: slow-durations-${{ matrix.shard }}
           path: slow-durations.json
           if-no-files-found: error
           overwrite: true
+
+  # Master's runs refresh the durations: what the shards measured, merged into the file plan fixed
+  # (tools/ci_durations.py), saved to GitHub's Actions cache for the next run's plan. A pull
+  # request's run only reads the cache, and nothing is committed or pushed. It waits for
+  # build-and-check too, so the required check's list of jobs never shows it still running as a
+  # job that did not succeed; its result does not depend on build-and-check's.
+  durations:
+    needs: [plan, slow-tests, build-and-check]
+    if: >-
+      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' &&
+      needs.plan.result == 'success' && needs.slow-tests.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download this run's durations
+        uses: actions/download-artifact@v4
+        with:
+          name: run-durations
+          path: run-durations
+
+      # A run where no shard passed has nothing to download, which must not fail the job.
+      - name: Download the measured durations
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: slow-durations-*
+          path: measured
+
+      # A test whose file is gone drops out; one not measured this run keeps its recorded time.
+      - name: Merge the durations
+        run: |
+          shopt -s nullglob
+          measured=(measured/*/slow-durations.json)
+          python3 tools/ci_durations.py merge run-durations/durations.json engine .durations-cache/durations.json "${measured[@]}"
+
+      - name: Save the durations
+        uses: actions/cache/save@v4
+        with:
+          path: .durations-cache
+          key: slow-durations-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The required check. It always runs and always reports, from the results of the jobs it needs
   # (tools/ci_aggregate.py): a docs-only pull request passes it through the fast path.
