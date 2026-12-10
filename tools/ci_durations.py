@@ -42,6 +42,9 @@ def pick(cached: str, seed: str, out: str) -> None:
     if durations is None:
         if pathlib.Path(cached).exists():
             print(f"::warning::The cached durations {cached} are not a valid durations file; falling back to the seed.")
+        else:
+            print(f"::warning::No cached durations at {cached}; the shards are balanced by the seed, which nobody "
+                  "maintains, until a master run saves them again.")
         durations = load(seed)
         source = "the seed"
         if durations is None:
