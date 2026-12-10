@@ -7,8 +7,10 @@
 #                                              this branch changes (tools/changed_tests.py)
 #   sh sandbox/engine-tests.sh --all           lint, types and every test
 #   sh sandbox/engine-tests.sh --not-slow      lint, types and every test not marked slow
-#   sh sandbox/engine-tests.sh --shard K/N     only the slow tests of shard K of N, split by the durations in
-#                                              engine/tests/slow_durations.json; no lint or types
+#   sh sandbox/engine-tests.sh --shard K/N     only the slow tests of shard K of N, split test by test by the durations
+#                                              in engine/tests/slow_durations.json (a --shard-durations given to pytest
+#                                              replaces it), each module's shared setup counted once in every shard it
+#                                              lands in; no lint or types
 #   sh sandbox/engine-tests.sh --workers 2     the number of pytest-xdist workers (default: from the cores and the
 #                                              memory the toolbox sees, 8 GB each; 0 runs the tests in one process)
 #   sh sandbox/engine-tests.sh --base REV      what the branch is compared with (default origin/master)
@@ -58,7 +60,11 @@ if [ "$mode" = shard ]; then
         echo "engine-tests: --shard takes K/N with 1 <= K <= N, not '$shard'" >&2
         exit 2
     fi
-    set -- --shard="$shard" --shard-durations=engine/tests/slow_durations.json "$@"
+    durations=--shard-durations=engine/tests/slow_durations.json
+    for arg in "$@"; do
+        case "$arg" in --shard-durations|--shard-durations=*) durations="" ;; esac
+    done
+    set -- --shard="$shard" ${durations:+"$durations"} "$@"
 fi
 
 if ! docker info >/dev/null 2>&1; then
