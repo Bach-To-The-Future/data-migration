@@ -296,8 +296,10 @@ jobs:
           name: run-durations
           path: run-durations
 
-      # A run where no shard passed has nothing to download, which must not fail the job.
+      # A run where no shard passed has nothing to download, which must not fail the job; the merge
+      # step warns when this step failed, whatever the reason.
       - name: Download the measured durations
+        id: measured
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:
@@ -306,7 +308,12 @@ jobs:
 
       # A test whose file is gone drops out; one not measured this run keeps its recorded time.
       - name: Merge the durations
+        env:
+          DOWNLOAD: ${{ steps.measured.outcome }}
         run: |
+          if [ "$DOWNLOAD" != success ]; then
+            echo "::warning::No measured durations were downloaded (no shard passed, or the download failed): the cache keeps this run's durations."
+          fi
           shopt -s nullglob
           measured=(measured/*/slow-durations.json)
           python3 tools/ci_durations.py merge run-durations/durations.json engine .durations-cache/durations.json "${measured[@]}"

@@ -98,6 +98,8 @@ def test_1_pick_falls_to_a_valid_seed_when_nothing_is_cached(tmp_path):
     assert len(lines) == 1, output
     assert "seed" in lines[0].lower() or "s.json" in lines[0], output
     assert has_number(lines[0], 5), output
+    # The seed is nobody's to maintain, so balancing by it is never silent.
+    assert warnings(output), output
 
 
 @pytest.mark.parametrize("cached_text", INVALID)
