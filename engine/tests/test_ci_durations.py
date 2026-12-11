@@ -398,7 +398,7 @@ def test_4_shards_keep_their_name_and_matrix():
     header = job_header(workflow_jobs()["slow-tests"])
     assert re.search(r"^    name:\s*['\"]?slow tests, shard \$\{\{ matrix\.shard \}\} of \$\{\{ strategy\.job-total \}\}"
                      r"['\"]?\s*$", header, flags=re.M), header
-    assert re.search(r"^\s+shard:\s*\[\s*1\s*,\s*2\s*,\s*3\s*,\s*4\s*\]\s*$", header, flags=re.M), header
+    assert re.search(r"^\s+shard:\s*\[\s*1\s*,\s*2\s*,\s*3\s*,\s*4\s*,\s*5\s*,\s*6\s*\]\s*$", header, flags=re.M), header
 
 
 def test_4_each_shard_downloads_the_run_durations_balances_by_them_and_uploads_only_after_passing():
