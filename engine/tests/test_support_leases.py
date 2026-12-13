@@ -1,5 +1,9 @@
 """Write leases, heartbeats and recovery on start (spec section 7; ADR 0021 and its amendments). A crash is simulated by
-abandoning a session: its heartbeat stops and nothing else is cleaned up, as when a driver is killed."""
+abandoning a session: its heartbeat stops and nothing else is cleaned up, as when a driver is killed.
+
+The clock these tests give the library stands still (`StoppedClock`): time passes on it only when a test moves it, or while
+a run waits. A lease's age is then what the test made it, never how slow the machine was. On the wall clock, a machine
+stalled by load for longer than the expiry made a live lease look expired, and a second writer took it (#197)."""
 import threading
 import time
 
@@ -7,12 +11,48 @@ import pytest
 from delta import DeltaTable
 
 import migrt_spark as lib
+from migrt_spark import recovery as recovery_module
+from migrt_spark import session as session_module
 from migrt_spark.state import StateTable
-from support_harness import C, FK
+from support_harness import C, FK, ShiftedClock
 
 pytestmark = pytest.mark.slow
 
-EXPIRY, HEARTBEAT, POLL = 30.0, 1.0, 0.5       # long enough that slow Spark calls never outlast it; tests move the clock
+EXPIRY, HEARTBEAT, POLL = 30.0, 1.0, 0.5
+
+
+class StoppedClock(ShiftedClock):
+    """A clock that stands still: it moves only by `skip`, which the tests and a waiting run call."""
+
+    def __init__(self):
+        super().__init__()
+        self.stopped_at = time.time()
+
+    def __call__(self) -> float:
+        return self.stopped_at + self.offset
+
+
+class WaitsPassOnTheClock:
+    """The `time` module as the library's waits see it here: a run that waits for a lease sleeps for real, and the wait
+    passes on the stopped clock too, so a bounded wait still ends, and a run that did not wait left the clock where it was."""
+
+    def __init__(self, clock: StoppedClock):
+        self.clock = clock
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+        self.clock.skip(seconds)
+
+
+@pytest.fixture(autouse=True)
+def stopped_clock(duo, monkeypatch):
+    duo.clock = StoppedClock()
+    for module in (session_module, recovery_module):          # the two places a run waits: a lease, and recovery on start
+        monkeypatch.setattr(module, "time", WaitsPassOnTheClock(duo.clock))
+    return duo.clock
 
 
 def config(duo, **more):
@@ -38,6 +78,11 @@ def state_rows(duo, where):
 
 def leases(duo):
     return {r.key: (r.job, r.run) for r in state_rows(duo, "kind = 'lease'")}
+
+
+def lease_beat(duo, run):
+    """The heartbeat of `run`'s lease, in seconds on the test's clock."""
+    return state_rows(duo, f"kind = 'lease' AND run = '{run}'")[0].hb
 
 
 def crashed_mid_transaction(duo, job="nightly", run="r1"):
@@ -75,14 +120,13 @@ def test_a_lease_covers_the_tables_a_trigger_writes_too(duo):
 
 def test_a_heartbeat_on_a_background_thread_keeps_the_lease_live_while_the_job_is_busy(duo):
     tables(duo)
-    expiry = 6.0                                              # real time here: the heartbeat is what is being tested
-    ss = duo.session(job="nightly", run="r1", config=config(duo, lease_expiry_seconds=expiry))
+    ss = duo.session(job="nightly", run="r1", config=config(duo))
     ss.update(duo.target("T1"), set={"V": 1})
-    first = state_rows(duo, "kind = 'lease'")[0].heartbeat
-    time.sleep(expiry + 2 * HEARTBEAT)                        # the job does nothing for longer than the expiry
-    last = state_rows(duo, "kind = 'lease'")[0].heartbeat
-    assert last > first
-    other = duo.session(job="other", run="r2", config=config(duo, lease_expiry_seconds=expiry))
+    first = lease_beat(duo, "r1")
+    duo.clock.skip(EXPIRY + 1)                                # the job does nothing for longer than the expiry
+    wait_until(lambda: lease_beat(duo, "r1") > duo.clock() - EXPIRY)      # only the heartbeat's thread can renew it
+    assert lease_beat(duo, "r1") > first
+    other = duo.session(job="other", run="r2", config=config(duo))
     with pytest.raises(lib.LeaseHeld):
         other.update(duo.target("T1"), set={"V": 2})
 
@@ -92,10 +136,10 @@ def test_a_second_writer_of_another_job_fails_at_once_naming_the_table_the_holde
     holder = duo.session(job="nightly", run="r1", config=config(duo))
     holder.update(duo.target("T1"), set={"V": 1})
     other = duo.session(job="other", run="r2", config=config(duo))
-    started = time.monotonic()
+    started = duo.clock()
     with pytest.raises(lib.LeaseHeld) as held:
         other.update(duo.target("T1"), set={"V": 2})
-    assert time.monotonic() - started < EXPIRY / 2           # it did not wait
+    assert duo.clock() == started and type(held.value) is lib.LeaseHeld          # it did not wait
     assert (held.value.table, held.value.holder_job, held.value.holder_run) == (duo.target("T1"), "nightly", "r1")
     text = str(held.value)
     assert duo.target("T1") in text and "nightly" in text and "r1" in text and "expires" in text
@@ -202,21 +246,21 @@ def test_a_run_of_the_same_job_restarted_within_the_expiry_waits_and_then_procee
 def test_a_restart_that_may_not_wait_fails_at_once_stating_when_the_lease_expires(duo):
     tables(duo)
     crashed_mid_transaction(duo, job="nightly", run="r1")
-    started = time.monotonic()
+    started = duo.clock()
     with pytest.raises(lib.LeaseHeld) as held:
         duo.session(job="nightly", run="r2", config=config(duo, restart_wait_timeout_seconds=0))
-    assert time.monotonic() - started < EXPIRY / 2
-    assert "expires" in str(held.value) and held.value.expires_at > time.time()
+    assert duo.clock() == started and type(held.value) is lib.LeaseHeld          # it did not wait
+    assert "expires" in str(held.value) and held.value.expires_at > duo.clock()
 
 
 def test_a_same_job_restart_gives_up_after_its_bounded_timeout_if_the_lease_stays_live(duo):
     tables(duo)
     live = duo.session(job="nightly", run="r1", config=config(duo))
     live.update(duo.target("T1"), set={"V": 1})
-    started = time.monotonic()
+    started = duo.clock()
     with pytest.raises(lib.LeaseWaitTimeout):
         duo.session(job="nightly", run="r2", config=config(duo, restart_wait_timeout_seconds=2.0))
-    assert 1.5 < time.monotonic() - started < EXPIRY
+    assert 2.0 <= duo.clock() - started < 2.0 + 2 * POLL                      # its own waits, and no more
 
 
 def test_the_recovery_command_by_default_leaves_a_live_lease_alone(duo):
@@ -258,7 +302,7 @@ def test_forcing_recovery_of_a_live_lease_needs_the_holders_run_and_is_recorded(
         assert [(f.holder_job, f.holder_run, f.by_job, f.by_run) for f in recorded] == [("nightly", "r1", "ops", "cmd")]
         assert duo.delta_rows("T1", ["Id", "V"], "Id") == [(1, 10), (2, 20)]
         assert leases(duo) == {}
-        time.sleep(HEARTBEAT * 3)
+        wait_until(lambda: live._lost)                                            # its heartbeat has seen the lease go
         with pytest.raises(lib.LeaseLost, match=duo.target("T1")):                # the holder finds out at its next write
             live.update(duo.target("T1"), set={"V": 5})
 
@@ -290,10 +334,6 @@ def drop_blocks(monkeypatch, duo, operation, thread, times=None, after=False):
     return failed
 
 
-def heartbeat_of(duo, run):
-    return state_rows(duo, f"kind = 'lease' AND run = '{run}'")[0].heartbeat
-
-
 def wait_until(condition, seconds=60.0):
     deadline = time.monotonic() + seconds
     while not condition():
@@ -308,8 +348,9 @@ def test_a_heartbeat_that_meets_a_dropped_block_goes_on_and_the_run_ends_clean(d
     ss.update(duo.target("T1"), set={"V": 1})
     failed = drop_blocks(monkeypatch, duo, operation, thread="migrt-heartbeat-r1", times=1)
     wait_until(lambda: failed)
-    after = heartbeat_of(duo, "r1")
-    wait_until(lambda: heartbeat_of(duo, "r1") > after)            # it still beats
+    after = lease_beat(duo, "r1")
+    duo.clock.skip(HEARTBEAT)
+    wait_until(lambda: lease_beat(duo, "r1") > after)              # it still beats
     ss.update(duo.target("T1"), set={"V": 2})                       # and the run may still write
     ss.close()                                                     # and end, with no LeaseLost
     assert leases(duo) == {}
@@ -459,20 +500,20 @@ def test_2_a_flagged_table_stops_other_jobs_at_once_with_the_refusal_and_nothing
         other = duo.session(job="other", run="r2", config=config(duo))
     assert other.startup.refused
     other.update(duo.target("T2"), set={"V": 5}, where="Id = 1")              # a table that is not flagged
-    started = time.monotonic()
+    started = duo.clock()
     with pytest.raises(kind, match=duo.target("T1")):
         other.update(duo.target("T1"), set={"V": 7})
-    assert time.monotonic() - started < EXPIRY / 2
+    assert duo.clock() == started                                             # it did not wait
     assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 5)]
 
 
 def test_2_a_restart_of_the_same_job_after_a_refused_close_does_not_wait(duo, monkeypatch):
     tables(duo)
     refused_close(duo, monkeypatch, "foreign")
-    started = time.monotonic()
+    started = duo.clock()
     again = quietly(lambda: duo.session(job="nightly", run="r3",
                                         config=config(duo, restart_wait_timeout_seconds=EXPIRY / 2)))
-    assert time.monotonic() - started < EXPIRY / 3
+    assert duo.clock() == started                                             # it did not wait
     again.update(duo.target("T2"), set={"V": 6})
     assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 6)]
 
