@@ -903,9 +903,14 @@ def test_5a_each_transaction_is_checked_against_the_table_it_was_noted_for(duo):
     duo.spark.sql(f"DROP TABLE {duo.target('T1')}")                           # by hand: a new table of the same name
     duo.spark.sql(f"CREATE TABLE {duo.target('T1')} (Id INT NOT NULL, V INT) USING DELTA")
     duo.spark.sql(f"INSERT INTO {duo.target('T1')} VALUES (1, 11), (3, 33)")
-    tx2 = ss.transaction()
-    tx2.__enter__()
-    ss.update(duo.target("T1"), set={"V": 5})
+    from migrt_spark import deltaops
+    # The run cannot write T1 again after the refusal (#194), so the second transaction is written down by hand, as a
+    # crashed run would have left it: a start version and the new table's id, and a commit under the run's own marker.
+    second = version_of(duo, "T1")
+    ss.spark.sql(f"UPDATE {duo.target('T1')} SET V = 5")
+    StateTable(duo.spark, duo.state_table, duo.clock).put(
+        "tx", f"r1-9|{duo.target('T1')}", job="nightly", run="r1", value=second, heartbeat=duo.clock(), status="open",
+        detail=deltaops.table_id(duo.spark, duo.target("T1")))
     ss.abandon()
     duo.clock.skip(EXPIRY + 1)
     quietly(lambda: lib.recover(duo.spark.newSession(), duo.state_table, job="ops", run="cmd", config=config(duo)))
