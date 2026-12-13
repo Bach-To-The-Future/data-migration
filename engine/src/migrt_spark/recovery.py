@@ -321,7 +321,10 @@ def recover(spark: SparkSession, state_table: str, *, job: str, run: str, config
     commit, been dropped or created again, or the reason it is not restored has changed: call again without it. With the token and the name no table of the run
     is restored, even one that could be now: its entries and leases are removed, its scratch tables dropped, and the
     clearance is recorded and shown in every later report. The cleared run holds nothing back, so the same command recovers
-    the runs that only it held back."""
+    the runs that only it held back.
+
+    A refused restore is not written to the application's own error-log tables; it appears in the job's failure and in the
+    recovery report, which is where to monitor for it."""
     named = bool((tables_reconciled_by or "").strip())                        # a blank name is no name
     if named or clearance_token is not None:
         if not named or clearance_token is None or clear_flagged_run is None:

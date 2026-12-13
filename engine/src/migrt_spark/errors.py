@@ -122,6 +122,17 @@ class RestoreRefused(SupportLibraryError):
         self.table, self.version, self.foreign = table, version, foreign
 
 
+class WriteAfterRefusedRestore(SupportLibraryError):
+    """A write to a table that a refused restore left for manual reconciliation: nothing is written."""
+
+    def __init__(self, table: str, refusal: str):
+        super().__init__(
+            f"Cannot write {table}: a restore of the transaction that wrote it was refused ({refusal}) and the table is marked "
+            f"for manual reconciliation. This run may not write it again; recovery restores it once the refusal is gone, or a "
+            f"person clears it.")
+        self.table = table
+
+
 class VersionVacuumed(SupportLibraryError):
     """A rollback needs a table version whose files VACUUM has removed."""
 

@@ -5,6 +5,11 @@ state table too (so a crash can be recovered), and `ROLLBACK` restores those ver
 checks every table: it refuses if a commit since the start version was not made by this job run, and fails loudly if VACUUM
 removed what the version needs. Nothing is restored unless every table can be.
 
+A refused restore, whole or to a savepoint or of one failed statement, ends the transaction: it is no longer open, a later
+`COMMIT` is a commit without a begin, and the entries it noted stay in the state table, marked for manual reconciliation.
+The run cannot write the tables it had written again (`WriteAfterRefusedRestore`): a commit over the refusal would delete
+the entries that recovery needs. Recovery restores them once the refusal is gone, or a person clears them.
+
 This is not isolation. It rests on the single-writer assumption, which write leases enforce among generated jobs."""
 from __future__ import annotations
 
@@ -62,6 +67,7 @@ class _Real:
         self.created: list[str] = []         # temp tables created inside it, dropped if it is rolled back
         self.depth = 0
         self.implicit = implicit
+        self.refused = False                 # a restore of it was refused: it is over, and cannot be committed
 
 
 class Transaction:
@@ -69,7 +75,9 @@ class Transaction:
     with an exception rolls everything back, as a failed statement under XACT_ABORT ON does. The one exception that leaves
     it open is `ScopeAborted`: an error that ends the scope of a procedure ends neither the transaction the procedure
     opened nor the caller, which goes on inside it and may commit it or roll it back (ADR 0004, amended). With XACT_ABORT
-    on the error is not a `ScopeAborted` but the batch's end, and rolls the transaction back."""
+    on the error is not a `ScopeAborted` but the batch's end, and rolls the transaction back. A restore that is refused ends
+    the transaction: the refusal propagates, and a block that caught it and leaves normally raises the error of a commit
+    without a begin, because there is nothing to commit."""
 
     def __init__(self, ss: "SessionState"):
         self.ss, self._real = ss, None
@@ -79,8 +87,12 @@ class Transaction:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        if self._real is None or self.ss._tx.real is not self._real:
-            return                                          # already ended by a commit, or a rollback of the whole
+        if self._real is None:
+            return
+        if self.ss._tx.real is not self._real:             # already ended by a commit, or a rollback of the whole
+            if self._real.refused and exc_type is None:    # ... or by a refusal that the block caught
+                raise self.ss.fail("transaction_request_without_begin", request="COMMIT")
+            return
         if exc_type is not None and issubclass(exc_type, ScopeAborted):
             self._real = None                               # the scope ended; the transaction is still open in its caller
             return
@@ -95,8 +107,8 @@ class Transaction:
         self.ss._tx.commit(mine)
 
     def rollback(self) -> None:
-        mine, self._real = self._real, None
-        self.ss._tx.rollback(mine)
+        self.ss._tx.rollback(self._real)
+        self._real = None
 
     def save(self, name: str) -> None:
         self.ss._tx.save(name, self._real)
@@ -111,6 +123,7 @@ class TxManager:
         self.real: _Real | None = None
         self._frames = itertools.count()
         self._flagged = False
+        self.blocked: dict[str, str] = {}   # tables a refused restore left behind, with the refusal: never written again
 
     @property
     def trancount(self) -> int:
@@ -188,6 +201,7 @@ class TxManager:
                 saved.pop(target, None)
             if self.real.created.count(target):
                 self.real.created.remove(target)
+        self.blocked.pop(target, None)
         if self.real is not None or self._flagged:          # a flagged transaction's entries outlive it
             self.ss.state.delete(f"kind = 'tx' AND run = {lit(self.ss.run)} AND endswith(key, {lit('|' + target)})")
 
@@ -200,8 +214,10 @@ class TxManager:
     def _restore(self, real: _Real, to: dict[str, int]) -> None:
         try:
             restore_all(self.ss.spark, to, deltaops.marker(self.ss.job, self.ss.run), real.ids)
-        except (RestoreRefused, VersionVacuumed):
+        except (RestoreRefused, VersionVacuumed) as exc:
             self.flag(real)
+            self.real, real.refused = None, True       # the transaction is over; its entries stay, flagged
+            self.blocked.update(dict.fromkeys(real.versions, str(exc)))
             raise
 
     def flag(self, real: _Real) -> None:
@@ -210,11 +226,7 @@ class TxManager:
 
     def _undo(self, real: _Real, to: dict[str, int]) -> None:
         """Roll the whole transaction back: restore, drop what it created, and end it."""
-        try:
-            self._restore(real, to)
-        except (RestoreRefused, VersionVacuumed):
-            self.real = None                           # the transaction is over; its entries stay, flagged
-            raise
+        self._restore(real, to)
         for target in real.created:
             self.ss._drop_physical(target)
         self._finish(real)
