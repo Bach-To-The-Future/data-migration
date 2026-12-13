@@ -29,7 +29,7 @@ from . import constraints, deltaops, raiserror, recovery
 from .config import TRIGGER_NESTING_LIMIT, VERSION_TAG, Config
 from .errors import (CounterNotInitialised, ErrorFieldUnknown, ErrorMappingNotLoaded, Failure, LeaseHeld, LeaseLost,
                      LeaseWaitTimeout, ManualWrite, RestoreRefused, RethrowOutsideHandler, ScopeAborted, TsqlError,
-                     UnknownTable, UnsupportedRaise, VersionVacuumed)
+                     UnknownTable, UnsupportedRaise, VersionVacuumed, WriteAfterRefusedRestore)
 from .procedures import ProcedureResult
 from .settings import Settings
 from .twins import Twins
@@ -517,7 +517,9 @@ class SessionState:
     # ------------------------------------------------------------------ leases
 
     def _lease(self, spec: TableSpec) -> None:
-        """Take the write lease on a table before the first write to it."""
+        """Take the write lease on a table before the first write to it. A table a refused restore left is never written."""
+        if spec.target in self._tx.blocked:
+            raise WriteAfterRefusedRestore(spec.target, self._tx.blocked[spec.target])
         if spec.target in self._scratch_targets:
             return
         if self._lost or (self._heartbeat and self._heartbeat.error):
