@@ -4,6 +4,7 @@ abandoning a session: its heartbeat stops and nothing else is cleaned up, as whe
 The clock these tests give the library stands still (`StoppedClock`): time passes on it only when a test moves it, or while
 a run waits. A lease's age is then what the test made it, never how slow the machine was. On the wall clock, a machine
 stalled by load for longer than the expiry made a live lease look expired, and a second writer took it (#197)."""
+import contextlib
 import threading
 import time
 
@@ -45,6 +46,14 @@ class WaitsPassOnTheClock:
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
         self.clock.skip(seconds)
+
+
+@contextlib.contextmanager
+def no_wait(duo):
+    """What runs inside did not wait: no time passed on the stopped clock, as a wait for a lease would pass it."""
+    started = duo.clock()
+    yield
+    assert duo.clock() == started, "a run waited"
 
 
 @pytest.fixture(autouse=True)
@@ -136,10 +145,8 @@ def test_a_second_writer_of_another_job_fails_at_once_naming_the_table_the_holde
     holder = duo.session(job="nightly", run="r1", config=config(duo))
     holder.update(duo.target("T1"), set={"V": 1})
     other = duo.session(job="other", run="r2", config=config(duo))
-    started = duo.clock()
-    with pytest.raises(lib.LeaseHeld) as held:
+    with no_wait(duo), pytest.raises(lib.LeaseHeld) as held:
         other.update(duo.target("T1"), set={"V": 2})
-    assert duo.clock() == started and type(held.value) is lib.LeaseHeld          # it did not wait
     assert (held.value.table, held.value.holder_job, held.value.holder_run) == (duo.target("T1"), "nightly", "r1")
     text = str(held.value)
     assert duo.target("T1") in text and "nightly" in text and "r1" in text and "expires" in text
@@ -246,10 +253,9 @@ def test_a_run_of_the_same_job_restarted_within_the_expiry_waits_and_then_procee
 def test_a_restart_that_may_not_wait_fails_at_once_stating_when_the_lease_expires(duo):
     tables(duo)
     crashed_mid_transaction(duo, job="nightly", run="r1")
-    started = duo.clock()
-    with pytest.raises(lib.LeaseHeld) as held:
+    with no_wait(duo), pytest.raises(lib.LeaseHeld) as held:
         duo.session(job="nightly", run="r2", config=config(duo, restart_wait_timeout_seconds=0))
-    assert duo.clock() == started and type(held.value) is lib.LeaseHeld          # it did not wait
+    assert type(held.value) is lib.LeaseHeld                                  # not LeaseWaitTimeout, which is a LeaseHeld too
     assert "expires" in str(held.value) and held.value.expires_at > duo.clock()
 
 
@@ -500,20 +506,17 @@ def test_2_a_flagged_table_stops_other_jobs_at_once_with_the_refusal_and_nothing
         other = duo.session(job="other", run="r2", config=config(duo))
     assert other.startup.refused
     other.update(duo.target("T2"), set={"V": 5}, where="Id = 1")              # a table that is not flagged
-    started = duo.clock()
-    with pytest.raises(kind, match=duo.target("T1")):
+    with no_wait(duo), pytest.raises(kind, match=duo.target("T1")):
         other.update(duo.target("T1"), set={"V": 7})
-    assert duo.clock() == started                                             # it did not wait
     assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 5)]
 
 
 def test_2_a_restart_of_the_same_job_after_a_refused_close_does_not_wait(duo, monkeypatch):
     tables(duo)
     refused_close(duo, monkeypatch, "foreign")
-    started = duo.clock()
-    again = quietly(lambda: duo.session(job="nightly", run="r3",
-                                        config=config(duo, restart_wait_timeout_seconds=EXPIRY / 2)))
-    assert duo.clock() == started                                             # it did not wait
+    with no_wait(duo):
+        again = quietly(lambda: duo.session(job="nightly", run="r3",
+                                            config=config(duo, restart_wait_timeout_seconds=EXPIRY / 2)))
     again.update(duo.target("T2"), set={"V": 6})
     assert duo.delta_rows("T2", ["Id", "V"], "Id") == [(1, 6)]
 
