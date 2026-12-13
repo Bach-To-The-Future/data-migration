@@ -32,3 +32,5 @@ Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/age
 ## Engine
 
 The engine is in `engine/`; see `engine/README.md`. Its lint, type checks and tests run only in the sandbox toolbox: `sh sandbox/engine-tests.sh` (the fast gate; `--all` runs every test), which needs Docker running and `python corpus/build.py` done.
+
+Timing flakes: see docs/agents/reproducing-timing-flakes.md before changing margins or retrying.
