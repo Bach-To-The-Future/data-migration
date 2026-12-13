@@ -68,3 +68,21 @@ Not taken: a design that runs the rest of the handler and still fails the job.
 The cost: the log row the source would have written is missing.
 
 Decided by the owner.
+
+## Amendment, 13 December 2026: a refused restore ends the transaction
+
+A restore of part of a transaction (`ROLLBACK` to a savepoint, the undo of one failed statement) could be refused, and the transaction stayed open: the job could catch the error and commit, which deleted the flagged entries with the rest. The table kept changes that should have been undone and nothing recorded it. The run also still held its leases, so it could write the same tables again, in a statement or in a new transaction, and a later retry took those commits for the transaction's own and discarded them ([#194](https://github.com/Bach-To-The-Future/data-migration/issues/194)).
+
+**After a refused restore, partial ones included, the transaction is over.**
+
+- `@@TRANCOUNT` is 0 and the entries stay flagged.
+- A later `COMMIT` in that run, or leaving a `transaction()` block normally, is SQL Server's no-matching-transaction error (3902) and commits nothing.
+- A later write by the run to a table of the refused transaction, as a plain statement, in a new transaction, through a trigger or a cascade, or to a temp table the transaction wrote, raises a library error that names the refused restore and the table and points to recovery, and writes nothing. Writes to other tables, an error-log insert for example, are unaffected.
+
+So nothing can commit over a refused restore, the automatic retry is safe in every case, and it clears the record as the amendment of 8 December decided. There is no second kind of record. The run's own block lasts as long as the run: a live run is never recovered, and its leases hold until it ends.
+
+Not taken: letting the job commit after a refusal and recording that it did. The retry would then restore tables the job had gone on to use.
+
+The cost: a job that catches the library's error and carries on fails at its next write to those tables, or at its commit.
+
+Decided by the owner.
