@@ -270,6 +270,41 @@ def test_c3_key_in_list_and_null_if_equal_raise_for_a_collation_that_cannot_be_m
         ss.columns.null_if_equal(a, b, collation=collation)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("collation", cases.NO_FOLD_TABLE_COLLATIONS)
+def test_c3_a_case_insensitive_collation_without_a_fold_table_is_never_compared_by_lower(spark, collation):
+    a, b = F.col("a"), F.col("b")
+    calls = {
+        "key": lambda: lib.columns.key(a, collation=collation),
+        "equal": lambda: lib.columns.equal(a, b, collation=collation),
+        "not_equal": lambda: lib.columns.not_equal(a, b, collation=collation),
+        "compare =": lambda: lib.columns.compare("=", a, b, collation=collation, unit="bytes"),
+        "compare <>": lambda: lib.columns.compare("<>", a, b, collation=collation, unit="utf16_units"),
+        "in_list": lambda: lib.columns.in_list(a, [b], collation=collation),
+        "null_if_equal": lambda: lib.columns.null_if_equal(a, b, collation=collation),
+    }
+    for name, call in calls.items():
+        with pytest.raises(lib.UnsupportedCollation, match=collation):
+            call()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation", ["Latin1_General_CS_AS", "Latin1_General_100_CS_AS", "Latin1_General_100_BIN2"])
+def test_c3_a_collation_that_folds_nothing_needs_no_fold_table(spark, collation):
+    assert lib.columns.key(F.col("a"), collation=collation) is not None
+
+
+@pytest.mark.slow
+def test_c3_the_write_wrapper_refuses_to_compare_a_column_of_such_a_collation(duo):
+    from support_harness import C
+    duo.table("NF", [C("Id", "int"), C("Name", "varchar(10)", collation="Latin1_General_100_CI_AS")],
+              uniques=(lib.Unique("UQ_NF", ("Name",)),))
+    ss = duo.session()
+    with pytest.raises(lib.UnsupportedCollation, match=r"(?i)Name.*Latin1_General_100_CI_AS"):
+        ss.insert_values(duo.target("NF"), [{"Id": 1, "Name": "a"}])
+    assert duo.spark.table(duo.target("NF")).count() == 0
+
+
 # ---------------------------------------------------------------- 4: ordering
 
 def ordering_rows(duo, unit: str) -> list[tuple]:

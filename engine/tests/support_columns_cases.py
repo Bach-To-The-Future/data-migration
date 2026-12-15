@@ -12,6 +12,8 @@ EQUALITY_COLLATIONS = ["SQL_Latin1_General_CP1_CI_AS", "SQL_Latin1_General_CP1_C
                        "Latin1_General_BIN2"]
 
 # Names with a feature the library cannot reproduce exactly.
+# Case-insensitive collations the library has no fold table for: Spark's lower() is not their equality, so none is compared.
+NO_FOLD_TABLE_COLLATIONS = ["Latin1_General_100_CI_AS", "SQL_Latin1_General_CP850_CI_AS", "Japanese_CI_AS"]
 UNSUPPORTED_COLLATIONS = ["Latin1_General_CI_AI", "SQL_Latin1_General_CP1_CI_AI", "Latin1_General_CI_AS_KS",
                           "Latin1_General_CI_AS_WS", "Latin1_General_100_CI_AS_KS_WS", "Latin1_General_100_CI_AS_SC",
                           "Latin1_General_100_CI_AS_VSS", "Latin1_General_100_CI_AS_SC_UTF8", "Latin1_General_100_CI_AS_UTF8"]
