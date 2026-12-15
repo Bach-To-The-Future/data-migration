@@ -2,7 +2,8 @@
 error SQL Server raises for it, with its number, severity, state and text.
 
 The checks run before the write, over the rows the statement would produce (`new`) and the rows it leaves alone, so a
-statement either passes all of them or changes nothing. They are not atomic with the write: the single-writer assumption.
+statement either passes all of them or changes nothing. They are not atomic with the write: they rest on the single-writer
+assumption, which the write leases on the tables they read enforce among generated jobs.
 
 The order is SQL Server's usual one: null, check, primary key and unique, then foreign key.
 

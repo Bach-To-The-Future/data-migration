@@ -4,8 +4,8 @@ it writes.
 Every generated function takes it as its first argument. It carries temp tables, the open transaction, `@@ROWCOUNT`,
 `@@ERROR`, the last identity value, the error being handled, messages and session values. Its write wrappers enforce the
 catalog's constraints and foreign-key actions, fire triggers, assign identity and row-version values from counters in the
-state table, take a write lease on every table before the first write to it, register the write with the open transaction,
-and record the row count and the columns an UPDATE named.
+state table, take a write lease on every table they write and every table a constraint check or referential action
+reads, register the write with the open transaction, and record the row count and the columns an UPDATE named.
 
 `set` values of an update: a Spark `Column` is an expression; anything else is a literal value. `where` is a Spark SQL
 predicate (a string) or a `Column`."""
@@ -516,9 +516,45 @@ class SessionState:
 
     # ------------------------------------------------------------------ leases
 
-    def _lease(self, spec: TableSpec) -> None:
-        """Take the write lease on a table before the first write to it. A table a refused restore left is never written."""
-        if spec.target in self._tx.blocked:
+    def _lease_statement(self, spec: TableSpec, event: str, touched: Iterable[str] = ()) -> None:
+        """Take, in table-name order and before the statement reads anything, the lease on every table it writes and every
+        table its constraint checks and referential actions read, so no other job changes them between check and write. The
+        catalog, the statement's kind and the columns it sets fix which, whatever rows match."""
+        tables: dict[str, TableSpec] = {}
+        self._reached(spec, event, frozenset(c.lower() for c in touched), tables, set())
+        if spec.target in self._tx.blocked:                                 # refused before any lease is taken
+            raise WriteAfterRefusedRestore(spec.target, self._tx.blocked[spec.target])
+        for found in sorted(tables.values(), key=lambda t: t.target.lower()):
+            self._lease(found, write=found.target == spec.target)
+
+    def _reached(self, spec: TableSpec, event: str, columns: frozenset[str], tables: dict[str, TableSpec], seen: set) -> None:
+        """Add to `tables` those one write reaches, following referential actions. An INSTEAD OF trigger replaces the write,
+        so nothing is reached through it: what the trigger writes is leased by its own statements."""
+        if spec.triggers_for(event, "instead_of") or (spec.target, event, columns) in seen:
+            return
+        seen.add((spec.target, event, columns))
+        tables[spec.target] = spec
+        if event != "delete":
+            for fk in spec.foreign_keys:
+                parent = self.catalog.get(fk.references.lower())      # one not described fails at its check
+                if parent and (event == "insert" or columns & {c.lower() for c in fk.columns}):
+                    tables[parent.target] = parent
+        if event == "insert":
+            return
+        for child, fk in self.incoming.get(spec.target.lower(), []):
+            if event == "update" and not columns & {c.lower() for c in fk.ref_columns}:
+                continue
+            tables[child.target] = child
+            action = fk.on_delete if event == "delete" else fk.on_update
+            if action == "CASCADE" and event == "delete":
+                self._reached(child, "delete", frozenset(), tables, seen)
+            elif action != "NO ACTION":
+                self._reached(child, "update", frozenset(c.lower() for c in fk.columns), tables, seen)
+
+    def _lease(self, spec: TableSpec, *, write: bool = True) -> None:
+        """Take the write lease on a table before the first write to it, or before a check or referential action reads it.
+        A table a refused restore left is never written, though it may still be read."""
+        if write and spec.target in self._tx.blocked:
             raise WriteAfterRefusedRestore(spec.target, self._tx.blocked[spec.target])
         if spec.target in self._scratch_targets:
             return
@@ -551,8 +587,9 @@ class SessionState:
                 continue
             if row is None:
                 self.state.insert_if_absent("lease", spec.target, job=self.job, run=self.run, heartbeat=self.clock())
-                # Two writers can both insert: Delta lets concurrent inserts through. The one with the smallest run id
-                # keeps the lease, the other withdraws its row and finds it held.
+                # Two claims cannot both commit: the MERGE reads the state table, so Delta fails it with a conflict if a row
+                # was added since, and run again it matches that row. Should two rows be there all the same, the one with
+                # the smallest run id keeps the lease and the other withdraws its row and finds it held.
                 rows = sorted(self.state.rows(f"kind = 'lease' AND key = {lit(spec.target)}"), key=lambda r: r["run"])
                 if len(rows) > 1 and rows[0]["run"] != self.run:
                     self.state.delete(f"kind = 'lease' AND key = {lit(spec.target)} AND run = {lit(self.run)}")
@@ -676,7 +713,11 @@ class SessionState:
         assignments = {spec.column(c).name: (v if isinstance(v, SparkColumn) else F.lit(v)) for c, v in set.items()}
 
         def body() -> int:
-            self._lease_before_reading(spec)
+            ident = spec.identity_column
+            if ident and ident.name in touched:                  # refused before any lease is taken
+                raise self.fail("identity_update_not_allowed", column=ident.name)
+            self._lease_statement(spec, "update", touched)
+            self._lease_before_reading(spec)                     # an INSTEAD OF trigger's table, which the above leaves
             base = self._read(spec)
             matched = base.where(F.coalesce(cond, F.lit(False))) if cond is not None else base
             pairs = matched.select(*[F.col(f"`{c.name}`").alias(f"o_{c.name}") for c in spec.columns],
@@ -692,7 +733,8 @@ class SessionState:
         cond = F.expr(where) if isinstance(where, str) else where
 
         def body() -> int:
-            self._lease_before_reading(spec)
+            self._lease_statement(spec, "delete")
+            self._lease_before_reading(spec)                     # an INSTEAD OF trigger's table, which the above leaves
             base = self._read(spec)
             old = base.where(F.coalesce(cond, F.lit(False))) if cond is not None else base
             return self._run_delete(spec, old, fast=(cond,))
@@ -746,6 +788,7 @@ class SessionState:
         ident, rowversion = spec.identity_column, spec.rowversion_column
         if ident and ident.name in given and not identity_insert:
             raise self.fail("identity_insert_not_allowed", table=spec.name)
+        self._lease_statement(spec, "insert")
         owned: list[str] = []
         try:
             filled = df.select(
@@ -883,8 +926,6 @@ class SessionState:
             if not low & {r.lower() for r in fk.ref_columns}:
                 continue
             lost = self._lost_keys(spec, fk, pairs, rest.unionByName(new))
-            if fk.on_update != "NO ACTION" or not self.spark.catalog.tableExists(child.target):
-                self._lease_before_reading(child)
             kids = self._children(spec, child, fk, lost, rest)
             if fk.on_update == "NO ACTION" and kids.limit(1).count():
                 raise constraints.reference_error(spec, child, fk, "UPDATE")
@@ -932,7 +973,6 @@ class SessionState:
             constraints.normalised(spec, spec.column(rc), F.col(f"c.`{c}`"), default)
             == constraints.normalised(spec, spec.column(rc), F.col(f"p.`o_{rc}`"), default)
             for c, rc in zip(fk.columns, fk.ref_columns)])
-        self._lease_before_reading(child)
         kids = self._read(child).alias("c").join(changed.alias("p"), cond, "inner")
         replacement: dict[str, SparkColumn] = {}
         for c, rc in zip(fk.columns, fk.ref_columns):
@@ -977,8 +1017,6 @@ class SessionState:
                 actions = []
                 for child, fk in incoming:
                     lost = self._lost_keys(spec, fk, pairs, rest)
-                    if fk.on_delete != "NO ACTION" or not self.spark.catalog.tableExists(child.target):
-                        self._lease_before_reading(child)
                     kids = self._children(spec, child, fk, lost, rest)
                     if fk.on_delete == "NO ACTION":
                         if kids.limit(1).count():
