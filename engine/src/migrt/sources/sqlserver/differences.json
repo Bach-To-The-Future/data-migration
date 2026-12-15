@@ -279,6 +279,22 @@
       "evidence": "Both"
     },
     {
+      "id": "2.14",
+      "section": "2. Collation, case sensitivity and trailing spaces",
+      "example": "`ORDER BY`, `<` or `BETWEEN` on `uniqueidentifier` values such as `'00000000-0000-0000-0000-000000000002'` and `'00000001-0000-0000-0000-000000000001'`; `=` on one value spelled in upper and in lower case",
+      "vocabulary": "`compare`, `sort`, `between` on `guid`",
+      "operations": [
+        "compare",
+        "sort",
+        "between"
+      ],
+      "types": [
+        "guid"
+      ],
+      "behaviour": "Compared in a byte order of its own: the last group first, then the fourth, then the third, second and first, so the first value is greater than the second; the two spellings of a value are equal",
+      "evidence": "SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string order. Added by the owner in [Support library: comparison, collation, NULL and string helpers](https://github.com/Bach-To-The-Future/data-migration/issues/47)"
+    },
+    {
       "id": "3.1",
       "section": "3. Numbers: division, implicit conversion, decimal precision",
       "example": "`5 / 2` on integers",
