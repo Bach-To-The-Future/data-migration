@@ -12,9 +12,17 @@ Several sessions may implement different tickets at once. Each works in its own 
 
 A rebase can conflict with another session that changed the same file. Resolve it, and run the checks again after, not before.
 
-**Never remove a worktree with `--force`.** Commit or stash everything first, and let `git worktree remove` refuse if anything is uncommitted: its refusal is the check that nothing is about to be lost. Forcing the removal deletes uncommitted work with no way back (it has happened: review fixes made after a squash were lost this way and had to be written again). The same holds for `git branch -D`: use `-d`, which refuses a branch that is not merged. Before removing, `git status` must be clean and the branch's commits must be on `master`.
+**Never remove a worktree with `--force`.** Commit or stash everything first, and let `git worktree remove` refuse if anything is uncommitted: its refusal is the check that nothing is about to be lost. Forcing the removal deletes uncommitted work with no way back (it has happened: review fixes made after a squash were lost this way and had to be written again). The same holds for `git branch -D`: use `-d`, which refuses a branch that is not merged (the two exceptions are below). Before removing, `git status` must be clean and the branch's commits must be on `master`.
 
-**The one exception: blind-build's throwaway worktrees** (standing rule 6). The `blind-build` skill gives its agents and its evaluation worktrees of their own, outside the ticket's worktree. Their changes are never committed there; they leave as patches, and each throwaway worktree gets `sandbox/.env` through the contract's install command. A session may remove those worktrees with `git worktree remove --force`, and their branches with `git branch -D`, only when all of these hold:
+**A branch merged by rebase may be deleted with `-D`.** A rebase merge gives the commits new hashes, so `git branch -d` can refuse a branch whose content is all on `master`. `-D` is then allowed when merging the branch into `master` would change nothing. With `master` pulled:
+
+```sh
+test "$(git merge-tree --write-tree master <branch>)" = "$(git rev-parse 'master^{tree}')" && git branch -D <branch>
+```
+
+`git diff master...<branch>` cannot show this: it compares with the merge base, so a rebase-merged branch still shows all its changes there. The check errs on the side of keeping the branch: a conflict, as when `master` has since changed the same lines, fails it. It says nothing about uncommitted work or about whose branch it is, so the rules on both still hold.
+
+**The other exception: blind-build's throwaway worktrees** (standing rule 6). The `blind-build` skill gives its agents and its evaluation worktrees of their own, outside the ticket's worktree. Their changes are never committed there; they leave as patches, and each throwaway worktree gets `sandbox/.env` through the contract's install command. A session may remove those worktrees with `git worktree remove --force`, and their branches with `git branch -D`, only when all of these hold:
 
 - this blind-build run recorded the worktree or branch as created by itself: a path its agents' results name, or a worktree it added with `git worktree add` (the evaluation's, or an agent's), confirmed in `git worktree list`;
 - the run's patches are committed on the ticket's branch;
