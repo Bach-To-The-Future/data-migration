@@ -84,13 +84,13 @@ The first paragraph above counts the row-version counter among the things that a
 
 Foreign-key checks and referential actions read parent and child tables the job held no lease on. Another job could delete a parent between a child's check and its write: both succeeded and an orphan row remained, with neither breaking the one-writer-per-table assumption ([#226](https://github.com/Bach-To-The-Future/data-migration/issues/226)).
 
-**A statement takes the write lease on every table its constraint checks and referential actions read,** besides those it writes: the parents of an insert, or of an update of foreign-key columns; the children of a delete, or of an update of referenced columns, under every action, `NO ACTION` included; and what referential actions read and write in turn. The catalog, the kind of statement and the columns it sets fix the set, whatever rows match. The statement takes them sorted by table name, before it reads any of them. A table held only to be read is not written: a refused restore of it does not stop this run from reading it.
+**A statement takes the write lease on every table its constraint checks and referential actions read,** besides those it writes: the parents of an insert, or of an update of foreign-key columns; the children of a delete, or of an update of referenced columns, under every action, `NO ACTION` included; and what referential actions read and write in turn. The catalog, the kind of statement and the columns it sets fix the set, whatever rows match. The statement takes them sorted by table name, before it reads any of them. A table held only to be read is not written, but it is not read while a refused restore has flagged it either: [ADR 0002](0002-compensating-restore-transactions-by-default.md), amended.
 
 **Jobs that write under one common parent table run one after another,** although neither writes the parent. Shared read leases would let them run together; they are a later ticket ([#228](https://github.com/Bach-To-The-Future/data-migration/issues/228)), not needed for the release.
 
 **What this does not give:** leases are kept until the job ends, so the order covers one statement, not a job's whole run. Two jobs never wait for each other, since a different job fails at once, though each may fail on a table the other holds. Two runs of one job that run at the same time, which the restart rule does not expect, can each wait for the other until the wait times out.
 
-**A statement that reads a flagged table is now refused too:** it takes the table's lease, which retries the restore and is refused if it still fails. This narrows ADR 0002's "writers of other tables go on".
+**A statement that reads a flagged table is now refused too:** it takes the table's lease, which retries the restore and is refused if it still fails. This narrows ADR 0002's "writers of other tables go on". A plain read of a flagged table is refused as well, and does not retry the restore.
 
 Two jobs asking for one lease never both get it, wherever one is stalled: the claim's statement reads the state table, so Delta fails a claim that another has beaten.
 
