@@ -164,7 +164,7 @@ class LeaseHeld(SupportLibraryError):
     def __init__(self, table: str | None, holder_job: str, holder_run: str, expires_at: float, now: float):
         what = f"table {table}" if table else "its tables"
         super().__init__(
-            f"Cannot write {what}: the job '{holder_job}' (run '{holder_run}') holds a live write lease on it. The lease "
+            f"Cannot lease {what}: the job '{holder_job}' (run '{holder_run}') holds a live write lease on it. The lease "
             f"expires at {when(expires_at)}, {max(0.0, expires_at - now):.0f} seconds from now, unless the holder's "
             f"heartbeat continues. Run generated jobs that share a table one after another.")
         self.table, self.holder_job, self.holder_run, self.expires_at = table, holder_job, holder_run, expires_at
