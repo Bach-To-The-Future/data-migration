@@ -129,12 +129,20 @@ def test_c1_each_entry_has_the_documented_fields():
         assert isinstance(entry["signature"], str) and entry["signature"].strip(), name
         assert isinstance(entry["meaning"], str) and entry["meaning"].strip() and "\n" not in entry["meaning"], name
         assert isinstance(entry["differences"], list), name
-        # No Annex C entry names the guid byte order, so those two helpers list none; every other helper lists some.
-        assert (entry["differences"] == []) if name in ("guid_compare", "guid_sort_key") else bool(entry["differences"]), name
+        assert entry["differences"], name
+        assert (entry["differences"] == ["2.14"]) if name in ("guid_compare", "guid_sort_key") else True, name
         assert all(isinstance(i, str) and i in ids for i in entry["differences"]), (name, entry["differences"])
         assert entry["naive_built_in"] is None or (isinstance(entry["naive_built_in"], str) and entry["naive_built_in"].strip()), name
         assert entry["twin"] is None, name
         assert entry["caveat"] is None or (isinstance(entry["caveat"], str) and entry["caveat"].strip()), name
+
+
+def test_c1_every_difference_a_helper_lists_is_an_entry_of_both_halves_of_the_catalogue():
+    from migrt.sources.sqlserver import differences as source
+    from migrt.targets.pyspark import differences as target
+    listed = {i for entry in lib.api_manifest()["helpers"] for i in entry["differences"]}
+    assert listed
+    assert all(i in source.half() and i in target.half() for i in listed), sorted(listed)
 
 
 def test_c1_the_manifest_lists_exactly_the_public_functions_of_the_columns_module():

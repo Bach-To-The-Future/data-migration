@@ -205,7 +205,7 @@ def _guid_key(value: Column) -> Column:
         F.raise_error(F.concat(F.lit("Not a uniqueidentifier: "), value)))
 
 
-@helper(family="comparison", version="1.0.0", differences=[], naive_built_in="Column ==, <> and <, <=, >, >= on the guid text")
+@helper(family="comparison", version="1.0.0", differences=["2.14"], naive_built_in="Column ==, <> and <, <=, >, >= on the guid text")
 def guid_compare(op: str, a: Value, b: Value) -> Column:
     """`a op b` over uniqueidentifier values given as `8-4-4-4-12` hex text, as SQL Server compares them."""
     if op not in _EQUALITY and op not in _ORDERING:
@@ -213,7 +213,7 @@ def guid_compare(op: str, a: Value, b: Value) -> Column:
     return {**_EQUALITY, **_ORDERING}[op](_guid_key(_col(a)), _guid_key(_col(b)))
 
 
-@helper(family="comparison", version="1.0.0", differences=[], naive_built_in="orderBy on the guid text")
+@helper(family="comparison", version="1.0.0", differences=["2.14"], naive_built_in="orderBy on the guid text")
 def guid_sort_key(value: Value) -> Column:
     """A Column to `orderBy`: ascending order is SQL Server's `ORDER BY` over uniqueidentifier values given as text."""
     return _guid_key(_col(value))

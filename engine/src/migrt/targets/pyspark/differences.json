@@ -164,6 +164,14 @@
       "naive_built_in": "CAST"
     },
     {
+      "id": "2.14",
+      "section": "2. Collation, case sensitivity and trailing spaces",
+      "behaviour": "`<` and `orderBy` compare the text of the digits, first group first, so the first value is smaller; the two spellings of a value are different strings ([Databricks collation][d-collation])",
+      "reproduces": "None. Compare a key built from the groups of digits in SQL Server's order, in lower case",
+      "evidence": "SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string order. Added by the owner in [Support library: comparison, collation, NULL and string helpers](https://github.com/Bach-To-The-Future/data-migration/issues/47)",
+      "naive_built_in": "<"
+    },
+    {
       "id": "3.1",
       "section": "3. Numbers: division, implicit conversion, decimal precision",
       "behaviour": "`2.5`: `/` returns `DOUBLE` unless both operands are `DECIMAL` ([Databricks `/`][d-slash])",
