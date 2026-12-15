@@ -41,7 +41,7 @@ _EQUAL_CAVEAT = ("Exact for varchar and char (code page 1252) values under SQL_L
                  "SQL_ collation (for example the letters with a caron fold their case and the ligature of s and s equals 'ss'), and by "
                  "Latin1_General_CI_AS also ignores width; the key does not reproduce that beyond code page 1252. Any collation with an "
                  "accent-insensitive, kana-sensitive, width-sensitive, supplementary-character, variable-selector or UTF-8 form raises "
-                 "UnsupportedCollation; a case-insensitive collation not listed folds case with Spark's lower.")
+                 "UnsupportedCollation, and so does a case-insensitive collation the library has no case folding for.")
 
 
 def _col(value: Value) -> Column:
@@ -150,7 +150,8 @@ def key(value: Value, *, collation: str) -> Column:
         return F.rtrim(v)
     folds = _known(_data()["equality_folds"], collation)
     if folds is None:
-        return F.lower(F.rtrim(v))
+        raise UnsupportedCollation(f"The support library has no case folding for the collation {collation} yet, so it cannot "
+                                   "compare strings exactly under it.")
     fold = F.create_map(*[F.lit(x) for pair in folds.items() for x in pair])
     chars = F.filter(F.split(v, ""), lambda c: c != "")
     return F.when(v.isNotNull(), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), F.lower(c))))))
