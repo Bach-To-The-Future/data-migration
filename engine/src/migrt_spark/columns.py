@@ -34,7 +34,8 @@ _GUID = r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-
 
 _ORDER_CAVEAT = ("Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for unit 'bytes' over the characters of code page 1252 "
                  "that a varchar holds, and for unit 'utf16_units' over the ASCII letters, digits and space only. A string with "
-                 "any other character makes the Spark query fail when it is evaluated, naming the collation and the character.")
+                 "any other character makes the Spark query fail when it is evaluated, naming the collation and the character. "
+                 "Of two strings that are equal under the collation, MIN and MAX may return either spelling.")
 _EQUAL_CAVEAT = ("Exact for varchar and char (code page 1252) values under SQL_Latin1_General_CP1_CI_AS, SQL_Latin1_General_CP1_CS_AS, "
                  "Latin1_General_CI_AS and Latin1_General_BIN2. For nvarchar and nchar, SQL Server compares by Windows rules even under an "
                  "SQL_ collation (for example the letters with a caron fold their case and the ligature of s and s equals 'ss'), and by "
