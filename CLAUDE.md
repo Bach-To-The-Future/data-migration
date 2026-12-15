@@ -29,6 +29,10 @@ Of the five canonical triage roles, `ready-for-agent`, `ready-for-human` and `wo
 
 Single-context: one `CONTEXT.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
 
+### Design reviews and drift
+
+When to run the drift report, and how a fresh reviewer is run on a design document: see `docs/agents/design-reviews.md`.
+
 ## Engine
 
 The engine is in `engine/`; see `engine/README.md`. Its lint, type checks and tests run only in the sandbox toolbox: `sh sandbox/engine-tests.sh` (the fast gate; `--all` runs every test), which needs Docker running and `python corpus/build.py` done.
