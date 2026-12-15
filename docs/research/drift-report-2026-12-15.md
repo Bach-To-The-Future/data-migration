@@ -1,6 +1,6 @@
 # Drift report, 15 December 2026
 
-The first run of `egm-drift-report` ([when to run it](../agents/design-reviews.md)): `docs/spec/` and `docs/adr/` against `engine/`, at commit 73b8d34. **Nothing named here has been changed.** The owner decides which side of each finding is wrong; an approved finding becomes a ticket.
+The first run of `egm-drift-report` ([when to run it](../agents/design-reviews.md)): `docs/spec/` and `docs/adr/` against `engine/`, at commit 73b8d34. The run itself changed nothing. **The owner approved every finding the same day.** Where each went: 1, [#226](https://github.com/Bach-To-The-Future/data-migration/issues/226), with shared read leases later in [#228](https://github.com/Bach-To-The-Future/data-migration/issues/228); 2, [#229](https://github.com/Bach-To-The-Future/data-migration/issues/229); 3, [#227](https://github.com/Bach-To-The-Future/data-migration/issues/227); 4, [#205](https://github.com/Bach-To-The-Future/data-migration/issues/205); 5, [#230](https://github.com/Bach-To-The-Future/data-migration/issues/230); 6 to 9, corrected in the documents. The findings below are as they stood at commit 73b8d34.
 
 The skill can only be started by a person, so the session followed its `SKILL.md`. **Findings 1, 3 and 4 were first raised by the `egm-review` reviewers trialled the same day on ADR 0021,** and then confirmed against the code; the drift pass alone had not found them.
 
