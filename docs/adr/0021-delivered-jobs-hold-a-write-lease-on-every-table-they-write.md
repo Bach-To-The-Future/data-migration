@@ -12,7 +12,7 @@ Emulated transactions ([ADR 0002](0002-compensating-restore-transactions-by-defa
 We decided:
 
 - **The assumption is restated:** at most one writer per table at any moment, converted or not, across every project in the environment.
-- **Enforcement by lease.** Each delivered job takes a lease on every table it writes before its first write, recorded in the support library's state table. A second generated writer that finds a live lease fails at once with a clear error naming the table and the holder, rather than proceeding. _(Replaced for a restarted run of the same job by the 7 November amendment below: it waits.)_ Writers outside the generated code cannot be stopped this way, and the restated assumption still binds them.
+- **Enforcement by lease.** Each delivered job takes a lease on every table it writes before its first write, recorded in the support library's state table. _(Widened by the 15 December amendment below: also on every table its checks read.)_ A second generated writer that finds a live lease fails at once with a clear error naming the table and the holder, rather than proceeding. _(Replaced for a restarted run of the same job by the 7 November amendment below: it waits.)_ Writers outside the generated code cannot be stopped this way, and the restated assumption still binds them.
 - **Recovery on start.** Delivered session state records each transaction's start versions and every scratch table in the same state table. At the start of every run it checks for unfinished transactions and scratch tables left by a crash, and recovers them before any other work: it restores the recorded versions, drops the scratch tables and releases the leases. The recovery command still ships in the project, for manual use. _(Narrowed by the amendment below: only the starting job's own entries and entries under expired leases are recovered, never anything under a live lease. A restore can also be refused, which holds back the runs that share its tables: [ADR 0002](0002-compensating-restore-transactions-by-default.md), amended.)_
 
 Both are stated in the client sign-off document with the restated assumption.
@@ -79,3 +79,19 @@ Decided by the owner. The retry and the guard are built by [#184](https://github
 The first paragraph above counts the row-version counter among the things that are correct only while nothing else writes the same table. That holds for an identity counter, which is one per table: the table's lease keeps a second writer out. It does not hold for the row-version counter (one per database) or for a sequence's counter (one per sequence): jobs that write different tables hold different leases and still draw from the same counter. A draw that read the counter, moved it with a conditional update and then read it back to check could give two such jobs the same values, with no error.
 
 **Each draw from a counter shared beyond one table is atomic in itself, whatever leases are held:** one conditional statement on the state table, won only if it changed or inserted the counter's row, and run again with a fresh draw if it did not. Each attempt tags its row with a token of its own, so a statement that committed and then failed, and was run again, is recognised as the caller's own and returned as won, with no gap. A gap appears only when another draw came in between, and never a repeat. An identity counter keeps resting on the lease, and behaves exactly as before. This amends the paragraph; it does not change the lease rule.
+
+## Amendment, 15 December 2026: a job also holds the tables its checks read
+
+Foreign-key checks and referential actions read parent and child tables the job held no lease on. Another job could delete a parent between a child's check and its write: both succeeded and an orphan row remained, with neither breaking the one-writer-per-table assumption ([#226](https://github.com/Bach-To-The-Future/data-migration/issues/226)).
+
+**A statement takes the write lease on every table its constraint checks and referential actions read,** besides those it writes: the parents of an insert, or of an update of foreign-key columns; the children of a delete, or of an update of referenced columns, under every action, `NO ACTION` included; and what referential actions read and write in turn. The catalog, the kind of statement and the columns it sets fix the set, whatever rows match. The statement takes them sorted by table name, before it reads any of them. A table held only to be read is not written: a refused restore of it does not stop this run from reading it.
+
+**Jobs that write under one common parent table run one after another,** although neither writes the parent. Shared read leases would let them run together; they are a later ticket ([#228](https://github.com/Bach-To-The-Future/data-migration/issues/228)), not needed for the release.
+
+**What this does not give:** leases are kept until the job ends, so the order covers one statement, not a job's whole run. Two jobs never wait for each other, since a different job fails at once, though each may fail on a table the other holds. Two runs of one job that run at the same time, which the restart rule does not expect, can each wait for the other until the wait times out.
+
+**A statement that reads a flagged table is now refused too:** it takes the table's lease, which retries the restore and is refused if it still fails. This narrows ADR 0002's "writers of other tables go on".
+
+Two jobs asking for one lease never both get it, wherever one is stalled: the claim's statement reads the state table, so Delta fails a claim that another has beaten.
+
+Decided by the owner.
