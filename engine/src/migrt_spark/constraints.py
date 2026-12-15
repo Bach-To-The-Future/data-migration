@@ -20,10 +20,9 @@ from pyspark.sql import Column as SparkColumn
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
+from . import columns as column_helpers
 from .errors import Failure, UnsupportedCollation
 from .tables import Column, ForeignKey, TableSpec, Unique
-
-SUPPORTED_TOKENS = {"CI", "CS", "AS", "BIN", "BIN2"}
 
 
 def is_string(column: Column) -> bool:
@@ -39,15 +38,12 @@ def normalised(spec: TableSpec, column: Column, expr: SparkColumn, default: str)
     if not is_string(column):
         return expr
     collation = collation_of(spec, column, default)
-    tokens = set(collation.replace("-", "_").split("_"))
-    unsupported = {t for t in tokens if t in ("AI", "KS", "WS", "SC", "VSS")} | (
-        {"UTF8"} if "UTF8" in tokens else set())
-    if unsupported or not tokens & SUPPORTED_TOKENS:
+    try:
+        return column_helpers.key(expr, collation=collation)
+    except UnsupportedCollation as e:
         raise UnsupportedCollation(
             f"Column {spec.qualified}.{column.name} has collation {collation}, which the support library cannot compare "
-            f"exactly yet; no write that compares it is made.")
-    value = F.rtrim(expr)
-    return F.lower(value) if "CI" in tokens else value
+            f"exactly yet; no write that compares it is made.") from e
 
 
 def all_of(conditions: list[SparkColumn]) -> SparkColumn:

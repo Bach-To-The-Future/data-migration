@@ -82,6 +82,9 @@ src/migrt_spark/       the PySpark target's support library, shipped in every de
   constraints.py       not null, check, key, unique and foreign-key enforcement
   state.py             the state table: counters, leases, transaction start versions, scratch registrations
   recovery.py          recovery on start and the recovery command
+  columns.py           column helpers for the silent differences of strings and guids (comparison, keys, ordering), reached as ss.columns
+  registry.py          the API manifest: each helper's own version, the differences it handles, its naive built-in and caveat
+  collation_weights.json  the ordering weights, read from SQL Server, with where they came from
   errors.py            TsqlError and the library's named errors
   target_errors.py     Spark and Delta failures to error classes (spark-failures.json)
   source_errors.py     applies the source's half of the error mapping (the project's error-mapping.json)

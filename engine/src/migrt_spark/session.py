@@ -25,7 +25,7 @@ from pyspark.sql import Column as SparkColumn
 from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
-from . import constraints, deltaops, raiserror, recovery
+from . import columns, constraints, deltaops, raiserror, recovery
 from .config import TRIGGER_NESTING_LIMIT, VERSION_TAG, Config
 from .errors import (CounterNotInitialised, ErrorFieldUnknown, ErrorMappingNotLoaded, Failure, LeaseHeld, LeaseLost,
                      LeaseWaitTimeout, ManualWrite, RestoreRefused, RethrowOutsideHandler, ScopeAborted, TsqlError,
@@ -108,6 +108,7 @@ class SessionState:
         self.prefix = f"ms_{VERSION_TAG}_{re.sub(r'[^0-9A-Za-z]', '_', run)}_"
         # what @@ROWCOUNT, @@ERROR, @@IDENTITY and friends hold
         self.rowcount, self.at_error, self.identity = 0, 0, None
+        self.columns = columns                          # SQL Server's answers on string and guid columns
         self.twin = Twins(self)                         # T-SQL's rules on single values, for procedural code
         self.options: dict[str, bool] = {"NOCOUNT": False}   # the session options generated code sets (`set_option`)
         self.error: TsqlError | None = None
