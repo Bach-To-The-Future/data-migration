@@ -12,8 +12,8 @@ Emulated transactions ([ADR 0002](0002-compensating-restore-transactions-by-defa
 We decided:
 
 - **The assumption is restated:** at most one writer per table at any moment, converted or not, across every project in the environment.
-- **Enforcement by lease.** Each delivered job takes a lease on every table it writes before its first write, recorded in the support library's state table. A second generated writer that finds a live lease fails at once with a clear error naming the table and the holder, rather than proceeding. Writers outside the generated code cannot be stopped this way, and the restated assumption still binds them.
-- **Recovery on start.** Delivered session state records each transaction's start versions and every scratch table in the same state table. At the start of every run it checks for unfinished transactions and scratch tables left by a crash, and recovers them before any other work: it restores the recorded versions, drops the scratch tables and releases the leases. The recovery command still ships in the project, for manual use. _(Narrowed by the amendment below: only the starting job's own entries and entries under expired leases are recovered, never anything under a live lease.)_
+- **Enforcement by lease.** Each delivered job takes a lease on every table it writes before its first write, recorded in the support library's state table. A second generated writer that finds a live lease fails at once with a clear error naming the table and the holder, rather than proceeding. _(Replaced for a restarted run of the same job by the 7 November amendment below: it waits.)_ Writers outside the generated code cannot be stopped this way, and the restated assumption still binds them.
+- **Recovery on start.** Delivered session state records each transaction's start versions and every scratch table in the same state table. At the start of every run it checks for unfinished transactions and scratch tables left by a crash, and recovers them before any other work: it restores the recorded versions, drops the scratch tables and releases the leases. The recovery command still ships in the project, for manual use. _(Narrowed by the amendment below: only the starting job's own entries and entries under expired leases are recovered, never anything under a live lease. A restore can also be refused, which holds back the runs that share its tables: [ADR 0002](0002-compensating-restore-transactions-by-default.md), amended.)_
 
 Both are stated in the client sign-off document with the restated assumption.
 
@@ -47,7 +47,7 @@ A crashed job's leases therefore block other writers only until they expire.
 
 Decided in [Independent review of the assembled spec](https://github.com/Bach-To-The-Future/data-migration/issues/28), findings T2 and T3 of the final review:
 
-- **A run restarted within the expiry** after a crash waits for its earlier run's lease to expire. It fails at once with an error stating when the lease expires, and does not try to tell a crashed run from a live one sooner.
+- **A run restarted within the expiry** after a crash waits for its earlier run's lease to expire. It fails at once with an error stating when the lease expires, and does not try to tell a crashed run from a live one sooner. _("It fails at once" is replaced by the 7 November amendment below: a run of the same job waits.)_
 - **The manual recovery command** by default touches only its own job's entries and entries under expired leases. Forcing recovery of a live lease requires naming the holder's run explicitly; the forced recovery is recorded in the state table and shown in the next report.
 
 The cost of the first: a restart after a crash can wait up to the expiry, 10 minutes by default.
