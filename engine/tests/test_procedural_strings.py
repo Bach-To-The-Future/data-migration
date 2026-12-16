@@ -7,12 +7,14 @@ SQL Server is the oracle: the twins are compared with it value by value, and eac
 the sandbox's local Spark while the same T-SQL runs on SQL Server. Expected values never come from a table written here."""
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import re
 
 import pytest
 
 import migrt_spark as lib
+from migrt.core.catalog import Snapshot
 from generation_helpers import generate_text
 from lowering_helpers import parameter
 from support_columns_cases import guid_sample, guid_text
@@ -440,7 +442,6 @@ PADDING_STORES = {
     "varchar(5) parameter into a char(5) variable": "DECLARE @c char(5);\nSET @c = @v;",
     "varchar(5) parameter into a char(5) variable as it is declared": "DECLARE @c char(5) = @v;",
     "nvarchar(4) parameter into an nchar(4) output parameter": "SET @rn = @n;",
-    "five-letter literal into a char(5) variable": "DECLARE @c char(5);\nSET @c = 'abcde';",
     "varchar(5) parameter into a char(5) column": "INSERT ref.Customer (CustomerCode, Name, Region) VALUES ('zz', N'z', @v);",
 }
 
@@ -471,3 +472,134 @@ def test_criterion_7_a_store_between_fixed_length_strings_of_the_same_length_is_
 
     assert file.layer1.passed, file.layer1.failures
     assert not any("length" in m.reason for m in file.file.manual_items), [m.reason for m in file.file.manual_items]
+
+
+FILLING_LITERALS = {
+    "one letter into a char(1) variable as it is declared": "DECLARE @f char(1) = 'Y';",
+    "five letters into a char(5) variable": "DECLARE @c char(5);\nSET @c = 'NORTH';",
+    "two letters into an nchar(2) variable": "DECLARE @n nchar(2);\nSET @n = N'ab';",
+    "five letters into a char(5) column": "INSERT ref.Customer (CustomerCode, Name, Region) VALUES ('zz', N'z', 'NORTH');",
+}
+
+
+@pytest.mark.parametrize("statement", list(FILLING_LITERALS.values()), ids=list(FILLING_LITERALS))
+def test_a_literal_that_fills_a_char_or_nchar_exactly_needs_no_padding_and_is_generated(corpus_snapshot, statement):
+    sql = f"CREATE PROCEDURE sales.uspPad AS BEGIN\n{statement}\nRETURN 0;\nEND"
+    file = generate_text(corpus_snapshot, sql, kind="procedure", name="uspPad", parameters=[])
+
+    assert file.layer1.passed, file.layer1.failures
+    assert not [m for m in file.file.manual_items if m.waits_for == ("#47",)], [m.reason for m in file.file.manual_items]
+
+
+def mixed(statement: str) -> str:
+    return ("CREATE PROCEDURE sales.uspMix @a char(3), @b nchar(5), @c char(5), @d char(5), @v varchar(5), @i int,\n"
+            "    @r3 char(3) OUTPUT, @r5 char(5) OUTPUT, @rn nchar(5) OUTPUT, @rv varchar(9) OUTPUT AS BEGIN\n"
+            f"{statement}\nRETURN 0;\nEND")
+
+
+MIXED_PARAMETERS = ([text_parameter("@a", "char", 3), text_parameter("@b", "nchar", 5), text_parameter("@c", "char", 5),
+                     text_parameter("@d", "char", 5), text_parameter("@v", "varchar", 5), parameter("@i")]
+                    + [text_parameter(f"@{n}", t, k, direction="output")
+                       for n, t, k in (("r3", "char", 3), ("r5", "char", 5), ("rn", "nchar", 5), ("rv", "varchar", 9))])
+# Each result is a char or nchar in SQL Server, which pads an operand the generated code would pass on as it is.
+UNPADDED = {
+    "COALESCE of a char(3) and an nchar(5)": "SET @rn = COALESCE(@a, @b);",
+    "COALESCE of a varchar(5) and an nchar(5)": "SET @rn = COALESCE(@v, @b);",
+    "COALESCE of a char(3) and a char(5)": "SET @r5 = COALESCE(@a, @c);",
+}
+PADDED_ALREADY = {
+    "COALESCE of two char(5)": "SET @r5 = COALESCE(@c, @d);",
+    "COALESCE with NULL first": "SET @r5 = COALESCE(NULL, @c);",
+    "COALESCE whose result is a varchar": "SET @rv = COALESCE(@a, @v);",
+}
+
+
+@pytest.mark.parametrize("statement", list(UNPADDED.values()), ids=list(UNPADDED))
+def test_a_char_or_nchar_result_that_would_pad_an_operand_is_manual_work(corpus_snapshot, statement):
+    file = generate_text(corpus_snapshot, mixed(statement), kind="procedure", name="uspMix", parameters=MIXED_PARAMETERS)
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.fails_when_called
+    waiting = [m for m in file.file.manual_items if m.waits_for == ("#47",)]
+    assert waiting, [(m.reason, m.waits_for) for m in file.file.manual_items]
+    assert not any(TICKET.search(m.reason) for m in file.file.manual_items)
+
+
+@pytest.mark.parametrize("statement", list(PADDED_ALREADY.values()), ids=list(PADDED_ALREADY))
+def test_a_result_whose_operands_need_no_padding_is_generated(corpus_snapshot, statement):
+    file = generate_text(corpus_snapshot, mixed(statement), kind="procedure", name="uspMix", parameters=MIXED_PARAMETERS)
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+
+
+UNPADDED_COLUMNS = {
+    "ISNULL of a char(5) with a shorter literal": "ISNULL(c.Region, 'x')",
+    "ISNULL of a char(5) with a varchar column": "ISNULL(c.Region, c.CustomerCode)",
+    "CASE over a char(5) and a shorter literal cast to char(3)":
+        "CASE WHEN c.CustomerId = 1 THEN c.Region ELSE CAST('q' AS char(3)) END",
+    "COALESCE of a varchar column and an nchar": "COALESCE(c.CustomerCode, CAST('q' AS nchar(20)))",
+}
+PADDED_COLUMNS = {
+    "CASE whose result is a varchar": "CASE WHEN c.CustomerId = 1 THEN c.Region ELSE c.CustomerCode END",
+    "CASE over literals": "CASE WHEN c.CustomerId = 1 THEN 'Yes' ELSE 'No' END",
+}
+
+
+def selected(corpus_snapshot, expression: str):
+    file = generate_text(corpus_snapshot, f"CREATE VIEW sales.vTest AS SELECT {expression} AS V FROM ref.Customer AS c")
+    assert file.layer1.passed, file.layer1.failures
+    return file
+
+
+@pytest.mark.parametrize("expression", list(UNPADDED_COLUMNS.values()), ids=list(UNPADDED_COLUMNS))
+def test_a_char_or_nchar_column_result_that_would_pad_an_operand_is_manual_work(corpus_snapshot, expression):
+    file = selected(corpus_snapshot, expression)
+
+    waiting = [m for m in file.file.manual_items if "#47" in m.waits_for]
+    assert waiting, [(m.reason, m.waits_for) for m in file.file.manual_items]
+    assert not any(TICKET.search(m.reason) for m in file.file.manual_items)
+
+
+@pytest.mark.parametrize("expression", list(PADDED_COLUMNS.values()), ids=list(PADDED_COLUMNS))
+def test_a_column_result_whose_operands_need_no_padding_is_generated(corpus_snapshot, expression):
+    file = selected(corpus_snapshot, expression)
+
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+
+
+UTF8 = "Latin1_General_100_CI_AS_SC_UTF8"
+
+
+def under_utf8(snapshot, database: str = "RetailSample"):
+    """The snapshot with the database's collation a UTF-8 one, under which varchar(n) holds n bytes of UTF-8."""
+    objects = [dataclasses.replace(o, facts=tuple(dataclasses.replace(f, value=UTF8) if f.name == "collation" else f
+                                                  for f in o.facts)) if o.identity == database else o
+               for o in snapshot.objects]
+    return Snapshot.of("test", objects)
+
+
+def test_a_varchar_parameter_under_a_utf8_collation_is_manual_work_never_cut_by_characters(corpus_snapshot):
+    sql = "CREATE PROCEDURE sales.uspWide @v varchar(3), @rv varchar(3) OUTPUT AS BEGIN\nSET @rv = @v;\nEND"
+    file = generate_text(under_utf8(corpus_snapshot), sql, kind="procedure", name="uspWide",
+                         parameters=[text_parameter("@v", "varchar", 3),
+                                     text_parameter("@rv", "varchar", 3, direction="output")])
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.fails_when_called
+    waiting = [m for m in file.file.manual_items if m.waits_for == ("#89",)]
+    assert waiting, [(m.reason, m.waits_for) for m in file.file.manual_items]
+    assert all(UTF8.lower() in m.reason.lower() for m in waiting), [m.reason for m in waiting]
+
+
+def test_nvarchar_and_varchar_max_parameters_under_a_utf8_collation_are_generated_and_not_held_to_code_page_1252(
+        corpus_snapshot):
+    sql = ("CREATE PROCEDURE sales.uspWide @n nvarchar(3), @m varchar(max), @rn nvarchar(3) OUTPUT AS BEGIN\n"
+           "SET @rn = @n;\nEND")
+    file = generate_text(under_utf8(corpus_snapshot), sql, kind="procedure", name="uspWide",
+                         parameters=[text_parameter("@n", "nvarchar", 3), text_parameter("@m", "varchar", -1),
+                                     text_parameter("@rn", "nvarchar", 3, direction="output")])
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+    assert "to_string(n," in file.text and "to_string(m," not in file.text

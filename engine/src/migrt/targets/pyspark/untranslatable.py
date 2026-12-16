@@ -138,6 +138,20 @@ def detect(artefact: Artefact, handled: AbstractSet[str]) -> list[Finding]:
     return found
 
 
+def _unpadded(node: Node) -> bool:
+    """Whether SQL Server types this COALESCE or CASE as a char or nchar and so pads an operand that the generated code
+    would pass on as it is."""
+    operands = [c for c in node.children if node.kind != "case" or c.role in ("then", "else")]
+    sources = [c.children[0] if c.kind == "implicit_convert" and not c.attrs.get("fits") else c for c in operands]
+    types = [s.type for s in sources if s.kind != "null" and s.type is not None and s.type.name == "string"]
+    if not types or any(t.length() == "unlimited" for t in types):
+        return False
+    # The result takes the kind of the operand of highest precedence: nvarchar, nchar, varchar, then char.
+    top = max(types, key=lambda t: (t.str_param("unit") == "utf16_units", not t.flag("fixed")))
+    longest = max(int(t.length()) for t in types)
+    return top.flag("fixed") and any(not t.flag("fixed") or int(t.length()) < longest for t in types)
+
+
 def _findings(node: Node, handled: AbstractSet[str]) -> list[Finding]:
     out: list[Finding] = []
     reason = reason_for_kind(node.kind, handled)
@@ -158,6 +172,9 @@ def _findings(node: Node, handled: AbstractSet[str]) -> list[Finding]:
         out.append(Finding(node.id, node.kind,
                            "a store that cuts or rounds its value is reproduced by the support library's typed "
                            "assignment, which is not built yet", (helpers,)))
+    if node.kind in ("first_non_null", "case") and _unpadded(node):
+        out.append(Finding(node.id, node.kind, "its result is a char or nchar, which pads a shorter operand: the support "
+                                               "library does not do that yet", (STRING_HELPERS,)))
     if STALE in node.attrs:
         out.append(Finding(node.id, STALE,
                            f"the scope entries it depends on may be stale after the scope barrier at "
