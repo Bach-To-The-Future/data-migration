@@ -24,7 +24,7 @@ spec.loader.exec_module(tool)
 
 # What the development corpus gives today (the release hold-out is not measured, issue #38). A ticket that moves any of these
 # updates them. docs/corpus/blockers-baseline.md is the starting point, measured before the selection.
-PINNED = {"procedures": 62, "root_blockers": 377, "at_most_1": 12, "at_most_3": 27, "whole": 2, "ceiling": 50}
+PINNED = {"procedures": 62, "root_blockers": 331, "at_most_1": 13, "at_most_3": 31, "whole": 2, "ceiling": 50}
 
 
 @pytest.fixture(scope="module")
@@ -122,7 +122,7 @@ def test_the_corpus_numbers_are_the_ones_the_tickets_report_against(corpus_with_
 
 # Measured with every artefact alone (the tool's first form, `project=False`): a read of a corpus view and a call to a corpus function
 # counted as blockers. A project run generates them all and imports each, so the numbers a ticket reports are with the project.
-ISOLATED = {"procedures": 62, "root_blockers": 380, "at_most_1": 12, "at_most_3": 26, "whole": 0, "ceiling": 50}
+ISOLATED = {"procedures": 62, "root_blockers": 334, "at_most_1": 13, "at_most_3": 30, "whole": 0, "ceiling": 50}
 
 
 def numbers(s) -> dict:
