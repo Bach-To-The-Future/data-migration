@@ -454,3 +454,16 @@ def test_criterion_6_no_such_assumption_without_an_nvarchar_compared_under_a_non
     assert file.layer1.passed, file.layer1.failures
     assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
     assert not [a for a in file.file.assumptions if "1252" in a], file.file.assumptions
+
+
+@pytest.mark.parametrize("select, expected", [
+    ("SELECT c.Name AS V, COUNT(*) AS N FROM ref.Customer AS c GROUP BY c.Name", 1),
+    ("SELECT c.Name AS V, c.CustomerCode AS W, COUNT(*) AS N FROM ref.Customer AS c GROUP BY c.Name, c.CustomerCode", 1),
+    ("SELECT c.CustomerId AS V, COUNT(*) AS N FROM ref.Customer AS c GROUP BY c.CustomerId", 0),
+])
+def test_group_by_a_string_records_that_the_spelling_returned_is_not_fixed(corpus_snapshot, select, expected):
+    file = generate_text(corpus_snapshot, f"CREATE VIEW sales.vTest AS {select}")
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+    assert len([a for a in file.file.assumptions if "spelling" in a]) == expected, file.file.assumptions

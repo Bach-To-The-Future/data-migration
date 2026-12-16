@@ -82,6 +82,17 @@ NULLABLE_ASSUMPTION = ("A column of a temp table or table variable with neither 
                        "column is not.")
 
 
+def _fills(node: Node, target: VType) -> bool:
+    """Whether the value is a literal exactly as long as the char or nchar `target`, which therefore pads nothing."""
+    literal = node.children[0] if node.kind == "implicit_convert" and not node.attrs.get("fits") else node
+    value = literal.attrs.get("value") if literal.kind == "literal" and "secret_setting" not in literal.attrs else None
+    if not isinstance(value, str) or target.length() == T.UNLIMITED:
+        return False
+    utf8 = target.str_param("unit") == "bytes" and str(target.param("collation") or "").upper().endswith("_UTF8")
+    held = len(value.encode("utf-8")) if utf8 else len(value.encode("utf-16-le")) // 2
+    return held == int(target.length())
+
+
 class Procedural(Queries):
     return_type: VType | None = None          # what a scalar function returns, set while lowering its body
 
@@ -237,6 +248,7 @@ class Procedural(Queries):
             narrower = (target.flag("fixed") and not value.flag("fixed")) or (     # a char or nchar pads what is not one
                 wanted != held and wanted != T.UNLIMITED
                 and (held == T.UNLIMITED or target.flag("fixed") or int(wanted) < int(held)))
+            narrower = narrower and not (target.flag("fixed") and _fills(node, target))
         elif value.name == "decimal" and target.name == "decimal":
             narrower = (target.int_param("precision"), target.int_param("scale")) != (
                 value.int_param("precision"), value.int_param("scale"))

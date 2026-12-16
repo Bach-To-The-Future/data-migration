@@ -518,7 +518,13 @@ class Generator:
                 continue
             length, unit = p.type.length(), p.type.str_param("unit")
             length = None if length == "unlimited" else int(length)
-            if length is None and unit == "utf16_units":
+            collation = str(p.type.param("collation") or "")
+            utf8 = unit == "bytes" and collation.upper().endswith("_UTF8")
+            if length is None and (unit == "utf16_units" or utf8):
+                continue        # nothing to cut, and every character can be held
+            if utf8:
+                self.draft.manual_item_at(p, f"under the UTF-8 collation {collation} a varchar or char holds a number of "
+                                             "bytes of UTF-8, which the support library does not cut to yet", ("#89",))
                 continue
             python = self.params[p.attrs["name"].casefold()]
             fixed = ", fixed=True" if p.type.flag("fixed") else ""
@@ -1270,6 +1276,9 @@ class Generator:
         self.draft.emit("    ).agg(", [_shallow(node)])
         for key, spelling in spellings:
             self.draft.emit(f"        {spelling},", [key])
+        if spellings:
+            self.draft.assume(f"{self.artefact.identity}: values that SQL Server groups as equal come out of GROUP BY as "
+                              "one of their spellings; which one is fixed by neither SQL Server nor the generated code")
         in_agg = [o for o in outputs if any(n.kind in AGGREGATE_KINDS for n in o.walk())]
         manual_outputs = set()
         for output in in_agg:
