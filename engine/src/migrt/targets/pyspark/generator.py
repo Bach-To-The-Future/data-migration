@@ -47,6 +47,7 @@ from ...core import vocabulary
 from ...core.checker import OUTPUT
 from ...core.differences import Catalogue
 from ...core.ir import Artefact, Node, VType
+from ...core.scopes import WRITES
 from . import layer1, untranslatable
 from .draft import Draft, GivenUp, Lines, ManualItem, Unsupported
 from . import types as spark_types
@@ -81,6 +82,8 @@ DESCRIPTIONS = {"view": "a view", "inline_function": "an inline table-valued fun
                 "procedure": "a stored procedure", "trigger": "a trigger", "query_batch": "a query batch script"}
 SPECIAL_CAUSES = {*untranslatable.SPECIAL, untranslatable.STALE, untranslatable.UNSUPPORTED_TYPE}
 # What a statement may be without being able to fail: reading these, comparing and assigning values cannot raise an error.
+# The statements that can change, or put back, rows an earlier query read
+CHANGES_ROWS = (*WRITES, "call_procedure", "rollback_transaction", "rollback_to_save_point")
 CANNOT_FAIL = frozenset({"procedure_body", "trigger_body", "batch_script_body", "batch", "declare_parameter", "literal", "null",
                          "variable", "compare", "and", "or", "not", "is_null", "rows_affected", "last_statement_error",
                          "first_non_null", "between", "in_list", "null_replacement",
@@ -733,8 +736,20 @@ class Generator:
         frame = self.plan(s.child("query"))
         self.draft.indent_since(mark, "    " * (self.depth - 1))
         self.draft.caveats[s.id] = STOPS_AT_ERROR
-        self.put(f"{self.result_sets}.append(ss.result_set({frame}))", [s])
-        self.done(s, f"{self.result_sets}[-1].count()")
+        count = f"{frame}.count()"
+        if self.changed_later(s):                       # held as it is now; otherwise it stays lazy and writes nothing
+            frame, count = f"ss.result_set({frame})", f"{self.result_sets}[-1].count()"
+        self.put(f"{self.result_sets}.append({frame})", [s])
+        self.done(s, count)
+
+    def changed_later(self, s: Node) -> bool:
+        """Whether a statement that runs after `s` can change rows: one later in the text, or any in a loop around it."""
+        nodes = list(self.artefact.body.walk())
+        later = nodes[next(i for i, n in enumerate(nodes) if n.id == s.id) + 1:]
+        for loop in nodes:
+            if loop.kind == "while" and any(n.id == s.id for n in loop.walk()):
+                later += list(loop.walk())
+        return any(n.kind in CHANGES_ROWS for n in later)
 
     @STATEMENTS(*TRANSACTION_CALLS)
     def transaction_statement(self, s: Node, container: Node) -> None:
@@ -914,7 +929,10 @@ class Generator:
             self.put(f"{self.params[s.attrs['return_variable'].casefold()]} = {result}.return_code", [_shallow(s)])
         for output, variable in received:
             self.put(f"{variable} = {result}.outputs[{output!r}]", [_shallow(s)])
-        self.put(f"{self.result_sets}.extend({result}.result_sets)", [_shallow(s)])
+        sets = f"{result}.result_sets"
+        if self.changed_later(s):                       # the callee left them lazy where it writes nothing after them
+            sets = f"map(ss.result_set, {sets})"
+        self.put(f"{self.result_sets}.extend({sets})", [_shallow(s)])
         self.done(s)
 
     # ------------------------------------------------------------------ values of procedural code

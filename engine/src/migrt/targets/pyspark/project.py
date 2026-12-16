@@ -73,8 +73,9 @@ def _result(generated: GeneratedFile) -> str:
     if generated.result == "column":
         return "a Column expression: use it in select, filter or withColumn"
     if generated.result == "procedure":
-        return ("a ProcedureResult with `return_code`, `outputs` and `result_sets`: each result set holds the rows its "
-                "query gave when it ran; read them before `ss.close()`, which drops what holds them")
+        return ("a ProcedureResult with `return_code`, `outputs` and `result_sets`: read each result set before "
+                "`ss.close()` and before anything else writes its tables (one that the code itself writes after is held "
+                "as its query gave it; any other is lazily evaluated)")
     return "nothing"
 
 
