@@ -15,10 +15,11 @@ from __future__ import annotations
 
 import itertools
 import re
+import unicodedata
 from typing import TYPE_CHECKING
 
 from . import deltaops
-from .errors import RestoreRefused, ScopeAborted, VersionVacuumed
+from .errors import RestoreRefused, ScopeAborted, UnsupportedCollation, VersionVacuumed
 from .state import lit
 
 if TYPE_CHECKING:
@@ -164,6 +165,7 @@ class TxManager:
     def save(self, name: str, real: _Real | None) -> None:
         if real is None or real is not self.real:
             raise self.ss.fail("transaction_request_without_begin", request="SAVE")
+        self._refuse_folded_match(name, real)
         real.saves.append((self._save_key(name), {t: deltaops.version(self.ss.spark, t) for t in real.versions}))
 
     def rollback_to(self, name: str, real: _Real | None) -> None:
@@ -178,16 +180,41 @@ class TxManager:
                 self._restore(real, {t: saved.get(t, v) for t, v in real.versions.items()})
                 del real.saves[i:]
                 return
+        self._refuse_folded_match(name, real)
         if name != real.name:
             raise self.ss.fail("savepoint_not_found", name=name)
         self._undo(real, dict(real.versions))
 
     def _save_key(self, name: str) -> str:
-        """A savepoint name as SQL Server matches it: trailing spaces never count, case only under a case-sensitive or binary
-        default collation. Accent, width and kana insensitivity are not applied."""
+        """A savepoint name as the library matches it: trailing spaces never count, case only under a case-sensitive or binary
+        default collation. What else a collation ignores is left to `_refuse_folded_match`."""
         name = name.rstrip(" ")
         exact = re.search(r"_(CS|BIN2?)(_|$)", self.ss.default_collation, re.IGNORECASE)
         return name if exact else name.lower()
+
+    def _refuse_folded_match(self, name: str, real: _Real) -> None:
+        """Refuse a savepoint name that SQL Server may take for one already saved although the library does not: they
+        differ only in accents (`_AI`), character width (no `_WS`) or kana type (no `_KS`)."""
+        key, folded = self._save_key(name), self._folded(name)
+        for other, _ in real.saves:
+            if other != key and self._folded(other) == folded:
+                raise UnsupportedCollation(
+                    f"The savepoint names {other} and {key} differ only in what the collation "
+                    f"{self.ss.default_collation} ignores (accents, width or kana type), so which one a rollback means "
+                    f"cannot be reproduced: this is manual work.")
+
+    def _folded(self, name: str) -> str:
+        """`_save_key` with everything else the default collation may ignore folded away too."""
+        key = self._save_key(name)
+        flags = self.ss.default_collation.upper().split("_")
+        if "BIN" in flags or "BIN2" in flags:
+            return key
+        text = unicodedata.normalize("NFD" if "WS" in flags else "NFKD", key)
+        if "AI" in flags:
+            text = "".join(c for c in text if not unicodedata.combining(c))
+        if "KS" not in flags:                                   # katakana as the hiragana it sounds
+            text = "".join(chr(ord(c) - 0x60) if "\u30a1" <= c <= "\u30f6" else c for c in text)
+        return text if "CS" in flags else text.casefold()
 
     # ------------------------------------------------------------------ statements that write more than one table
 
