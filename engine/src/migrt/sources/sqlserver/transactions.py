@@ -25,8 +25,8 @@ ISOLATION_LEVELS = {"ReadUncommitted", "ReadCommitted", "RepeatableRead", "Snaps
 class Transactions(Procedural):
     def __init__(self, *args):
         super().__init__(*args)
-        self.transaction_names: dict[str, str] = {}      # names given to BEGIN TRANSACTION in this body, by folded name
-        self.save_point_names: dict[str, str] = {}       # names given to SAVE TRANSACTION in this body
+        self.transaction_names: set[str] = set()         # names given to BEGIN TRANSACTION in this body, folded
+        self.save_point_names: set[str] = set()          # names given to SAVE TRANSACTION in this body, folded
 
     def transaction_name(self, name, statement) -> str | None:
         """The name a transaction statement gives or refers to: None if it has none; a variable is refused."""
@@ -45,7 +45,7 @@ class Transactions(Procedural):
             raise Opaque(s, "BEGIN TRANSACTION ... WITH MARK writes a mark to the transaction log: it is not lowered")
         name = self.transaction_name(s.Name, s)
         if name is not None:
-            self.transaction_names[name.casefold()] = name
+            self.transaction_names.add(name.casefold())
         return [Node("begin_transaction", self.span(s), None, {"name": name})]
 
     def s_CommitTransactionStatement(self, s) -> list[Node]:
@@ -63,9 +63,9 @@ class Transactions(Procedural):
             raise Opaque(s, f"{name} is both a savepoint and the name of a transaction in this body: which one the "
                             "rollback means is decided when it runs")
         if key in self.save_point_names:
-            return [Node("rollback_to_save_point", self.span(s), None, {"save_point": self.save_point_names[key]})]
+            return [Node("rollback_to_save_point", self.span(s), None, {"save_point": name})]
         if key in self.transaction_names:
-            return [Node("rollback_transaction", self.span(s), None, {"name": self.transaction_names[key]})]
+            return [Node("rollback_transaction", self.span(s), None, {"name": name})]
         raise Opaque(s, f"ROLLBACK TRANSACTION {name}: {name} is neither a savepoint nor a transaction named before this "
                         "point in this body (it may have been set by the caller)")
 
@@ -73,7 +73,7 @@ class Transactions(Procedural):
         name = self.transaction_name(s.Name, s)
         if name is None:
             raise Opaque(s, "SAVE TRANSACTION without a name")
-        self.save_point_names[name.casefold()] = name
+        self.save_point_names.add(name.casefold())
         return [Node("save_point", self.span(s), None, {"name": name})]
 
     def s_SetTransactionIsolationLevelStatement(self, s) -> list[Node]:

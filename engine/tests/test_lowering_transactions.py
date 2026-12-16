@@ -172,6 +172,22 @@ def test_rolling_back_the_named_outermost_transaction_is_a_rollback_of_all_of_it
     assert (tx(after)["min"], tx(after)["max"]) == (0, 0)
 
 
+def test_5_a_rollback_carries_the_name_as_written_in_the_rollback_not_in_the_begin_or_save(corpus_snapshot):
+    # the library resolves the name when the rollback runs, with SQL Server's rules: what it needs is the spelling the
+    # ROLLBACK used (BEGIN TRAN Main1 ... ROLLBACK TRAN MAIN1 is error 6401 at run time, not a rollback of Main1)
+    for text, kind, attr, written in [
+        ("BEGIN TRAN;\nSAVE TRAN Sp_One;\nUPDATE sales.[Order] SET Status = 2 WHERE OrderId = 1;\nROLLBACK TRAN SP_ONE;\n",
+         "rollback_to_save_point", "save_point", "SP_ONE"),
+        ("BEGIN TRAN;\nSAVE TRAN keep;\nSAVE TRAN Second;\nROLLBACK TRAN sEcOnD;\n",
+         "rollback_to_save_point", "save_point", "sEcOnD"),
+        ("BEGIN TRAN Main1;\nBEGIN TRAN;\nROLLBACK TRAN MAIN1;\n", "rollback_transaction", "name", "MAIN1"),
+    ]:
+        artefact = lowered(corpus_snapshot, text)
+        [rollback] = [n for n in statements(artefact.body) if n.kind.startswith("rollback")]
+        assert (rollback.kind, rollback.attrs[attr]) == (kind, written), text
+        assert not opaque_statements(artefact), text
+
+
 def test_the_transaction_depth_and_state_are_values_of_their_own(corpus_snapshot):
     artefact = lowered(corpus_snapshot, "DECLARE @n int = @@TRANCOUNT;\nIF XACT_STATE() = -1 ROLLBACK;")
 

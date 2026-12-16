@@ -14,6 +14,7 @@ This is not isolation. It rests on the single-writer assumption, which write lea
 from __future__ import annotations
 
 import itertools
+import re
 from typing import TYPE_CHECKING
 
 from . import deltaops
@@ -63,7 +64,8 @@ class _Real:
         self.id = id
         self.versions: dict[str, int] = {}
         self.ids: dict[str, str | None] = {}  # each table's identity when its version was noted
-        self.saves: dict[str, dict[str, int]] = {}
+        self.name: str | None = None         # the outermost level's name; an inner level's is never kept
+        self.saves: list[tuple[str, dict[str, int]]] = []    # the savepoints not yet rolled back to, oldest first
         self.created: list[str] = []         # temp tables created inside it, dropped if it is rolled back
         self.depth = 0
         self.implicit = implicit
@@ -134,9 +136,10 @@ class TxManager:
 
     # ------------------------------------------------------------------ explicit transactions
 
-    def begin(self) -> _Real:
+    def begin(self, name: str | None = None) -> _Real:
         if self.real is None:
             self.real = self._new(implicit=False)
+            self.real.name = name
         self.real.depth += 1
         self.real.implicit = False
         return self.real
@@ -149,8 +152,11 @@ class TxManager:
         if real.depth == 0:
             self._finish(real)
 
-    def rollback(self, mine: _Real | None = ...) -> None:     # type: ignore[assignment]
+    def rollback(self, mine: _Real | None = ..., name: str | None = None) -> None:     # type: ignore[assignment]
         real = self.real if mine is ... else mine
+        if name is not None:
+            self.rollback_to(name, real)
+            return
         if real is None or real is not self.real:
             raise self.ss.fail("transaction_request_without_begin", request="ROLLBACK")
         self._undo(real, dict(real.versions))
@@ -158,15 +164,29 @@ class TxManager:
     def save(self, name: str, real: _Real | None) -> None:
         if real is None or real is not self.real:
             raise self.ss.fail("transaction_request_without_begin", request="SAVE")
-        real.saves[name] = {t: deltaops.version(self.ss.spark, t) for t in real.versions}
+        real.saves.append((self._save_key(name), {t: deltaops.version(self.ss.spark, t) for t in real.versions}))
 
     def rollback_to(self, name: str, real: _Real | None) -> None:
-        if real is None or real is not self.real or name not in real.saves:
+        """`ROLLBACK TRANSACTION name`: to the latest savepoint of that name, which it consumes with every later one; else,
+        if it is the outermost level's name (case-sensitive), the whole transaction."""
+        if real is None or real is not self.real:
+            raise self.ss.fail("transaction_request_without_begin", request="ROLLBACK")
+        key = self._save_key(name)
+        for i in reversed(range(len(real.saves))):
+            found, saved = real.saves[i]
+            if found == key:
+                self._restore(real, {t: saved.get(t, v) for t, v in real.versions.items()})
+                del real.saves[i:]
+                return
+        if name != real.name:
             raise self.ss.fail("savepoint_not_found", name=name)
-        saved = real.saves[name]
-        self._restore(real, {t: saved.get(t, v) for t, v in real.versions.items()})
-        for later in list(real.saves)[list(real.saves).index(name) + 1:]:
-            del real.saves[later]
+        self._undo(real, dict(real.versions))
+
+    def _save_key(self, name: str) -> str:
+        """A savepoint name as the database's default collation compares it."""
+        if re.search(r"_(CS|BIN2?)(_|$)", self.ss.default_collation, re.IGNORECASE):
+            return name
+        return name.rstrip(" ").lower()
 
     # ------------------------------------------------------------------ statements that write more than one table
 
@@ -197,7 +217,7 @@ class TxManager:
         """A table that no longer exists (a temp table dropped at the end of its scope) is not restored."""
         if self.real is not None:
             self.real.versions.pop(target, None)
-            for saved in self.real.saves.values():
+            for _, saved in self.real.saves:
                 saved.pop(target, None)
             if self.real.created.count(target):
                 self.real.created.remove(target)
