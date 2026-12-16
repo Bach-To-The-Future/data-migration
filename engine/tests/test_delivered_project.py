@@ -254,12 +254,26 @@ def test_every_corpus_procedure_and_trigger_generates_passes_layer_1_and_is_repo
 
 @pytest.mark.slow
 def test_a_construct_replaced_by_a_failure_is_reported_as_manual_work_with_the_reason_of_the_one_that_failed(
-        engagement, extractor_server, tmp_path):
-    result = run(engagement, extractor_server, tmp_path, artefacts=[LABEL_VIEW])
+        engagement, tmp_path):
+    from migrt import engine
+
+    files = tmp_path / "files"
+    files.mkdir()
+    (files / "01_schema.sql").write_text(
+        (ROOT / "corpus" / "sample" / "database" / "01_schema.sql").read_text(encoding="utf-8"), encoding="utf-8")
+    # An accent-insensitive collation is not compared exactly, so the filter fails and takes the select with it.
+    (files / "02_view.sql").write_text(
+        "CREATE VIEW sales.vByRegion AS SELECT c.CustomerId FROM ref.Customer AS c\n"
+        "WHERE c.Region COLLATE Latin1_General_CI_AI IN ('emea', 'apac');\nGO\n", encoding="utf-8")
+    settings = engine.FolderSettings(collations={"RetailSample": "SQL_Latin1_General_CP1_CI_AS"}, time_zone="UTC",
+                                     version="2022", compatibility_levels={"RetailSample": 160},
+                                     language="us_english")
+    result = engine.preview_run(engagement, None, artefacts=["RetailSample.sales.vByRegion"], out_dir=tmp_path / "out",
+                                folders=[engine.Folder(files, "RetailSample")], settings=settings)
 
     [item] = read_json(result.report_data_path)["artefacts"]
     assert all(c["status"] == "manual work" for c in item["constructs"]), item["constructs"]
-    assert any("in_list over strings" in c["reason"] for c in item["constructs"])
+    assert any("IN over strings" in c["reason"] and "Latin1_General_CI_AI" in c["reason"] for c in item["constructs"])
     assert any("its code is not generated, because of manual work 1" in c["reason"] for c in item["constructs"])
 
 
