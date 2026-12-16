@@ -24,9 +24,13 @@ PYPROJECT = pathlib.Path(__file__).parents[1] / "pyproject.toml"
 HELPERS = ["compare", "equal", "not_equal", "key", "in_list", "null_if_equal", "between", "sort_key", "minimum", "maximum",
            "guid_compare", "guid_sort_key"]
 ORDERING_HELPERS = ["compare", "between", "sort_key", "minimum", "maximum"]
-# The helpers this change gives a `unit` (and `compare`, whose equality answer changes): version 1.1.0.
+# The helpers given a `unit` (and `compare`, whose equality answer changed with it).
 UNIT_HELPERS = ["key", "equal", "not_equal", "in_list", "null_if_equal"]
-CHANGED = set(UNIT_HELPERS) | {"compare"}
+# Each helper with a twin for procedural values, and that twin; each of these took one more minor version with it.
+TWINS = {"compare": "ss.twin.compare", "equal": "ss.twin.compare", "not_equal": "ss.twin.compare",
+         "between": "ss.twin.between", "in_list": "ss.twin.in_list", "guid_compare": "ss.twin.guid_compare"}
+VERSIONS = {**dict.fromkeys(HELPERS, "1.0.0"), "key": "1.1.0", "null_if_equal": "1.1.0", "compare": "1.2.0",
+            "equal": "1.2.0", "not_equal": "1.2.0", "in_list": "1.2.0", "between": "1.1.0", "guid_compare": "1.1.0"}
 UNITS = ["bytes", "utf16_units"]
 OPS = {"=": "=", "<>": "<>", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
@@ -127,7 +131,7 @@ def test_c1_each_entry_has_the_documented_fields():
         assert set(entry) == {"name", "family", "version", "signature", "meaning", "differences", "naive_built_in", "twin",
                               "caveat"}, name
         assert entry["family"] == "comparison", name
-        assert entry["version"] == ("1.1.0" if name in CHANGED else "1.0.0"), name
+        assert entry["version"] == VERSIONS[name], name
         assert re.fullmatch(r"\d+\.\d+\.\d+", entry["version"]), name
         assert isinstance(entry["signature"], str) and entry["signature"].strip(), name
         assert isinstance(entry["meaning"], str) and entry["meaning"].strip() and "\n" not in entry["meaning"], name
@@ -136,8 +140,18 @@ def test_c1_each_entry_has_the_documented_fields():
         assert (entry["differences"] == ["2.14"]) if name in ("guid_compare", "guid_sort_key") else True, name
         assert all(isinstance(i, str) and i in ids for i in entry["differences"]), (name, entry["differences"])
         assert entry["naive_built_in"] is None or (isinstance(entry["naive_built_in"], str) and entry["naive_built_in"].strip()), name
-        assert entry["twin"] is None, name
+        assert entry["twin"] == TWINS.get(name), name
         assert entry["caveat"] is None or (isinstance(entry["caveat"], str) and entry["caveat"].strip()), name
+
+
+def test_criterion_5_each_helper_with_a_twin_names_it_and_took_one_more_minor_version():
+    by_name = {e["name"]: e for e in lib.api_manifest()["helpers"]}
+    assert {n: e["twin"] for n, e in by_name.items() if e["twin"] is not None} == {
+        "compare": "ss.twin.compare", "equal": "ss.twin.compare", "not_equal": "ss.twin.compare",
+        "between": "ss.twin.between", "in_list": "ss.twin.in_list", "guid_compare": "ss.twin.guid_compare"}
+    assert {n: by_name[n]["version"] for n in ("compare", "equal", "not_equal", "in_list", "between", "guid_compare")} == {
+        "compare": "1.2.0", "equal": "1.2.0", "not_equal": "1.2.0", "in_list": "1.2.0", "between": "1.1.0",
+        "guid_compare": "1.1.0"}
 
 
 def test_c1_every_difference_a_helper_lists_is_an_entry_of_both_halves_of_the_catalogue():
@@ -158,7 +172,9 @@ def test_c1_the_manifest_lists_exactly_the_public_functions_of_the_columns_modul
 def test_c1_helper_version_returns_the_manifest_version_of_each_helper():
     for entry in lib.api_manifest()["helpers"]:
         assert lib.helper_version(entry["name"]) == entry["version"]
-    assert lib.helper_version("compare") == "1.1.0"
+    assert lib.helper_version("compare") == "1.2.0"
+    assert lib.helper_version("between") == "1.1.0"
+    assert lib.helper_version("key") == "1.1.0"
     assert lib.helper_version("sort_key") == "1.0.0"
 
 

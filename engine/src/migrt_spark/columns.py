@@ -55,26 +55,36 @@ def _ordering_key(value: Column, collation: str, unit: str) -> Column:
     more than every accented form of that letter. The accent-sensitive weights are doubled to make room for that."""
     exactness.check_ordering(collation)
     exactness.fold_table(collation, unit)     # refuses a unit that is neither
+    ranked, space = _ranks(unit)
+    entries = []
+    for char, (first, second) in ranked.items():
+        entries += [F.lit(char), F.array(F.array(*map(F.lit, first)), F.array(*map(F.lit, second)))]
+    weight = F.create_map(*entries)
+    missing = F.lit(f"Collation {collation}, unit {unit}: the ordering table has no weight for the character ")
+    chars = F.filter(F.split(F.rtrim(value), ""), lambda c: c != "")
+    ranks = F.transform(chars, lambda c: F.coalesce(F.try_element_at(weight, c), F.raise_error(F.concat(missing, c))))
+    first = _padded(F.flatten(F.transform(ranks, lambda r: r[0])), space[1])
+    second = _padded(F.flatten(F.transform(ranks, lambda r: r[1])), 2 * space[0])
+    return F.when(value.isNotNull(), F.array(first, second))
+
+
+@functools.cache
+def _ranks(unit: str) -> tuple[dict[str, tuple[list[int], list[int]]], list[int]]:
+    """For each character the ordering table covers, its accent-insensitive and accent-sensitive weights; and the table's
+    entry for the space."""
     unit_table = _data()["collations"][exactness.ORDERED_COLLATION][unit]
     table, expansions = unit_table["weights"], unit_table["expansions"]
     top = {}
     for sensitive, *insensitive in table.values():
         if len(insensitive) == 1:
             top[insensitive[0]] = max(top.get(insensitive[0], 0), sensitive)
-    entries = []
+    ranked = {}
     for char, (sensitive, *_) in table.items():
         letters = expansions.get(char, char)
-        first = [F.lit(table[x][1]) for x in letters]
-        second = [F.lit(2 * table[x][0]) for x in letters[:-1]] + [F.lit(2 * top[table[letters[-1]][1]] + 1 if char in expansions else 2 * sensitive)]
-        entries += [F.lit(char), F.array(F.array(*first), F.array(*second))]
-    weight = F.create_map(*entries)
-    missing = F.lit(f"Collation {collation}, unit {unit}: the ordering table has no weight for the character ")
-    chars = F.filter(F.split(F.rtrim(value), ""), lambda c: c != "")
-    ranks = F.transform(chars, lambda c: F.coalesce(F.try_element_at(weight, c), F.raise_error(F.concat(missing, c))))
-    space = table[" "]
-    first = _padded(F.flatten(F.transform(ranks, lambda r: r[0])), space[1])
-    second = _padded(F.flatten(F.transform(ranks, lambda r: r[1])), 2 * space[0])
-    return F.when(value.isNotNull(), F.array(first, second))
+        first = [table[x][1] for x in letters]
+        second = [2 * table[x][0] for x in letters[:-1]] + [2 * top[table[letters[-1]][1]] + 1 if char in expansions else 2 * sensitive]
+        ranked[char] = (first, second)
+    return ranked, table[" "]
 
 
 def _padded(weights: Column, space: int) -> Column:
@@ -90,7 +100,7 @@ def _padded(weights: Column, space: int) -> Column:
     return F.concat(F.aggregate(F.reverse(weights), start, step)["out"], F.array(F.lit(2 * space)))
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
+@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
         naive_built_in="Column == and !=, and Column <, <=, > and >= on strings", caveat=_ORDER_CAVEAT)
 def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a op b` as SQL Server compares strings under the collation: NULL if either side is NULL, trailing spaces never count."""
@@ -101,13 +111,13 @@ def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column
     return _ORDERING[op](_ordering_key(_col(a), collation, unit), _ordering_key(_col(b), collation, unit))
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
 def equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a = b` as SQL Server compares strings under the collation."""
     return key(a, collation=collation, unit=unit) == key(b, collation=collation, unit=unit)
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
 def not_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a <> b` as SQL Server compares strings under the collation."""
     return key(a, collation=collation, unit=unit) != key(b, collation=collation, unit=unit)
@@ -127,7 +137,7 @@ def key(value: Value, *, collation: str, unit: str) -> Column:
     return F.when(v.isNotNull(), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), c if "_CS_" in table else F.lower(c))))))
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.2.0", twin="ss.twin.in_list", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
 def in_list(value: Value, items: list[Value], *, collation: str, unit: str) -> Column:
     """`value IN (items)` as SQL Server compares strings under the collation: a NULL item makes a non-match unknown."""
     if not items:
@@ -141,7 +151,7 @@ def null_if_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     return F.when(equal(a, b, collation=collation, unit=unit), F.lit(None)).otherwise(_col(a))
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.7"], naive_built_in="Column.between", caveat=_ORDER_CAVEAT)
+@helper(family="comparison", version="1.1.0", twin="ss.twin.between", differences=["2.7"], naive_built_in="Column.between", caveat=_ORDER_CAVEAT)
 def between(value: Value, low: Value, high: Value, *, collation: str, unit: str) -> Column:
     """`value BETWEEN low AND high` as SQL Server compares strings under the collation."""
     return compare(">=", value, low, collation=collation, unit=unit) & compare("<=", value, high, collation=collation, unit=unit)
@@ -175,7 +185,7 @@ def _guid_key(value: Column) -> Column:
         F.raise_error(F.concat(F.lit("Not a uniqueidentifier: "), value)))
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.14"], naive_built_in="Column ==, <> and <, <=, >, >= on the guid text")
+@helper(family="comparison", version="1.1.0", twin="ss.twin.guid_compare", differences=["2.14"], naive_built_in="Column ==, <> and <, <=, >, >= on the guid text")
 def guid_compare(op: str, a: Value, b: Value) -> Column:
     """`a op b` over uniqueidentifier values given as `8-4-4-4-12` hex text, as SQL Server compares them."""
     if op not in _EQUALITY and op not in _ORDERING:
