@@ -234,8 +234,9 @@ class Procedural(Queries):
         narrower = False
         if value.name == "string" and target.name == "string":
             wanted, held = target.length(), value.length()
-            narrower = wanted != held and (wanted != T.UNLIMITED) and (
-                held == T.UNLIMITED or target.flag("fixed") or int(wanted) < int(held))
+            narrower = (target.flag("fixed") and not value.flag("fixed")) or (     # a char or nchar pads what is not one
+                wanted != held and wanted != T.UNLIMITED
+                and (held == T.UNLIMITED or target.flag("fixed") or int(wanted) < int(held)))
         elif value.name == "decimal" and target.name == "decimal":
             narrower = (target.int_param("precision"), target.int_param("scale")) != (
                 value.int_param("precision"), value.int_param("scale"))

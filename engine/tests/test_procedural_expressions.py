@@ -102,17 +102,6 @@ def test_in_and_not_in_are_unknown_when_nothing_matches_and_a_value_is_null(corp
     assert file.file.manual_items == []
 
 
-def test_a_string_between_or_in_is_manual_work_that_waits_for_the_comparison_helpers(corpus_snapshot):
-    sql = ("CREATE PROCEDURE sales.uspTest @s varchar(10) AS BEGIN\nIF @s BETWEEN 'a' AND 'm' RETURN 1;\n"
-           "IF @s IN ('x', 'y') RETURN 2;\nRETURN 3;\nEND")
-    file = generate_text(corpus_snapshot, sql, kind="procedure", name="uspTest",
-                         parameters=[parameter("@s", "varchar", length=10)])
-
-    assert file.layer1.passed, file.layer1.failures
-    assert len(file.file.manual_items) == 2 and {m.waits_for for m in file.file.manual_items} == {("#47",)}
-    assert not any("#" in m.reason for m in file.file.manual_items)
-
-
 # ---------------------------------------------------------------- procedural code: other types, strings, ISNULL
 
 SQL_TYPES = {"int": 32, "bigint": 64, "smallint": 16}

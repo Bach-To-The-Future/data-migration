@@ -11,13 +11,60 @@ table written here."""
 from __future__ import annotations
 
 import operator
+import re
 from typing import TYPE_CHECKING, Any
+
+from . import columns, exactness
+from .errors import UnsupportedCollation
 
 if TYPE_CHECKING:
     from .session import SessionState
 
 COMPARISONS = {"=": operator.eq, "<>": operator.ne, ">": operator.gt, "<": operator.lt, ">=": operator.ge, "<=": operator.le}
 ARITHMETIC = {"add": operator.add, "subtract": operator.sub, "multiply": operator.mul}
+
+
+def _equality_value(value: str, collation: str, unit: str) -> str:
+    """`columns.key` for one value."""
+    table = exactness.fold_table(collation, unit)
+    if table is not None:
+        folds = columns._data()["equality_folds"][table]
+        value = "".join(folds.get(c, c if "_CS_" in table else c.lower()) for c in value)
+    return value.rstrip(" ")
+
+
+def _ordering_value(value: str, collation: str, unit: str) -> list[list[int]]:
+    """`columns._ordering_key` for one value."""
+    ranks, space = columns._ranks(unit)
+    first: list[int] = []
+    second: list[int] = []
+    for char in value.rstrip(" "):
+        if char not in ranks:
+            raise UnsupportedCollation(f"Collation {collation}, unit {unit}: the ordering table has no weight for the "
+                                       f"character {char}")
+        first += ranks[char][0]
+        second += ranks[char][1]
+    return [_padded(first, space[1]), _padded(second, 2 * space[0])]
+
+
+def _padded(weights: list[int], space: int) -> list[int]:
+    """`columns._padded` for one value."""
+    out, low = [2 * space], False
+    for weight in reversed(weights):
+        if weight == space:
+            out.append(2 * space - low)
+        else:
+            out.append(2 * weight)
+            low = weight < space
+    return out[::-1]
+
+
+def _guid_value(value: str) -> str:
+    """`columns._guid_key` for one value."""
+    if not re.fullmatch(columns._GUID, value):
+        raise ValueError(f"Not a uniqueidentifier: {value}")
+    h = value.lower().replace("-", "")
+    return h[20:] + h[16:20] + "".join(h[i:i + 2] for i in range(14, -1, -2))
 
 
 class Twins:
@@ -27,11 +74,30 @@ class Twins:
     # ------------------------------------------------------------------ three-valued logic
 
     @staticmethod
-    def compare(op: str, a: Any, b: Any) -> bool | None:
-        """`a op b`; unknown if either is NULL."""
+    def compare(op: str, a: Any, b: Any, *, collation: str | None = None, unit: str | None = None) -> bool | None:
+        """`a op b`; unknown if either is NULL. With a collation, the strings compare as SQL Server compares them."""
+        key = None
+        if collation is not None:
+            if unit is None:
+                raise ValueError("a comparison under a collation needs the unit of the strings")
+            if op in ("=", "<>"):
+                key = _equality_value
+            else:
+                exactness.check_ordering(collation)
+                key = _ordering_value
+            exactness.fold_table(collation, unit)     # refuses a case that is not exact, NULL or not
         if a is None or b is None:
             return None
+        if key is not None and collation is not None and unit is not None:
+            a, b = key(a, collation, unit), key(b, collation, unit)
         return COMPARISONS[op](a, b)
+
+    @staticmethod
+    def guid_compare(op: str, a: str | None, b: str | None) -> bool | None:
+        """`a op b` over uniqueidentifier values given as `8-4-4-4-12` hex text; unknown if either is NULL."""
+        if a is None or b is None:
+            return None
+        return COMPARISONS[op](_guid_value(a), _guid_value(b))
 
     @staticmethod
     def and_(a: bool | None, b: bool | None) -> bool | None:
@@ -69,18 +135,40 @@ class Twins:
         return None
 
     @classmethod
-    def between(cls, value: Any, low: Any, high: Any) -> bool | None:
+    def between(cls, value: Any, low: Any, high: Any, *, collation: str | None = None, unit: str | None = None) -> bool | None:
         """`value BETWEEN low AND high`: `value >= low AND value <= high`, three-valued."""
-        return cls.and_(cls.compare(">=", value, low), cls.compare("<=", value, high))
+        return cls.and_(cls.compare(">=", value, low, collation=collation, unit=unit),
+                        cls.compare("<=", value, high, collation=collation, unit=unit))
 
     @classmethod
-    def in_list(cls, value: Any, *items: Any) -> bool | None:
+    def in_list(cls, value: Any, *items: Any, collation: str | None = None, unit: str | None = None) -> bool | None:
         """`value IN (items)`: `value = item1 OR value = item2 ...`, so a NULL value, or a NULL item when nothing matches,
         makes it unknown."""
         result: bool | None = False
         for item in items:
-            result = cls.or_(result, cls.compare("=", value, item))
+            result = cls.or_(result, cls.compare("=", value, item, collation=collation, unit=unit))
         return result
+
+    # ------------------------------------------------------------------ strings
+
+    @staticmethod
+    def to_string(value: str | None, *, length: int | None, unit: str, fixed: bool = False) -> str | None:
+        """A value held by a string of `length` (None: unlimited) bytes of code page 1252 ("bytes") or UTF-16 units: a
+        longer one is cut without an error, a `fixed` one is padded with spaces, NULL stays NULL."""
+        if value is None:
+            return None
+        if unit == "bytes":
+            held = columns._data()["collations"][exactness.ORDERED_COLLATION]["bytes"]["weights"]
+            outside = next((c for c in value if c not in held), None)
+            if outside is not None:
+                raise UnsupportedCollation(f"A varchar or char value holds only the characters of code page 1252, not "
+                                           f"U+{ord(outside):04X}.")
+        if length is None:
+            return value
+        # every character of code page 1252 is one UTF-16 unit, so units count both
+        cut = value.encode("utf-16-le", "surrogatepass")[:2 * length]
+        value = cut.decode("utf-16-le", "surrogatepass")
+        return value + " " * (length - len(cut) // 2) if fixed else value
 
     # ------------------------------------------------------------------ integers
 

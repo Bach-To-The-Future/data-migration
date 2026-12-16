@@ -62,7 +62,6 @@ MONEY_NOT_BUILT = "it needs the support library's money type, which is not built
 SUM_INT = "3.14"              # silent difference: a running integer total that leaves int
 STOPS_AT_ERROR = "7.2"        # silent difference: a failed statement ends the function where the source goes on (ADR 0004)
 UDF_FALLBACK = "#64"          # raising a scalar function to one expression, and the Python UDF fallback
-STRING_COMPARISON = "comparing strings by a named rule needs the support library's comparison helpers (not built yet)"
 PROJECT_PACKAGE = "generated"
 DESCRIPTIONS = {"view": "a view", "inline_function": "an inline table-valued function",
                 "scalar_function": "a scalar function", "table_function": "a multi-statement table-valued function",
@@ -493,6 +492,7 @@ class Generator:
         self.result = "procedure" if self.collects else "none"
         self.account_for_parameters(declared)
         self.apply_defaults(declared, container)
+        self.hold_strings(declared)
         self.hoist_variables(container)
         if self.collects:
             self.put(f"{self.result_sets} = []", [_shallow(container)])
@@ -509,6 +509,20 @@ class Generator:
         added = self.draft.manual[before:]
         if added:
             self.discard(saved, added, name, noun, container)
+
+    def hold_strings(self, declared: Sequence[Node]) -> None:
+        """A string parameter holds what the source's type would hold, from the function's entry on: cut and padded to its
+        declared length, and for varchar and char only the characters of code page 1252."""
+        for p in declared:
+            if p.type is None or p.type.name != "string":
+                continue
+            length, unit = p.type.length(), p.type.str_param("unit")
+            length = None if length == "unlimited" else int(length)
+            if length is None and unit == "utf16_units":
+                continue
+            python = self.params[p.attrs["name"].casefold()]
+            fixed = ", fixed=True" if p.type.flag("fixed") else ""
+            self.put(f"{python} = ss.twin.to_string({python}, length={length}, unit={unit!r}{fixed})", [_shallow(p)])
 
     def hoist_variables(self, container: Node) -> None:
         """A variable is declared for the whole batch, and is NULL until something assigns it: a declaration run again in a
@@ -932,10 +946,18 @@ class Generator:
 
     @VALUES("compare")
     def value_compare(self, node: Node) -> str:
-        if node.attrs.get("rule"):
-            raise Unsupported(node, STRING_COMPARISON, (untranslatable.STRING_HELPERS,))
+        operator, operands = node.attrs["operator"], self.arguments(node)
+        rule = self.twin_rule("comparing strings", node, *operands, ordering=operator not in ("=", "<>"))
         a, b = self.values(node)
-        return f'ss.twin.compare("{node.attrs["operator"]}", {a}, {b})'
+        if self.is_guid(operands[0]):
+            return f'ss.twin.guid_compare("{operator}", {a}, {b})'
+        return f'ss.twin.compare("{operator}", {a}, {b}{rule})'
+
+    def twin_rule(self, what: str, node: Node, *operands: Node, ordering: bool = False) -> str:
+        """The keyword arguments that give a twin the node's comparison rule; none for a comparison without one."""
+        if not node.attrs.get("rule"):
+            return ""
+        return ", " + self.collation_arguments(what, node, *operands, ordering=ordering)
 
     @VALUES("and", "or")
     def value_and_or(self, node: Node) -> str:
@@ -962,6 +984,10 @@ class Generator:
     @VALUES("implicit_convert")
     def value_implicit_convert(self, node: Node) -> str:
         [argument] = self.arguments(node)
+        source, target = argument.value_type, node.value_type
+        if source.name == target.name == "string" and (source.param("unit") != "utf16_units"
+                                                        or target.param("unit") == "utf16_units"):
+            return self.value(argument)     # the same characters; what a parameter's default cuts is cut at entry
         if argument.value_type.name == "integer" and node.value_type.name == "integer":
             bits, signed = self.integer_type(node)
             self.draft.caveats[node.id] = STOPS_AT_ERROR
@@ -982,14 +1008,24 @@ class Generator:
 
     @VALUES("between")
     def value_between(self, node: Node) -> str:
-        self.refuse_named_rule(node)
-        return f"ss.twin.between({', '.join(self.values(node))})"
+        operands = self.arguments(node)
+        rule = self.twin_rule("BETWEEN over strings", node, *operands, ordering=True)
+        value, low, high = self.values(node)
+        if self.is_guid(operands[0]):
+            return (f"ss.twin.and_(ss.twin.guid_compare('>=', {value}, {low}), "
+                    f"ss.twin.guid_compare('<=', {value}, {high}))")
+        return f"ss.twin.between({value}, {low}, {high}{rule})"
 
     @VALUES("in_list")
     def value_in_list(self, node: Node) -> str:
-        self.refuse_named_rule(node)
-        value = self.value(self.arguments(node)[0])
-        return f"ss.twin.in_list({', '.join([value] + [self.value(x) for x in node.children_with('item')])})"
+        operand = self.arguments(node)[0]
+        rule = self.twin_rule("IN over strings", node, operand, *node.children_with("item"))
+        value = self.value(operand)
+        items = [self.value(x) for x in node.children_with("item")]
+        if self.is_guid(operand):
+            return functools.reduce(lambda a, b: f"ss.twin.or_({a}, {b})",
+                                    [f"ss.twin.guid_compare('=', {value}, {item})" for item in items])
+        return f"ss.twin.in_list({', '.join([value, *items])}{rule})"
 
     @VALUES("null_replacement")
     def value_null_replacement(self, node: Node) -> str:
@@ -1472,12 +1508,6 @@ class Generator:
         return f"F.coalesce({', '.join(self.expr(x, grouped) for x in self.arguments(node))})"
 
     @staticmethod
-    def refuse_named_rule(node: Node) -> None:
-        """A comparison of strings that names a rule (a collation) needs the comparison helpers."""
-        if node.attrs.get("rule"):
-            raise Unsupported(node, f"{node.kind} over strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
-
-    @staticmethod
     def is_guid(node: Node) -> bool:
         return node.type is not None and node.type.name == "guid"
 
@@ -1565,10 +1595,13 @@ class Generator:
         return f"{self.expr(self.arguments(node)[0], grouped)}.isNull()"
 
     def parameter_value(self, node: Node) -> str:
-        """A function's parameter read as a column: `F.lit` of a value, or of a column, which it returns as it is."""
+        """A parameter or a variable read as a column: `F.lit` of a value, or of a column, which it returns as it is. A
+        procedure's or a batch's string already holds what its type holds."""
         python = self.params.get(str(node.attrs["name"]).casefold())
         if python is None:
             raise Unsupported(node, f"{node.attrs['name']} is not a parameter of this function")
+        if self.collects and node.value_type.name == "string":
+            return f'F.lit({python}).cast("string")'
         return f'F.lit({python}).cast("{spark_type(node.value_type, node)}")'
 
     def secret(self, node: Node) -> str:

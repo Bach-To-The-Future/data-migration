@@ -130,6 +130,11 @@ def detect(artefact: Artefact, handled: AbstractSet[str]) -> list[Finding]:
     found: list[Finding] = []
     for node in artefact.nodes():
         found += _findings(node, handled)
+    if artefact.body.kind == "procedure_body":
+        # A procedure cuts and pads its string parameters at entry, so a default's cut needs nothing of its own.
+        cut = {n.id for n in artefact.nodes() if n.kind == "implicit_convert" and n.role == "default"
+               and n.type is not None and n.type.name == "string"}
+        found = [f for f in found if not (f.node in cut and f.kind == "implicit_convert")]
     return found
 
 
