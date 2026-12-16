@@ -183,10 +183,11 @@ class TxManager:
         self._undo(real, dict(real.versions))
 
     def _save_key(self, name: str) -> str:
-        """A savepoint name as the database's default collation compares it."""
-        if re.search(r"_(CS|BIN2?)(_|$)", self.ss.default_collation, re.IGNORECASE):
-            return name
-        return name.rstrip(" ").lower()
+        """A savepoint name as SQL Server matches it: trailing spaces never count, case only under a case-sensitive or binary
+        default collation. Accent, width and kana insensitivity are not applied."""
+        name = name.rstrip(" ")
+        exact = re.search(r"_(CS|BIN2?)(_|$)", self.ss.default_collation, re.IGNORECASE)
+        return name if exact else name.lower()
 
     # ------------------------------------------------------------------ statements that write more than one table
 

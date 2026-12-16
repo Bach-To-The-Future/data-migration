@@ -1,8 +1,8 @@
 """Transaction names, savepoint names and the isolation level, as SQL Server treats them: a rollback to a savepoint
 consumes it and every later one, a name resolves when the rollback runs (the latest savepoint of that name, else the
-outermost transaction's name, else error 6401), transaction names are case-sensitive and savepoint names follow the
-database's default collation. Each step runs on SQL Server and in the support library, and the errors, @@TRANCOUNT and
-the rows are compared after every step."""
+outermost transaction's name, else error 6401), transaction names match exactly, and savepoint names ignore trailing
+spaces always and case unless the database's default collation is case-sensitive or binary. Each step runs on SQL
+Server and in the support library, and the errors, @@TRANCOUNT and the rows are compared after every step."""
 import pytest
 
 import migrt_spark as lib
@@ -107,11 +107,13 @@ def test_2_a_name_resolves_when_the_rollback_runs_savepoint_first_then_the_outer
     duo.assert_same("T", ["Id", "V"])
 
 
-def test_3_transaction_names_are_case_sensitive_and_savepoint_names_follow_the_database_collation(duo):
+def test_3_transaction_names_are_exact_and_savepoint_names_ignore_trailing_spaces_and_case_unless_cs_or_bin(duo):
     ss = one_table(duo)                                                  # the sandbox database is ..._CI_AS
     step(duo, ss, "BEGIN TRAN t1", lambda: ss.begin_transaction("t1"))
     insert(duo, ss, 3)
     step(duo, ss, "ROLLBACK TRAN T1", lambda: ss.rollback_transaction("T1"), 6401)
+    step(duo, ss, "ROLLBACK TRAN [t1 ]", lambda: ss.rollback_transaction("t1 "), 6401)      # exact: a trailing space too
+    step(duo, ss, "ROLLBACK TRAN [t1 ]", lambda: ss.rollback_to_save_point("t1 "), 6401)
     step(duo, ss, "SAVE TRAN sp1", lambda: ss.save_transaction("sp1"))
     insert(duo, ss, 4)
     step(duo, ss, "ROLLBACK TRAN SP1", lambda: ss.rollback_to_save_point("SP1"))          # case ignored
@@ -124,6 +126,13 @@ def test_3_transaction_names_are_case_sensitive_and_savepoint_names_follow_the_d
 
     expected = duo.tsql_error("BEGIN TRAN; ROLLBACK TRAN SP1")             # SQL Server's 6401 for the name SP1
     duo.run("ROLLBACK")
+    consumed = duo.tsql_error("BEGIN TRAN; ROLLBACK TRAN sp1")             # ... and for the name sp1
+    duo.run("ROLLBACK")
+
+    def same(err, want, collation):
+        assert (err.number, err.severity, err.state, err.message) == \
+            (want.number, want.severity, want.state, want.text), collation
+
     for collation, exact in [("Latin1_General_CS_AS", True), ("SQL_Latin1_General_CP1_CS_AS", True),
                              ("Latin1_General_BIN", True), ("Latin1_General_100_BIN2", True),
                              ("Latin1_General_100_CS_AS_SC", True),
@@ -135,12 +144,16 @@ def test_3_transaction_names_are_case_sensitive_and_savepoint_names_follow_the_d
         assert other.default_collation == collation
         other.begin_transaction()
         other.save_transaction("sp1")
+        other.rollback_to_save_point("sp1   ")                          # trailing spaces ignored under every collation
+        assert other.trancount == 1, collation
+        with pytest.raises(lib.TsqlError) as raised:                     # it went to sp1: sp1 is consumed
+            other.rollback_to_save_point("sp1")
+        same(raised.value, consumed, collation)
+        other.save_transaction("sp1")
         if exact:
             with pytest.raises(lib.TsqlError) as raised:
                 other.rollback_to_save_point("SP1")
-            err = raised.value
-            assert (err.number, err.severity, err.state, err.message) == \
-                (expected.number, expected.severity, expected.state, expected.text), collation
+            same(raised.value, expected, collation)
             other.rollback_to_save_point("sp1")                          # the exact name still resolves
         else:
             other.rollback_to_save_point("SP1")
