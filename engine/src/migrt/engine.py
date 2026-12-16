@@ -638,7 +638,8 @@ def _generate_artefact(snapshot: Snapshot, identity: str, differences: Catalogue
         hints=[{**h, "status": report.HINT_NOT_APPLICABLE} for h in artefact.hints],
         global_temp_tables=report.global_temp_tables(artefact.body, treatment=global_temp.TREATMENT,
                                                      caveat=global_temp.CAVEAT),
-        flags=[error_comparisons.flag(c) for c in error_comparisons.flagged(error_comparisons.find(parsed) if parsed is not None else [])],
+        flags=[error_comparisons.flag(c) for c in error_comparisons.flagged(error_comparisons.find(parsed) if parsed is not None else [])]
+              + report.single_writer_flags(artefact.body, text=generator.SINGLE_WRITER),
         secrets=[{"setting": name, "text": reads_setting if name in generated.settings_used else unread_setting}
                  for name in artefact.secret_settings],
         name_adjustments=generated.name_adjustments)

@@ -6,7 +6,7 @@ Entries are copied unchanged from [the research catalogue](../research/tsql-spar
 
 Thirteen of this half's entries were marked "Inferred" from documentation; twelve were later confirmed on SQL Server and local Spark, and entry 8.5 was refuted (no difference). The fourteenth inferred entry, 9.14, is in Annex D only. Those results are in [Annex G](annex-g-agreements-and-tested-differences.md), not in the entries below.
 
-Entry 9.14 is in Annex D only: it concerns SQL text the target embeds in its escape hatch, not a SQL Server construct (decided in [Independent review of the assembled spec](https://github.com/Bach-To-The-Future/data-migration/issues/28)). So this half has 84 entries and Annex D 85, counting entries 3.14 and 2.14, added after the research catalogue was copied.
+Entry 9.14 is in Annex D only: it concerns SQL text the target embeds in its escape hatch, not a SQL Server construct (decided in [Independent review of the assembled spec](https://github.com/Bach-To-The-Future/data-migration/issues/28)). So this half has 85 entries and Annex D 86, counting entries 3.14, 2.14 and 7.7, added after the research catalogue was copied.
 
 This annex is also data, in [`engine/src/migrt/sources/sqlserver/differences.json`](../../engine/src/migrt/sources/sqlserver/differences.json), and the engine's tests check that the two agree cell by cell: change both together.
 
@@ -112,6 +112,7 @@ The **Vocabulary** column names the operations and types in [Annex A](../spec-dr
 | 7.4 | An explicit transaction with `XACT_ABORT OFF` where one statement fails and the code then commits | `transaction_state`, `commit_transaction` | The failing statement is rolled back and the transaction can continue and commit the rest ([XACT_ABORT][m-xactabort]) | Both |
 | 7.5 | `INSERT` of a duplicate key into a table with a primary key or unique constraint, often inside `TRY…CATCH` as an upsert | `insert_rows`, `try_catch`, `error_field` | The insert fails and the error is caught ([TRY...CATCH][m-trycatch]) | Both |
 | 7.6 | `BEGIN TRY … END TRY BEGIN CATCH … END CATCH` | `try_catch` | Catches errors of severity above 10 that do not close the connection. Does not catch warnings, or compile errors at the same execution level ([TRY...CATCH][m-trycatch]) | Inferred |
+| 7.7 | `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN; SELECT …` | `set_isolation_level` | The level is enforced: from `READ COMMITTED`, the default, up, a statement does not read uncommitted rows, and `REPEATABLE READ`, `SNAPSHOT` and `SERIALIZABLE` also keep what a transaction has read unchanged for it ([isolation levels][m-isolation]) | Both |
 
 ## 8. MERGE
 
@@ -207,6 +208,7 @@ Microsoft T-SQL reference:
 [m-trim]: https://learn.microsoft.com/en-us/sql/t-sql/functions/trim-transact-sql
 [m-trycast]: https://learn.microsoft.com/en-us/sql/t-sql/functions/try-cast-transact-sql
 [m-trycatch]: https://learn.microsoft.com/en-us/sql/t-sql/language-elements/try-catch-transact-sql
+[m-isolation]: https://learn.microsoft.com/en-us/sql/t-sql/statements/set-transaction-isolation-level-transact-sql
 [m-txguide]: https://learn.microsoft.com/en-us/sql/relational-databases/sql-server-transaction-locking-and-row-versioning-guide
 [m-update]: https://learn.microsoft.com/en-us/sql/t-sql/queries/update-transact-sql
 [m-xactabort]: https://learn.microsoft.com/en-us/sql/t-sql/statements/set-xact-abort-transact-sql

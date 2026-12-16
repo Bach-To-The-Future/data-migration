@@ -61,6 +61,19 @@ MONEY = "3.11"                # silent difference: money arithmetic
 MONEY_NOT_BUILT = "it needs the support library's money type, which is not built yet"
 SUM_INT = "3.14"              # silent difference: a running integer total that leaves int
 STOPS_AT_ERROR = "7.2"        # silent difference: a failed statement ends the function where the source goes on (ADR 0004)
+COMMITS_AFTER_FAILURE = "7.4"   # silent difference: a commit after a failed statement
+ISOLATION = "7.7"             # silent difference: what an isolation level keeps a transaction from seeing
+# A transaction statement -> (session state's call, the attribute holding the name it passes, its silent difference)
+TRANSACTION_CALLS = {
+    "begin_transaction": ("begin_transaction", "name", None),
+    "commit_transaction": ("commit_transaction", None, COMMITS_AFTER_FAILURE),      # the source ignores a commit's name
+    "rollback_transaction": ("rollback_transaction", "name", STOPS_AT_ERROR),
+    "save_point": ("save_transaction", "name", STOPS_AT_ERROR),
+    "rollback_to_save_point": ("rollback_to_save_point", "save_point", STOPS_AT_ERROR),
+}
+SINGLE_WRITER = ("This transaction is emulated by restoring the written tables to the versions they had, which is not "
+                 "isolation: other readers see its changes before it commits. It is correct only while this job is the only "
+                 "writer of those tables (the single-writer assumption); if something else writes one, a rollback is refused.")
 UDF_FALLBACK = "#64"          # raising a scalar function to one expression, and the Python UDF fallback
 PROJECT_PACKAGE = "generated"
 DESCRIPTIONS = {"view": "a view", "inline_function": "an inline table-valued function",
@@ -71,6 +84,7 @@ SPECIAL_CAUSES = {*untranslatable.SPECIAL, untranslatable.STALE, untranslatable.
 CANNOT_FAIL = frozenset({"procedure_body", "trigger_body", "batch_script_body", "batch", "declare_parameter", "literal", "null",
                          "variable", "compare", "and", "or", "not", "is_null", "rows_affected", "last_statement_error",
                          "first_non_null", "between", "in_list", "null_replacement",
+                         "begin_transaction", "set_isolation_level", "transaction_depth",
                          "declare_variable", "assign", "if", "while", "break", "continue", "return"})
 VALUE_TYPES = ("integer", "string")      # the types a variable's value is held as in procedural code
 
@@ -239,6 +253,7 @@ class Generator:
         self.readable: dict[str, list[str]] = {}       # expression node id -> the source variables its code may read
         self.discarded: list[Node] = []                # the procedural functions whose code is not in the file
         self.write_alias: str | None = None            # the row source whose columns a write's code names without it
+        self.writing = False                           # the statement being generated changes rows
 
     # ------------------------------------------------------------------ the file
 
@@ -584,6 +599,7 @@ class Generator:
                               untranslatable.waits_for_kind(node.kind, self.handled))
         self.draft.comments(node, self.pad)
         self.scopes.append(node.attrs.get("scope", {}).get("variables", []))
+        self.writing = node.kind in ("insert_rows", "update_rows", "delete_rows")
         try:
             handler(self, node, container)
         finally:
@@ -719,6 +735,26 @@ class Generator:
         self.draft.caveats[s.id] = STOPS_AT_ERROR
         self.put(f"{self.result_sets}.append({frame})", [s])
         self.done(s, f"{frame}.count()")
+
+    @STATEMENTS(*TRANSACTION_CALLS)
+    def transaction_statement(self, s: Node, container: Node) -> None:
+        if not self.collects:
+            raise Unsupported(s, "a transaction statement in a trigger acts on the transaction of the write that fires the "
+                                 "trigger, and triggers are not fired by the write wrappers yet", (untranslatable.TRIGGERS,))
+        call, attribute, difference = TRANSACTION_CALLS[s.kind]
+        name = s.attrs[attribute] if attribute else None
+        if difference:
+            self.draft.caveats[s.id] = difference
+        self.put(f"ss.{call}({'' if name is None else repr(name)})", [s])
+        self.done(s)
+
+    @STATEMENTS("set_isolation_level")
+    def set_isolation_level(self, s: Node, container: Node) -> None:
+        level = s.attrs["level"]
+        if level != "READ UNCOMMITTED":            # the one level that asks for nothing the target does not do
+            self.draft.caveats[s.id] = ISOLATION
+        self.put(f"ss.set_isolation_level({level!r})", [s])
+        self.done(s)
 
     # ------------------------------------------------------------------ writes and calls (issue #118)
 
@@ -1046,6 +1082,16 @@ class Generator:
     @VALUES("rows_affected")
     def value_rows_affected(self, node: Node) -> str:
         return "ss.rowcount"
+
+    @VALUES("transaction_depth")
+    def value_transaction_depth(self, node: Node) -> str:
+        return self.transaction_depth()
+
+    def transaction_depth(self) -> str:
+        """`@@TRANCOUNT` as the statement sees it. One that changes rows runs in a level of its own, above the open ones or,
+        with none open, above the statement's own transaction (measured on SQL Server). A trigger never reads 0, because the
+        write wrapper fires it inside a statement transaction."""
+        return "((ss.trancount or 1) + 1)" if self.writing else "ss.trancount"
 
     @VALUES("last_statement_error")
     def value_last_statement_error(self, node: Node) -> str:
@@ -1386,6 +1432,13 @@ class Generator:
     @EXPRESSIONS("variable")
     def expr_variable(self, node: Node, grouped: dict) -> str:
         return self.parameter_value(node)
+
+    @EXPRESSIONS("transaction_depth")
+    def expr_transaction_depth(self, node: Node, grouped: dict) -> str:
+        if self.artefact.artefact_type not in ("procedure", "trigger", "query_batch"):
+            raise Unsupported(node, "the transaction depth a function or a view reads depends on the statement that reads it, "
+                                    "which generated code does not pass to it")
+        return f'F.lit({self.transaction_depth()}).cast("int")'      # as the query is built, which is at its statement
 
     @EXPRESSIONS("null")
     def expr_null(self, node: Node, grouped: dict) -> str:

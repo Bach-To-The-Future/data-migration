@@ -109,6 +109,7 @@ This annex is also data, in [`engine/src/migrt/targets/pyspark/differences.json`
 | 7.4 | An explicit transaction with `XACT_ABORT OFF` where one statement fails and the code then commits | An atomic block rolls back everything. For an interactive transaction the documentation says only that you must run `ROLLBACK` ([Databricks transactions][d-txn]) | None found | Both |
 | 7.5 | `INSERT` of a duplicate key into a table with a primary key or unique constraint, often inside `TRY…CATCH` as an upsert | Primary key, foreign key and unique constraints "are informational only and aren't enforced", so the duplicate is inserted ([Databricks constraints][d-constraints]) | None. Rewrite as `MERGE`, or check before inserting | Both |
 | 7.6 | `BEGIN TRY … END TRY BEGIN CATCH … END CATCH` | A Python `except` catches every exception, including analysis errors such as an unresolved column; a SQL `SQLEXCEPTION` handler covers every SQLSTATE outside classes `XX` and `02` ([Spark SQL scripting][s-scripting]) | None exact. The handler can run for errors T-SQL would not have routed to `CATCH` | Inferred |
+| 7.7 | `SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN; SELECT …` | There is no isolation level to set: each read sees the latest committed version of a table, and every commit is visible to other readers at once, also one inside an emulated transaction ([Delta concurrency][dl-cc]) | None | Both |
 
 ## 8. MERGE
 

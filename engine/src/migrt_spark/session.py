@@ -666,23 +666,36 @@ class SessionState:
         """`BEGIN TRANSACTION [name]`: open one, or nest one level deeper in the open one."""
         self._tx.begin(name)
 
+    @contextlib.contextmanager
+    def _no_rows_on_failure(self) -> Iterator[None]:
+        """A transaction statement that fails leaves zero in `@@ROWCOUNT`, as a failed write does."""
+        try:
+            yield
+        except Exception:
+            self.rowcount = 0
+            raise
+
     def commit_transaction(self) -> None:
         """`COMMIT TRANSACTION`: close one level; closing the outermost keeps the changes."""
-        self._tx.commit()
+        with self._no_rows_on_failure():
+            self._tx.commit()
 
     def rollback_transaction(self, name: str | None = None) -> None:
         """`ROLLBACK TRANSACTION [name]`: without a name, undo everything since the outermost level began and close every
         level; with one, what the name means when it runs (see `rollback_to_save_point`)."""
-        self._tx.rollback(name=name)
+        with self._no_rows_on_failure():
+            self._tx.rollback(name=name)
 
     def save_transaction(self, name: str) -> None:
         """`SAVE TRANSACTION name`."""
-        self._tx.save(name, self._tx.real)
+        with self._no_rows_on_failure():
+            self._tx.save(name, self._tx.real)
 
     def rollback_to_save_point(self, name: str) -> None:
         """`ROLLBACK TRANSACTION name`: to the latest savepoint of that name, leaving the transaction open; else the whole
         transaction if it is the outermost level's name; else error 6401."""
-        self._tx.rollback_to(name, self._tx.real)
+        with self._no_rows_on_failure():
+            self._tx.rollback_to(name, self._tx.real)
 
     def xact_state(self) -> int:
         """`XACT_STATE()`: 1 while a transaction is open, 0 when there is none."""

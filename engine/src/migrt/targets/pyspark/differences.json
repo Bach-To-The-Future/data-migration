@@ -489,7 +489,8 @@
       "section": "7. Errors and transactions",
       "behaviour": "An atomic block rolls back everything. For an interactive transaction the documentation says only that you must run `ROLLBACK` ([Databricks transactions][d-txn])",
       "reproduces": "None found",
-      "evidence": "Both"
+      "evidence": "Both",
+      "wording": "A statement that fails ends the function with its error, so a commit after it does not run, and the transaction stays open until a caller ends it or the run closes and rolls it back"
     },
     {
       "id": "7.5",
@@ -504,6 +505,14 @@
       "behaviour": "A Python `except` catches every exception, including analysis errors such as an unresolved column; a SQL `SQLEXCEPTION` handler covers every SQLSTATE outside classes `XX` and `02` ([Spark SQL scripting][s-scripting])",
       "reproduces": "None exact. The handler can run for errors T-SQL would not have routed to `CATCH`",
       "evidence": "Inferred"
+    },
+    {
+      "id": "7.7",
+      "section": "7. Errors and transactions",
+      "behaviour": "There is no isolation level to set: each read sees the latest committed version of a table, and every commit is visible to other readers at once, also one inside an emulated transaction ([Delta concurrency][dl-cc])",
+      "reproduces": "None",
+      "evidence": "Both",
+      "wording": "The level is only recorded and nothing enforces it: other readers see a transaction's writes before it commits, and what the code has read can change under it"
     },
     {
       "id": "8.1",
