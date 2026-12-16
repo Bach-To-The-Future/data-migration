@@ -40,6 +40,9 @@ import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import NoReturn, Protocol
 
+from migrt_spark import exactness
+from migrt_spark.errors import UnsupportedCollation
+
 from ...core import vocabulary
 from ...core.checker import OUTPUT
 from ...core.differences import Catalogue
@@ -1200,11 +1203,15 @@ class Generator:
         outputs = node.children_with("output")
         key_alias: dict[tuple[str, str], str] = {}
         used: set[str] = {o.attrs["output_name"] for o in outputs}
+        normalised: dict[str, tuple[str, str]] = {}    # key node id -> the call around its column that gives what to group on
         for key in keys:
             if key.kind != "column":
                 raise Unsupported(key, "grouping by an expression is not generated yet")
             if key.attrs.get("rule"):
-                raise Unsupported(key, f"grouping by strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
+                arguments = self.collation_arguments("grouping by strings", key, key)
+                normalised[key.id] = ("ss.columns.key(", f", {arguments})")
+            elif self.is_guid(key):
+                normalised[key.id] = ("ss.columns.guid_sort_key(", ")")
             ref = (key.attrs["relation"], key.attrs["column"])
             exact = [o.attrs["output_name"] for o in outputs if o.kind == "column"
                      and (o.attrs["relation"], o.attrs["column"]) == ref]
@@ -1213,12 +1220,20 @@ class Generator:
         self.draft.comments(node, "    ")
         self.draft.emit(f"    # source {node.span}")
         self.draft.emit(f"    {var} = {source}.groupBy(", [_shallow(node)])
-        for key in keys:
+        spellings = []                                 # grouped on a normalised value: an original spelling is returned
+        for number, key in enumerate(keys):
             ref = (key.attrs["relation"], key.attrs["column"])
             code = f'F.col("{ref[0]}.{ref[1]}")'
             self.draft.pending.append((key.id, code))
-            self.draft.emit(f'        {code}.alias("{key_alias[ref]}"),', [key])
+            if key.id in normalised:
+                before, after = normalised[key.id]
+                self.draft.emit(f'        {before}{code}{after}.alias("__key{number}"),', [key])
+                spellings.append((key, f'F.first({code}).alias("{key_alias[ref]}")'))
+            else:
+                self.draft.emit(f'        {code}.alias("{key_alias[ref]}"),', [key])
         self.draft.emit("    ).agg(", [_shallow(node)])
+        for key, spelling in spellings:
+            self.draft.emit(f"        {spelling},", [key])
         in_agg = [o for o in outputs if any(n.kind in AGGREGATE_KINDS for n in o.walk())]
         manual_outputs = set()
         for output in in_agg:
@@ -1228,7 +1243,7 @@ class Generator:
                 continue
             self.draft.comments(output, "        ")
             self.draft.emit(f'        {code}.alias("{output.attrs["output_name"]}"),', [output])
-        if len(manual_outputs) == len(in_agg):
+        if len(manual_outputs) == len(in_agg) and not spellings:
             # Spark's agg needs one expression; a count keeps the groups when every one is manual.
             self.draft.emit('        F.count(F.lit(1)).alias("__groups"),', [_shallow(node)])
         self.draft.emit("    )", [_shallow(node)])
@@ -1256,13 +1271,16 @@ class Generator:
         over_aggregate = any(n.kind == "aggregate" for n in node.child("input").walk())
         keys = []
         for key in node.children_with("order"):
-            if key.attrs.get("rule"):
-                raise Unsupported(key, f"sorting by strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
             if over_aggregate and not (key.kind == "column" and key.attrs["relation"] == OUTPUT):
                 raise Unsupported(key, "sorting grouped rows by an expression over them, rather than by a column of the select "
                                        "list, is not generated yet")
             ascending = key.attrs["direction"] == "ascending"
-            keys.append(f"{self.expr(key, {})}.{'asc_nulls_first' if ascending else 'desc_nulls_last'}()")
+            code = self.expr(key, {})
+            if key.attrs.get("rule"):
+                code = f"ss.columns.sort_key({code}, {self.collation_arguments('sorting by strings', key, key, ordering=True)})"
+            elif self.is_guid(key):
+                code = f"ss.columns.guid_sort_key({code})"
+            keys.append(f"{code}.{'asc_nulls_first' if ascending else 'desc_nulls_last'}()")
         note = (f"{self.artefact.identity}: rows with equal sort keys come in no defined order, so a result set that is sorted "
                 "by keys that do not separate its rows may list those rows in another order from run to run")
         self.draft.assume(note)
@@ -1356,6 +1374,9 @@ class Generator:
         if node.attrs.get("fits"):
             raise Unsupported(node, "a store that cuts or rounds its value is reproduced by the support "
                                     "library's typed assignment, which is not built yet")
+        if source.name == node.value_type.name == "string" and (source.param("unit") != "utf16_units"
+                                                                or node.value_type.param("unit") == "utf16_units"):
+            return self.expr(args[0], grouped)      # the same characters: both are held as a Spark string
         if source.name in ("integer", "boolean") and node.value_type.name == "integer":
             # A bit converts to 1 or 0, as a boolean cast does; an integer to a wider or narrower integer casts.
             return f'{self.expr(args[0], grouped)}.cast("{spark_type(node.value_type, node)}")'
@@ -1404,11 +1425,14 @@ class Generator:
 
     @EXPRESSIONS("count_values")
     def expr_count_values(self, node: Node, grouped: dict) -> str:
+        argument = self.arguments(node)[0]
+        code = self.expr(argument, {})
         if node.attrs.get("rule"):
-            raise Unsupported(node, f"COUNT(DISTINCT) over strings: {STRING_COMPARISON}",
-                              (untranslatable.STRING_HELPERS,))
+            code = f"ss.columns.key({code}, {self.collation_arguments('COUNT(DISTINCT) over strings', node, argument)})"
+        elif node.attrs.get("distinct") and self.is_guid(argument):
+            code = f"ss.columns.guid_sort_key({code})"
         fn = "F.count_distinct" if node.attrs.get("distinct") else "F.count"
-        return f'{fn}({self.expr(self.arguments(node)[0], {})}).cast("int")'
+        return f'{fn}({code}).cast("int")'
 
     @EXPRESSIONS("count_rows")
     def expr_count_rows(self, node: Node, grouped: dict) -> str:
@@ -1430,9 +1454,11 @@ class Generator:
     @EXPRESSIONS("minimum", "maximum")
     def expr_minimum_maximum(self, node: Node, grouped: dict) -> str:
         k = node.kind
+        argument = self.arguments(node)[0]
+        code = self.expr(argument, {})
         if node.attrs.get("rule"):
-            raise Unsupported(node, f"{k} over strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
-        return f"F.{'min' if k == 'minimum' else 'max'}({self.expr(self.arguments(node)[0], {})})"
+            return f"ss.columns.{k}({code}, {self.collation_arguments(f'{k} over strings', node, argument, ordering=True)})"
+        return f"F.{'min' if k == 'minimum' else 'max'}({code})"
 
     @EXPRESSIONS("negate")
     def expr_negate(self, node: Node, grouped: dict) -> str:
@@ -1451,17 +1477,52 @@ class Generator:
         if node.attrs.get("rule"):
             raise Unsupported(node, f"{node.kind} over strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
 
+    @staticmethod
+    def is_guid(node: Node) -> bool:
+        return node.type is not None and node.type.name == "guid"
+
+    def collation_arguments(self, what: str, node: Node, *operands: Node, ordering: bool = False) -> str:
+        """The `collation=, unit=` arguments of a helper comparing the string operands by the node's rule; manual work where
+        the library does not do it exactly."""
+        rule = node.attrs["rule"]
+        collation = rule["collation"]
+        unit = "utf16_units" if any(o.value_type.param("unit") == "utf16_units" for o in operands) else "bytes"
+        try:
+            if ordering:
+                exactness.check_ordering(collation)
+            else:
+                exactness.fold_table(collation, unit)
+        except UnsupportedCollation as e:
+            raise Unsupported(node, f"{what}: {e}", (untranslatable.COLLATION_MATRIX,)) from None
+        if unit == "utf16_units" and not rule["binary"]:
+            other = "compares any other as written" if rule["case_sensitive"] else "only lower-cases any other"
+            self.draft.assume(f"{self.artefact.identity}: nvarchar strings compared under the collation {collation} are exact "
+                              f"for the characters of code page 1252: equality {other}, and ordering fails the query on any "
+                              "character but the ASCII letters, digits and space")
+        return f"collation={collation!r}, unit={unit!r}"
+
     @EXPRESSIONS("between")
     def expr_between(self, node: Node, grouped: dict) -> str:
-        self.refuse_named_rule(node)
-        value, low, high = (self.expr(x, grouped) for x in self.arguments(node))
+        operands = self.arguments(node)
+        value, low, high = (self.expr(x, grouped) for x in operands)
+        if node.attrs.get("rule"):
+            arguments = self.collation_arguments("BETWEEN over strings", node, *operands, ordering=True)
+            return f"ss.columns.between({value}, {low}, {high}, {arguments})"
+        if self.is_guid(operands[0]):
+            return f"(ss.columns.guid_compare('>=', {value}, {low}) & ss.columns.guid_compare('<=', {value}, {high}))"
         return f"{value}.between({low}, {high})"
 
     @EXPRESSIONS("in_list")
     def expr_in_list(self, node: Node, grouped: dict) -> str:
-        self.refuse_named_rule(node)
-        value = self.expr(self.arguments(node)[0], grouped)
-        return f"{value}.isin({', '.join(self.expr(x, grouped) for x in node.children_with('item'))})"
+        operand = self.arguments(node)[0]
+        value = self.expr(operand, grouped)
+        items = [self.expr(x, grouped) for x in node.children_with("item")]
+        if node.attrs.get("rule"):
+            arguments = self.collation_arguments("IN over strings", node, operand, *node.children_with("item"))
+            return f"ss.columns.in_list({value}, [{', '.join(items)}], {arguments})"
+        if self.is_guid(operand):
+            return "(" + " | ".join(f"ss.columns.guid_compare('=', {value}, {item})" for item in items) + ")"
+        return f"{value}.isin({', '.join(items)})"
 
     @EXPRESSIONS("null_replacement")
     def expr_null_replacement(self, node: Node, grouped: dict) -> str:
@@ -1470,17 +1531,25 @@ class Generator:
 
     @EXPRESSIONS("null_if_equal")
     def expr_null_if_equal(self, node: Node, grouped: dict) -> str:
-        if node.attrs.get("rule"):
-            raise Unsupported(node, f"NULLIF over strings: {STRING_COMPARISON}", (untranslatable.STRING_HELPERS,))
         a, b = self.operands(node, grouped)
+        if node.attrs.get("rule"):
+            arguments = self.collation_arguments("NULLIF over strings", node, *self.arguments(node))
+            return f"ss.columns.null_if_equal({a}, {b}, {arguments})"
+        if self.is_guid(self.arguments(node)[0]):
+            return f"F.when(ss.columns.guid_compare('=', {a}, {b}), F.lit(None)).otherwise({a})"
         return f"F.nullif({a}, {b})"
 
     @EXPRESSIONS("compare")
     def expr_compare(self, node: Node, grouped: dict) -> str:
-        if node.attrs.get("rule"):
-            raise Unsupported(node, STRING_COMPARISON, (untranslatable.STRING_HELPERS,))
         a, b = self.operands(node, grouped)
-        return f"({a} {COMPARE[node.attrs['operator']]} {b})"
+        operator = node.attrs["operator"]
+        if node.attrs.get("rule"):
+            arguments = self.collation_arguments("comparing strings", node, *self.arguments(node),
+                                                 ordering=operator not in ("=", "<>"))
+            return f"ss.columns.compare({operator!r}, {a}, {b}, {arguments})"
+        if self.is_guid(self.arguments(node)[0]):
+            return f"ss.columns.guid_compare({operator!r}, {a}, {b})"
+        return f"({a} {COMPARE[operator]} {b})"
 
     @EXPRESSIONS("and", "or")
     def expr_and_or(self, node: Node, grouped: dict) -> str:

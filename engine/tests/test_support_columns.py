@@ -24,6 +24,9 @@ PYPROJECT = pathlib.Path(__file__).parents[1] / "pyproject.toml"
 HELPERS = ["compare", "equal", "not_equal", "key", "in_list", "null_if_equal", "between", "sort_key", "minimum", "maximum",
            "guid_compare", "guid_sort_key"]
 ORDERING_HELPERS = ["compare", "between", "sort_key", "minimum", "maximum"]
+# The helpers this change gives a `unit` (and `compare`, whose equality answer changes): version 1.1.0.
+UNIT_HELPERS = ["key", "equal", "not_equal", "in_list", "null_if_equal"]
+CHANGED = set(UNIT_HELPERS) | {"compare"}
 UNITS = ["bytes", "utf16_units"]
 OPS = {"=": "=", "<>": "<>", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
@@ -124,7 +127,7 @@ def test_c1_each_entry_has_the_documented_fields():
         assert set(entry) == {"name", "family", "version", "signature", "meaning", "differences", "naive_built_in", "twin",
                               "caveat"}, name
         assert entry["family"] == "comparison", name
-        assert entry["version"] == "1.0.0", name
+        assert entry["version"] == ("1.1.0" if name in CHANGED else "1.0.0"), name
         assert re.fullmatch(r"\d+\.\d+\.\d+", entry["version"]), name
         assert isinstance(entry["signature"], str) and entry["signature"].strip(), name
         assert isinstance(entry["meaning"], str) and entry["meaning"].strip() and "\n" not in entry["meaning"], name
@@ -155,7 +158,8 @@ def test_c1_the_manifest_lists_exactly_the_public_functions_of_the_columns_modul
 def test_c1_helper_version_returns_the_manifest_version_of_each_helper():
     for entry in lib.api_manifest()["helpers"]:
         assert lib.helper_version(entry["name"]) == entry["version"]
-    assert lib.helper_version("compare") == "1.0.0"
+    assert lib.helper_version("compare") == "1.1.0"
+    assert lib.helper_version("sort_key") == "1.0.0"
 
 
 def test_c1_the_ordering_helpers_say_in_their_caveat_which_repertoire_is_exact():
@@ -175,8 +179,7 @@ def test_c1_a_sessions_columns_is_the_columns_module(duo):
 # ---------------------------------------------------------------- 2: equality and inequality
 
 @pytest.mark.slow
-@pytest.mark.parametrize("unit", UNITS)
-@pytest.mark.parametrize("collation", cases.EQUALITY_COLLATIONS)
+@pytest.mark.parametrize("collation, unit", cases.EXACT_EQUALITY)
 def test_c2_equality_and_inequality_equal_sql_servers_three_valued_answer(duo, collation, unit):
     ss = duo.session()
     pairs = cases.EQUALITY_PAIRS + (cases.EQUALITY_PAIRS_UNICODE if unit == "utf16_units" else [])
@@ -187,7 +190,8 @@ def test_c2_equality_and_inequality_equal_sql_servers_three_valued_answer(duo, c
     a, b = F.col("c0"), F.col("c1")
     got = results(df, ss.columns.compare("=", a, b, collation=collation, unit=unit),
                   ss.columns.compare("<>", a, b, collation=collation, unit=unit),
-                  ss.columns.equal(a, b, collation=collation), ss.columns.not_equal(a, b, collation=collation))
+                  ss.columns.equal(a, b, collation=collation, unit=unit),
+                  ss.columns.not_equal(a, b, collation=collation, unit=unit))
     strings = {i: (x, y) for i, x, y in rows}
     assert is_bool_or_none(v for r in got.values() for v in r)
     same({k: tuple(map(boolean, v)) for k, v in expected.items()}, {k: v[0:2] for k, v in got.items()}, strings)
@@ -203,17 +207,17 @@ def test_c2_a_collation_the_library_cannot_compare_exactly_raises_when_the_helpe
         for unit in UNITS:
             with pytest.raises(lib.UnsupportedCollation):
                 ss.columns.compare(op, a, b, collation=collation, unit=unit)
-    with pytest.raises(lib.UnsupportedCollation):
-        ss.columns.equal(a, b, collation=collation)
-    with pytest.raises(lib.UnsupportedCollation):
-        ss.columns.not_equal(a, b, collation=collation)
+    for unit in UNITS:
+        with pytest.raises(lib.UnsupportedCollation):
+            ss.columns.equal(a, b, collation=collation, unit=unit)
+        with pytest.raises(lib.UnsupportedCollation):
+            ss.columns.not_equal(a, b, collation=collation, unit=unit)
 
 
 # ---------------------------------------------------------------- 3: keys, IN, NULLIF
 
 @pytest.mark.slow
-@pytest.mark.parametrize("oracle_unit", UNITS)
-@pytest.mark.parametrize("collation", cases.EQUALITY_COLLATIONS)
+@pytest.mark.parametrize("collation, oracle_unit", cases.EXACT_EQUALITY)
 def test_c3_two_strings_have_equal_keys_exactly_when_they_are_equal_under_the_collation(duo, collation, oracle_unit):
     ss = duo.session()
     rows = [(i, s) for i, s in enumerate(cases.KEY_STRINGS)]
@@ -224,7 +228,7 @@ def test_c3_two_strings_have_equal_keys_exactly_when_they_are_equal_under_the_co
     groups = sorted(r["n"] for r in duo.tsql(f"SELECT COUNT(*) AS n FROM {{s}}.[k] GROUP BY c0 COLLATE {collation}"))
     [distinct] = duo.tsql(f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT c0 COLLATE {collation} AS k FROM {{s}}.[k]) d")
     [joined] = duo.tsql(f"SELECT COUNT(*) AS n FROM {{s}}.[k] a JOIN {{s}}.[k] b ON a.c0 COLLATE {collation} = b.c0")
-    keyed = df.select("id", ss.columns.key(F.col("c0"), collation=collation).alias("key"))
+    keyed = df.select("id", ss.columns.key(F.col("c0"), collation=collation, unit=oracle_unit).alias("key"))
     key = {r["id"]: r["key"] for r in keyed.collect()}
     for i, s in rows:
         assert (key[i] is None) == (s is None), (s, key[i])
@@ -235,7 +239,7 @@ def test_c3_two_strings_have_equal_keys_exactly_when_they_are_equal_under_the_co
     assert sorted(r["n"] for r in keyed.groupBy("key").count().withColumnRenamed("count", "n").collect()) == groups
     assert keyed.select("key").distinct().count() == distinct["n"]
     left = keyed.select(F.col("key").alias("lk"))
-    right = df.select(ss.columns.key(F.col("c0"), collation=collation).alias("rk"))
+    right = df.select(ss.columns.key(F.col("c0"), collation=collation, unit=oracle_unit).alias("rk"))
     assert left.join(right, F.col("lk") == F.col("rk")).count() == joined["n"]
 
 
@@ -248,7 +252,8 @@ def test_c3_in_list_equals_sql_servers_in_with_unknown_for_a_null_item(duo, coll
     df = load(duo, "il", "bytes", rows, columns=4)
     names = ", ".join(f"c{i}" for i in range(1, items + 1))
     expected = oracle(duo, f"SELECT id, {tri(f'c0 COLLATE {collation} IN ({names})')} AS r FROM {{s}}.[il]", ["r"])
-    got = results(df, ss.columns.in_list(F.col("c0"), [F.col(f"c{i}") for i in range(1, items + 1)], collation=collation))
+    got = results(df, ss.columns.in_list(F.col("c0"), [F.col(f"c{i}") for i in range(1, items + 1)], collation=collation,
+                                         unit="bytes"))
     assert is_bool_or_none(v for r in got.values() for v in r)
     same({k: (boolean(v[0]),) for k, v in expected.items()}, got, {r[0]: r[1:] for r in rows})
 
@@ -260,7 +265,7 @@ def test_c3_null_if_equal_equals_nullif_and_keeps_the_first_values_spelling(duo,
     rows = [(i, a, b) for i, (a, b) in enumerate(cases.EQUALITY_PAIRS)]
     df = load(duo, "ne", "bytes", rows, columns=2)
     expected = oracle(duo, f"SELECT id, NULLIF(c0 COLLATE {collation}, c1) AS r FROM {{s}}.[ne]", ["r"])
-    got = results(df, ss.columns.null_if_equal(F.col("c0"), F.col("c1"), collation=collation))
+    got = results(df, ss.columns.null_if_equal(F.col("c0"), F.col("c1"), collation=collation, unit="bytes"))
     same(expected, got, {i: (a, b) for i, a, b in rows})
     assert any(v[0] is None for v in expected.values()) and any(v[0] is not None for v in expected.values())
 
@@ -270,12 +275,13 @@ def test_c3_null_if_equal_equals_nullif_and_keeps_the_first_values_spelling(duo,
 def test_c3_key_in_list_and_null_if_equal_raise_for_a_collation_that_cannot_be_matched_exactly(duo, collation):
     ss = duo.session()
     a, b = F.col("a"), F.col("b")
-    with pytest.raises(lib.UnsupportedCollation):
-        ss.columns.key(a, collation=collation)
-    with pytest.raises(lib.UnsupportedCollation):
-        ss.columns.in_list(a, [b], collation=collation)
-    with pytest.raises(lib.UnsupportedCollation):
-        ss.columns.null_if_equal(a, b, collation=collation)
+    for unit in UNITS:
+        with pytest.raises(lib.UnsupportedCollation):
+            ss.columns.key(a, collation=collation, unit=unit)
+        with pytest.raises(lib.UnsupportedCollation):
+            ss.columns.in_list(a, [b], collation=collation, unit=unit)
+        with pytest.raises(lib.UnsupportedCollation):
+            ss.columns.null_if_equal(a, b, collation=collation, unit=unit)
 
 
 @pytest.mark.slow
@@ -283,13 +289,13 @@ def test_c3_key_in_list_and_null_if_equal_raise_for_a_collation_that_cannot_be_m
 def test_c3_a_case_insensitive_collation_without_a_fold_table_is_never_compared_by_lower(spark, collation):
     a, b = F.col("a"), F.col("b")
     calls = {
-        "key": lambda: lib.columns.key(a, collation=collation),
-        "equal": lambda: lib.columns.equal(a, b, collation=collation),
-        "not_equal": lambda: lib.columns.not_equal(a, b, collation=collation),
+        "key": lambda: lib.columns.key(a, collation=collation, unit="bytes"),
+        "equal": lambda: lib.columns.equal(a, b, collation=collation, unit="utf16_units"),
+        "not_equal": lambda: lib.columns.not_equal(a, b, collation=collation, unit="bytes"),
         "compare =": lambda: lib.columns.compare("=", a, b, collation=collation, unit="bytes"),
         "compare <>": lambda: lib.columns.compare("<>", a, b, collation=collation, unit="utf16_units"),
-        "in_list": lambda: lib.columns.in_list(a, [b], collation=collation),
-        "null_if_equal": lambda: lib.columns.null_if_equal(a, b, collation=collation),
+        "in_list": lambda: lib.columns.in_list(a, [b], collation=collation, unit="utf16_units"),
+        "null_if_equal": lambda: lib.columns.null_if_equal(a, b, collation=collation, unit="bytes"),
     }
     for name, call in calls.items():
         with pytest.raises(lib.UnsupportedCollation, match=collation):
@@ -297,9 +303,10 @@ def test_c3_a_case_insensitive_collation_without_a_fold_table_is_never_compared_
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("collation", ["Latin1_General_CS_AS", "Latin1_General_100_CS_AS", "Latin1_General_100_BIN2"])
-def test_c3_a_collation_that_folds_nothing_needs_no_fold_table(spark, collation):
-    assert lib.columns.key(F.col("a"), collation=collation) is not None
+@pytest.mark.parametrize("collation", ["Latin1_General_100_BIN2", "Latin1_General_BIN", "SQL_Latin1_General_CP850_BIN"])
+def test_c3_a_binary_collation_needs_no_fold_table(spark, collation):
+    for unit in UNITS:
+        assert lib.columns.key(F.col("a"), collation=collation, unit=unit) is not None
 
 
 @pytest.mark.slow
@@ -515,3 +522,113 @@ def test_c5_guid_sort_key_orders_as_sql_servers_order_by(duo):
         by_rank.setdefault(rank[i], set()).add(k)
     assert all(len(v) == 1 for v in by_rank.values())
     assert max(len(list(g)) for _, g in itertools.groupby(sorted(rank.values()))) >= 2
+
+
+# ---------------------------------------------------------------- criterion 1 of the generator wiring: `unit` and exactness
+
+def test_criterion_1_the_equality_helpers_take_a_required_keyword_unit():
+    for name in UNIT_HELPERS:
+        parameter = inspect.signature(getattr(lib.columns, name)).parameters.get("unit")
+        assert parameter is not None, name
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY and parameter.default is inspect.Parameter.empty, name
+    with pytest.raises(TypeError):
+        lib.columns.key("a", collation="Latin1_General_BIN2")              # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        lib.columns.equal("a", "b", collation="Latin1_General_BIN2")      # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        lib.columns.in_list("a", ["b"], collation="Latin1_General_BIN2")  # type: ignore[call-arg]
+    # The ordering helpers keep their signatures.
+    for name in ("compare", "between", "sort_key", "minimum", "maximum"):
+        parameters = inspect.signature(getattr(lib.columns, name)).parameters
+        assert {"collation", "unit"} <= set(parameters), name
+
+
+def repertoire(duo) -> list[str]:
+    """Every character of code page 1252 alone, then the strings where one letter may equal two, and the empty string."""
+    return list(dict.fromkeys(list(charmap(duo).values()) + cases.LIGATURES + [""]))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation, unit", cases.EXACT_EQUALITY)
+def test_criterion_1_keys_split_every_1252_character_and_the_two_letter_equivalents_as_sql_server_does(duo, collation, unit):
+    ss = duo.session()
+    strings = repertoire(duo)
+    rows = [(i, s) for i, s in enumerate(strings)]
+    df = load(duo, "r", unit, rows)
+    # Each string's representative: the lowest id of the strings SQL Server finds equal to it.
+    expected = oracle(duo, f"SELECT a.id, (SELECT MIN(b.id) FROM {{s}}.[r] b WHERE b.c0 COLLATE {collation} = a.c0) AS rep "
+                           "FROM {s}.[r] a", ["rep"])
+    keys = {r["id"]: r["k"] for r in df.select("id", ss.columns.key(F.col("c0"), collation=collation, unit=unit).alias("k")).collect()}
+    first: dict = {}
+    for i in sorted(keys):
+        first.setdefault(keys[i], i)
+    same(expected, {i: (first[k],) for i, k in keys.items()}, dict(rows))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation, unit", cases.EXACT_EQUALITY)
+def test_criterion_1_equal_not_equal_compare_in_list_and_null_if_equal_answer_as_sql_server_does(duo, collation, unit):
+    ss = duo.session()
+    chars = list(charmap(duo).values())
+    words = cases.LIGATURES
+    pairs = [(a, b) for a in words for b in words]
+    held = set(chars)
+    pairs += [(c, v) for c in chars for v in dict.fromkeys([c.upper(), c.lower(), c + " ", "ss", "ae", "th"])
+              if v != c and set(v) <= held]
+    pairs += [(None, "ss"), ("ß", None), (None, None)]
+    rows = [(i, a, b, words[(i * 7) % len(words)]) for i, (a, b) in enumerate(pairs)]
+    df = load(duo, "q", unit, rows, columns=3)
+    on = f"c0 COLLATE {collation}"
+    expected = oracle(duo, f"SELECT id, {tri(f'{on} = c1')} AS eq, {tri(f'{on} <> c1')} AS ne, {tri(f'{on} IN (c1, c2)')} AS il, "
+                           f"NULLIF({on}, c1) AS ni FROM {{s}}.[q]", ["eq", "ne", "il", "ni"])
+    a, b, c = F.col("c0"), F.col("c1"), F.col("c2")
+    got = results(df, ss.columns.equal(a, b, collation=collation, unit=unit),
+                  ss.columns.not_equal(a, b, collation=collation, unit=unit),
+                  ss.columns.in_list(a, [b, c], collation=collation, unit=unit),
+                  ss.columns.null_if_equal(a, b, collation=collation, unit=unit),
+                  ss.columns.compare("=", a, b, collation=collation, unit=unit),
+                  ss.columns.compare("<>", a, b, collation=collation, unit=unit))
+    strings = {r[0]: r[1:] for r in rows}
+    want = {k: (boolean(v[0]), boolean(v[1]), boolean(v[2]), v[3]) for k, v in expected.items()}
+    same(want, {k: v[:4] for k, v in got.items()}, strings)
+    same({k: v[:2] for k, v in want.items()}, {k: v[4:6] for k, v in got.items()}, strings)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation, unit", cases.NOT_EXACT_EQUALITY)
+def test_criterion_1_a_case_that_is_not_exact_raises_when_any_comparison_helper_is_called(spark, collation, unit):
+    a, b, c = F.col("a"), F.col("b"), F.col("c")
+    calls = {
+        "key": lambda: lib.columns.key(a, collation=collation, unit=unit),
+        "equal": lambda: lib.columns.equal(a, b, collation=collation, unit=unit),
+        "not_equal": lambda: lib.columns.not_equal(a, b, collation=collation, unit=unit),
+        "in_list": lambda: lib.columns.in_list(a, [b], collation=collation, unit=unit),
+        "null_if_equal": lambda: lib.columns.null_if_equal(a, b, collation=collation, unit=unit),
+        "compare =": lambda: lib.columns.compare("=", a, b, collation=collation, unit=unit),
+        "compare <>": lambda: lib.columns.compare("<>", a, b, collation=collation, unit=unit),
+        "compare <": lambda: lib.columns.compare("<", a, b, collation=collation, unit=unit),
+        "between": lambda: lib.columns.between(a, b, c, collation=collation, unit=unit),
+        "sort_key": lambda: lib.columns.sort_key(a, collation=collation, unit=unit),
+        "minimum": lambda: lib.columns.minimum(a, collation=collation, unit=unit),
+        "maximum": lambda: lib.columns.maximum(a, collation=collation, unit=unit),
+    }
+    for name, call in calls.items():
+        with pytest.raises(lib.UnsupportedCollation):
+            call()
+            pytest.fail(f"{name} built a column under {collation}, {unit}")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation, unit", cases.EXACT_EQUALITY)
+def test_criterion_1_an_exact_case_builds_every_equality_helper_and_orders_only_under_sql_latin1_cp1_ci_as(spark, collation, unit):
+    a, b = F.col("a"), F.col("b")
+    for column in (lib.columns.key(a, collation=collation, unit=unit), lib.columns.equal(a, b, collation=collation, unit=unit),
+                   lib.columns.not_equal(a, b, collation=collation, unit=unit),
+                   lib.columns.in_list(a, [b], collation=collation, unit=unit),
+                   lib.columns.null_if_equal(a, b, collation=collation, unit=unit)):
+        assert isinstance(column, Column)
+    if collation == cases.ORDER_COLLATION:
+        assert isinstance(lib.columns.sort_key(a, collation=collation, unit=unit), Column)
+    else:
+        with pytest.raises(lib.UnsupportedCollation):
+            lib.columns.sort_key(a, collation=collation, unit=unit)

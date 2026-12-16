@@ -8,8 +8,8 @@ assumption, which the write leases on the tables they read enforce among generat
 The order is SQL Server's usual one: null, check, primary key and unique, then foreign key.
 
 Strings are compared as SQL Server compares them under the column's collation: trailing spaces never count, and a
-case-insensitive collation folds case. This reproduces the collations the library knows (case-sensitive, case-insensitive
-and binary, accent-sensitive); any other fails loudly with `UnsupportedCollation` rather than comparing wrongly."""
+case-insensitive collation folds case. This reproduces the collations the library compares exactly for `varchar`
+(`exactness.fold_table`); any other fails loudly with `UnsupportedCollation` rather than comparing wrongly."""
 from __future__ import annotations
 
 import functools
@@ -39,7 +39,7 @@ def normalised(spec: TableSpec, column: Column, expr: SparkColumn, default: str)
         return expr
     collation = collation_of(spec, column, default)
     try:
-        return column_helpers.key(expr, collation=collation)
+        return column_helpers.key(expr, collation=collation, unit="bytes")
     except UnsupportedCollation as e:
         raise UnsupportedCollation(
             f"Column {spec.qualified}.{column.name} has collation {collation}, which the support library cannot compare "

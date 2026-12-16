@@ -144,7 +144,8 @@ def test_report_data_carries_both_halves_of_the_differences_catalogue(engagement
 
 def test_hints_assumptions_and_string_comparisons_reach_the_report_data(engagement, scratch_database, tmp_path):
     """A table hint is kept and reported as not applicable on the target; the CONCAT_NULL_YIELDS_NULL assumption is
-    a degradation of its artefact; a string comparison, which needs its comparison rule, is manual work (issue #42)."""
+    a degradation of its artefact; a string comparison under the column's collation is generated, with its
+    code page 1252 assumption a degradation too (issue #42)."""
     from migrt import engine
     from conftest import sa_connection, sandbox_server
 
@@ -162,11 +163,14 @@ def test_hints_assumptions_and_string_comparisons_reach_the_report_data(engageme
     [item] = data["artefacts"]
     assert [(h["hint"], h["status"]) for h in item["hints"]] == [("NOLOCK", "not applicable on the target")]
     assert all(h["node"] and h["source_position"] for h in item["hints"])
-    assert [d["kind"] for d in item["degradations"]] == ["assumption"]
-    assert "CONCAT_NULL_YIELDS_NULL" in item["degradations"][0]["text"]
+    # Code is nvarchar under the database's Latin1_General_CS_AS: compared exactly by the comparison helpers, with the
+    # assumption that exactness holds for code page 1252 characters.
+    assert [d["kind"] for d in item["degradations"]] == ["assumption", "assumption"]
+    assert any("CONCAT_NULL_YIELDS_NULL" in d["text"] for d in item["degradations"])
+    assert any("Latin1_General_CS_AS" in d["text"] and "1252" in d["text"] for d in item["degradations"])
     manual = [(c["operation"], c["reason"]) for c in item["constructs"] if c["status"] == "manual work"]
-    assert any("comparing strings by a named rule" in reason for op, reason in manual), manual
+    assert not any("Latin1_General_CS_AS" in reason or "named rule" in reason for op, reason in manual), manual
     waiting = [c for c in item["constructs"] if c["status"] == "manual work" and "waits_for" in c]
-    assert waiting and all(c["waits_for"] == ["#47"] for c in waiting), waiting      # the comparison helpers
+    assert waiting and all(c["waits_for"] == ["#47"] for c in waiting), waiting      # the string helpers (concatenation)
     assert all("#" not in c["reason"] for c in waiting)                          # a reason may reach a client
     assert data["schema_version"] == "report-data/0.9"

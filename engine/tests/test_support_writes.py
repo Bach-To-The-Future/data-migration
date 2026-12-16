@@ -159,6 +159,17 @@ def test_a_case_sensitive_column_keeps_its_spellings_apart_but_not_trailing_spac
     assert_same_error(duo, "INSERT {s}.CS VALUES (3, 'a ')", lambda: ss.insert_values(duo.target("CS"), [{"Id": 3, "Name": "a "}]))
 
 
+def test_criterion_1_a_case_sensitive_column_rejects_the_two_letter_spelling_of_a_value_as_sql_server_does(duo):
+    duo.table("CL", [C("Id", "int"), C("Name", "varchar(10)", collation="Latin1_General_CS_AS")],
+              uniques=(lib.Unique("UQ_CL", ("Name",)),))
+    ss = duo.session()
+    duo.tsql("INSERT {s}.CL VALUES (1, 'straße'), (2, 'Ss')")
+    ss.insert_values(duo.target("CL"), [{"Id": 1, "Name": "straße"}, {"Id": 2, "Name": "Ss"}])
+    assert_same_error(duo, "INSERT {s}.CL VALUES (3, 'strasse')",
+                      lambda: ss.insert_values(duo.target("CL"), [{"Id": 3, "Name": "strasse"}]))
+    duo.assert_same("CL", ["Id", "Name"])
+
+
 def test_a_statement_that_fails_leaves_none_of_its_rows(duo):
     parent_child(duo)
     ss = duo.session()

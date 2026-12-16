@@ -3,7 +3,7 @@ integer and date keys, ascending and descending, several keys, positions, aliase
 ascending and last descending. Rows with equal keys come in no defined order on either side, so each group of equal keys is
 compared as a set. SQL Server is the oracle: every expected order below is what it returned.
 
-A string key names a comparison rule, which the comparison helpers own: it is manual work that waits for them."""
+A string key sorts through the comparison helpers where they order exactly, and is manual work elsewhere."""
 import datetime as dt
 import decimal
 import re
@@ -183,13 +183,22 @@ def test_a_sort_with_no_defined_order_among_ties_says_so_in_the_report(corpus_sn
     assert any("equal sort keys" in a and "#" not in a for a in file.file.assumptions)
 
 
-def test_a_string_key_is_manual_work_that_waits_for_the_comparison_helpers(corpus_snapshot):
+def test_a_string_key_under_the_one_ordered_collation_sorts_through_the_comparison_helpers(corpus_snapshot):
     sql = "CREATE PROCEDURE sales.uspSort AS BEGIN\nSELECT c.CustomerCode FROM ref.Customer AS c ORDER BY c.CustomerCode;\nEND"
     file = generate_text(corpus_snapshot, sql, kind="procedure", name="uspSort")
 
     assert file.layer1.passed, file.layer1.failures
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+    assert "ss.columns." in file.text
+
+
+def test_a_string_key_under_another_collation_is_manual_work_that_waits_for_the_helpers(corpus_snapshot):
+    sql = "CREATE PROCEDURE sales.uspSort AS BEGIN\nSELECT p.Sku FROM ref.Product AS p ORDER BY p.Sku;\nEND"
+    file = generate_text(corpus_snapshot, sql, kind="procedure", name="uspSort")
+
+    assert file.layer1.passed, file.layer1.failures
     [item] = file.file.manual_items
-    assert item.waits_for == ("#47",) and "#" not in item.reason and "sort" in item.reason
+    assert item.waits_for == ("#89",) and "#" not in item.reason and "Latin1_General_CS_AS" in item.reason
 
 
 def test_sort_is_handled_by_the_generator():
