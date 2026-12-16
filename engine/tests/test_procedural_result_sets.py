@@ -1,10 +1,12 @@
 """A procedure's result set holds the rows its SELECT read, in the SELECT's order, whatever a later statement does to
-the tables they came from (spec section 7: a value read after a write to one of its sources is a snapshot).
+the tables they came from (spec section 7: a value read after a write to one of its sources is a snapshot). One that
+nothing can change afterwards stays a lazy DataFrame, so a procedure that only reads writes nothing.
 
 SQL Server is the oracle: the same query runs on it at the same point between the same writes."""
 import pytest
 
-from test_procedural_writes import assert_inventory_same, generated_procedure, proc, world
+from generation_helpers import generate_text
+from test_procedural_writes import assert_inventory_same, define, generated_procedure, proc, world
 
 FIRST = ("SELECT ProductId, OnHand AS [On Hand (units)], ReorderLevel FROM sales.Inventory WHERE ProductId > 1 "
          "ORDER BY OnHand DESC, ProductId")
@@ -59,7 +61,8 @@ def test_a_result_set_read_inside_a_transaction_keeps_the_rows_after_it_is_rolle
 def test_a_result_set_keeps_a_column_that_holds_only_null_and_a_strings_trailing_spaces(corpus_snapshot, duo):
     world(duo)
     query = "SELECT ProductId, NULL AS Nothing, 'ab ' AS Padded FROM sales.Inventory WHERE ProductId < 3 ORDER BY ProductId"
-    generated, function = generated_procedure(corpus_snapshot, duo, proc(f"{query};"))
+    body = f"{query};\nDELETE sales.Inventory WHERE ProductId = 1;"          # the write makes it a snapshot
+    generated, function = generated_procedure(corpus_snapshot, duo, proc(body))
     assert generated.file.manual_items == []
     expected = values(duo.tsql(query.replace("sales.", "{s}.")))
     ss = duo.session()
@@ -69,4 +72,49 @@ def test_a_result_set_keeps_a_column_that_holds_only_null_and_a_strings_trailing
     [rows] = result.result_sets
     assert rows.columns == ["ProductId", "Nothing", "Padded"]
     assert values(rows.collect()) == expected
-    assert ss.rowcount == len(expected)
+
+
+@pytest.mark.slow
+def test_a_callees_result_set_keeps_its_rows_after_the_caller_writes_them(corpus_snapshot, duo, monkeypatch):
+    world(duo)
+    query = "SELECT ProductId, OnHand FROM sales.Inventory ORDER BY ProductId"
+    callee_sql = f"CREATE PROCEDURE sales.uspCallee AS BEGIN\n{query};\nEND"
+    caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee;\nUPDATE sales.Inventory SET OnHand = 0;\nEND"
+    callee, caller, function = define(duo, monkeypatch, corpus_snapshot, callee_sql, [], caller_sql, [])
+    assert callee.file.manual_items == [] and caller.file.manual_items == []
+    expected = values(duo.tsql(query.replace("sales.", "{s}.")))
+    ss = duo.session()
+
+    [rows] = function(ss).result_sets
+
+    assert values(rows.collect()) == expected
+
+
+READ = "SELECT ProductId FROM sales.Inventory;"
+CHANGE = "DELETE sales.Inventory WHERE ProductId = 1;"
+
+
+@pytest.mark.parametrize("body,snapshots", [
+    (READ, 0),
+    (f"{CHANGE}\n{READ}", 0),                                          # written before it is read, not after
+    (f"{READ}\nBEGIN TRAN;\nCOMMIT;", 0),                              # a commit changes no row
+    (f"{READ}\n{CHANGE}", 1),
+    (f"{READ}\n{CHANGE}\n{READ}", 1),                                  # only the one the write follows
+    (f"BEGIN TRAN;\n{READ}\nROLLBACK;", 1),
+    (f"BEGIN TRAN;\nSAVE TRAN s1;\n{READ}\nROLLBACK TRAN s1;\nCOMMIT;", 1),
+    (f"DECLARE @i int = 0;\nWHILE @i < 2\nBEGIN\n{CHANGE}\n{READ}\nSET @i = @i + 1;\nEND", 1),     # the next pass writes
+    (f"DECLARE @i int = 0;\nWHILE @i < 2\nBEGIN\n{READ}\nSET @i = @i + 1;\nEND", 0),
+    (f"DECLARE @i int = 1;\nIF @i = 1 {READ}\nELSE {CHANGE}", 1),       # either branch may be later in the text
+])
+def test_a_result_set_is_a_snapshot_only_where_a_later_statement_can_change_its_rows(corpus_snapshot, body, snapshots):
+    generated = generate_text(corpus_snapshot, proc(body), kind="procedure", name="uspTest")
+
+    assert generated.file.manual_items == []
+    assert generated.text.count("ss.result_set(") == snapshots
+
+
+def test_a_batch_scripts_result_set_is_a_snapshot_where_a_later_batch_writes(corpus_snapshot):
+    generated = generate_text(corpus_snapshot, f"{READ}\nGO\n{CHANGE}", kind="query_batch", name="load")
+
+    assert generated.file.manual_items == []
+    assert generated.text.count("ss.result_set(") == 1
