@@ -72,6 +72,9 @@ def _result(generated: GeneratedFile) -> str:
                 "write wrapper")
     if generated.result == "column":
         return "a Column expression: use it in select, filter or withColumn"
+    if generated.result == "procedure":
+        return ("a ProcedureResult with `return_code`, `outputs` and `result_sets`: each result set holds the rows as they "
+                "were when the source selected them; read them before `ss.close()`, which drops what holds them")
     return "nothing"
 
 

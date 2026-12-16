@@ -464,6 +464,14 @@ class SessionState:
         self._scopes[-1].owned.append(name)
         return self.spark.table(name)
 
+    def result_set(self, df: DataFrame) -> DataFrame:
+        """A procedure's result set: the rows `df` gives now, in its order, held in a scratch table until the run closes, so
+        that what a later statement writes or rolls back does not change them. Read it before `close()`."""
+        name = self._scratch_name("result")
+        numbered = df.toDF(*[f"c{i}" for i in range(len(df.columns))])      # a result set may repeat a column name
+        numbered.withColumn("position", F.monotonically_increasing_id()).write.format("delta").saveAsTable(name)
+        return self.spark.table(name).orderBy("position").drop("position").toDF(*df.columns)
+
     def _snapshot_for_statement(self, df: DataFrame, owned: list[str]) -> DataFrame:
         name = self._scratch_name("stmt")
         df.write.format("delta").saveAsTable(name)
