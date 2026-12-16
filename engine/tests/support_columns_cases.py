@@ -18,6 +18,25 @@ UNSUPPORTED_COLLATIONS = ["Latin1_General_CI_AI", "SQL_Latin1_General_CP1_CI_AI"
                           "Latin1_General_CI_AS_WS", "Latin1_General_100_CI_AS_KS_WS", "Latin1_General_100_CI_AS_SC",
                           "Latin1_General_100_CI_AS_VSS", "Latin1_General_100_CI_AS_SC_UTF8", "Latin1_General_100_CI_AS_UTF8"]
 
+# (collation, unit) of every case the equality helpers must answer exactly, and of cases they must refuse.
+EXACT_EQUALITY = [("SQL_Latin1_General_CP1_CI_AS", "bytes"), ("SQL_Latin1_General_CP1_CI_AS", "utf16_units"),
+                  ("Latin1_General_CI_AS", "bytes"), ("Latin1_General_CI_AS", "utf16_units"),
+                  ("SQL_Latin1_General_CP1_CS_AS", "bytes"), ("Latin1_General_BIN2", "bytes"),
+                  ("Latin1_General_BIN2", "utf16_units"), ("Latin1_General_BIN", "bytes"),
+                  ("Latin1_General_100_BIN2", "utf16_units"), ("Latin1_General_BIN", "utf16_units"),
+                  ("SQL_Latin1_General_CP1_CS_AS", "utf16_units"), ("Latin1_General_CS_AS", "bytes"),
+                  ("Latin1_General_CS_AS", "utf16_units")]
+NOT_EXACT_EQUALITY = [("Latin1_General_100_CS_AS", "bytes"), ("Latin1_General_100_CS_AS", "utf16_units"),
+                      ("Latin1_General_100_CI_AS", "utf16_units"), ("Latin1_General_100_CI_AS", "bytes"),
+                      ("SQL_Latin1_General_CP850_CI_AS", "bytes"), ("Japanese_CI_AS", "utf16_units"),
+                      ("SQL_Latin1_General_CP1_CI_AI", "bytes"), ("Latin1_General_CI_AS_KS_WS", "utf16_units")]
+
+# Strings where Windows rules (and only they) make one letter equal two: inputs only.
+LIGATURES = ["ss", "SS", "Ss", "sS", "ß", "ßs", "sß", "ßß", "ssss", "ae", "AE", "Ae", "aE", "æ", "Æ", "oe", "OE", "Oe",
+             "œ", "Œ", "th", "TH", "Th", "tH", "þ", "Þ", "straße", "STRASSE", "strasse", "Strasse ", "encyclopædia",
+             "ENCYCLOPAEDIA", "Œuvre", "oeuvre", "þorn", "THORN", "Thorn  ", "s", "t", "a", "e", "o", "h", "Æsir", "aesir",
+             "¹", "1", "²", "2", "³", "3", "a\x00b", "ab", "AB\x00"]
+
 # Collations that compare exactly but that ordering does not cover.
 UNORDERED_COLLATIONS = ["Latin1_General_CI_AS", "SQL_Latin1_General_CP1_CS_AS", "Latin1_General_BIN2",
                         "Latin1_General_100_CI_AS"]

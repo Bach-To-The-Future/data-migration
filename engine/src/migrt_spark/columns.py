@@ -19,15 +19,11 @@ from typing import Union
 from pyspark.sql import Column
 from pyspark.sql import functions as F
 
-from . import registry
-from .errors import UnsupportedCollation
+from . import exactness, registry
 from .registry import helper
 
 Value = Union[Column, str]
 
-_UNSUPPORTED_TOKENS = {"AI", "KS", "WS", "SC", "VSS", "UTF8"}
-_SUPPORTED_TOKENS = {"CI", "CS", "AS", "BIN", "BIN2"}
-_ORDERED_COLLATION = "SQL_Latin1_General_CP1_CI_AS"
 _EQUALITY = {"=": operator.eq, "<>": operator.ne}
 _ORDERING = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 _GUID = r"^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$"
@@ -36,33 +32,15 @@ _ORDER_CAVEAT = ("Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for
                  "that a varchar holds, and for unit 'utf16_units' over the ASCII letters, digits and space only. A string with "
                  "any other character makes the Spark query fail when it is evaluated, naming the collation and the character. "
                  "Of two strings that are equal under the collation, MIN and MAX may return either spelling.")
-_EQUAL_CAVEAT = ("Exact for varchar and char (code page 1252) values under SQL_Latin1_General_CP1_CI_AS, SQL_Latin1_General_CP1_CS_AS, "
-                 "Latin1_General_CI_AS and Latin1_General_BIN2. For nvarchar and nchar, SQL Server compares by Windows rules even under an "
-                 "SQL_ collation (for example the letters with a caron fold their case and the ligature of s and s equals 'ss'), and by "
-                 "Latin1_General_CI_AS also ignores width; the key does not reproduce that beyond code page 1252. Any collation with an "
-                 "accent-insensitive, kana-sensitive, width-sensitive, supplementary-character, variable-selector or UTF-8 form raises "
-                 "UnsupportedCollation, and so does a case-insensitive collation the library has no case folding for.")
+_EQUAL_CAVEAT = ("Exact over the characters of code page 1252 under any binary (_BIN, _BIN2) collation, Latin1_General_CI_AS, "
+                 "Latin1_General_CS_AS, SQL_Latin1_General_CP1_CI_AS and SQL_Latin1_General_CP1_CS_AS. For unit 'utf16_units' SQL Server "
+                 "compares by Windows rules even under an SQL_ collation; a character beyond code page 1252 is only lower-cased under a "
+                 "case-insensitive collation and compared as written under a case-sensitive one. Every other case raises "
+                 "UnsupportedCollation.")
 
 
 def _col(value: Value) -> Column:
     return F.col(value) if isinstance(value, str) else value
-
-
-def _tokens(collation: str) -> set[str]:
-    return set(collation.upper().replace("-", "_").split("_"))
-
-
-def _case_insensitive(collation: str) -> bool:
-    tokens = _tokens(collation)
-    if tokens & _UNSUPPORTED_TOKENS or not tokens & _SUPPORTED_TOKENS:
-        raise UnsupportedCollation(f"The support library cannot compare strings exactly under the collation {collation} yet.")
-    return "CI" in tokens
-
-
-def _unit(unit: str) -> str:
-    if unit not in ("bytes", "utf16_units"):
-        raise ValueError(f"unit must be 'bytes' or 'utf16_units', not {unit!r}")
-    return unit
 
 
 @functools.cache
@@ -70,19 +48,14 @@ def _data() -> dict:
     return json.loads(resources.files(__package__).joinpath("collation_weights.json").read_text(encoding="utf-8"))
 
 
-def _known(table: dict, collation: str) -> dict | None:
-    """The entry of a table keyed by collation name, whatever the case of `collation`."""
-    return next((entry for name, entry in table.items() if name.lower() == collation.lower()), None)
-
-
 def _ordering_key(value: Column, collation: str, unit: str) -> Column:
     """An array of two arrays of weights, accent-insensitive then accent-sensitive, each ended by the weight of the space
     that the shorter of two strings is padded with; Spark orders it as SQL Server orders the string. A character that
     sorts as two letters (such as the ligature of a and e) counts as those two letters, and its second letter weighs just
     more than every accented form of that letter. The accent-sensitive weights are doubled to make room for that."""
-    if collation.lower() != _ORDERED_COLLATION.lower():
-        raise UnsupportedCollation(f"The support library orders strings exactly only under SQL_Latin1_General_CP1_CI_AS, not {collation}.")
-    unit_table = _data()["collations"][_ORDERED_COLLATION][_unit(unit)]
+    exactness.check_ordering(collation)
+    exactness.fold_table(collation, unit)     # refuses a unit that is neither
+    unit_table = _data()["collations"][exactness.ORDERED_COLLATION][unit]
     table, expansions = unit_table["weights"], unit_table["expansions"]
     top = {}
     for sensitive, *insensitive in table.values():
@@ -117,58 +90,55 @@ def _padded(weights: Column, space: int) -> Column:
     return F.concat(F.aggregate(F.reverse(weights), start, step)["out"], F.array(F.lit(2 * space)))
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
+@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
         naive_built_in="Column == and !=, and Column <, <=, > and >= on strings", caveat=_ORDER_CAVEAT)
 def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a op b` as SQL Server compares strings under the collation: NULL if either side is NULL, trailing spaces never count."""
     if op in _EQUALITY:
-        _unit(unit)
-        return _EQUALITY[op](key(a, collation=collation), key(b, collation=collation))
+        return _EQUALITY[op](key(a, collation=collation, unit=unit), key(b, collation=collation, unit=unit))
     if op not in _ORDERING:
         raise ValueError(f"unknown comparison operator {op!r}")
     return _ORDERING[op](_ordering_key(_col(a), collation, unit), _ordering_key(_col(b), collation, unit))
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
-def equal(a: Value, b: Value, *, collation: str) -> Column:
+@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
+def equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a = b` as SQL Server compares strings under the collation."""
-    return key(a, collation=collation) == key(b, collation=collation)
+    return key(a, collation=collation, unit=unit) == key(b, collation=collation, unit=unit)
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
-def not_equal(a: Value, b: Value, *, collation: str) -> Column:
+@helper(family="comparison", version="1.1.0", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
+def not_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a <> b` as SQL Server compares strings under the collation."""
-    return key(a, collation=collation) != key(b, collation=collation)
+    return key(a, collation=collation, unit=unit) != key(b, collation=collation, unit=unit)
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.1", "2.2", "2.3", "2.4", "2.5"],
+@helper(family="comparison", version="1.1.0", differences=["2.1", "2.2", "2.3", "2.4", "2.5"],
         naive_built_in="the string column itself as a join, GROUP BY or DISTINCT key", caveat=_EQUAL_CAVEAT)
-def key(value: Value, *, collation: str) -> Column:
+def key(value: Value, *, collation: str, unit: str) -> Column:
     """A value that equals another exactly when the two strings are equal under the collation, for joins, grouping and distinct."""
     v = _col(value)
-    if not _case_insensitive(collation):
+    table = exactness.fold_table(collation, unit)
+    if table is None:
         return F.rtrim(v)
-    folds = _known(_data()["equality_folds"], collation)
-    if folds is None:
-        raise UnsupportedCollation(f"The support library has no case folding for the collation {collation} yet, so it cannot "
-                                   "compare strings exactly under it.")
+    folds = _data()["equality_folds"][table]
     fold = F.create_map(*[F.lit(x) for pair in folds.items() for x in pair])
     chars = F.filter(F.split(v, ""), lambda c: c != "")
-    return F.when(v.isNotNull(), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), F.lower(c))))))
+    return F.when(v.isNotNull(), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), c if "_CS_" in table else F.lower(c))))))
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
-def in_list(value: Value, items: list[Value], *, collation: str) -> Column:
+@helper(family="comparison", version="1.1.0", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
+def in_list(value: Value, items: list[Value], *, collation: str, unit: str) -> Column:
     """`value IN (items)` as SQL Server compares strings under the collation: a NULL item makes a non-match unknown."""
     if not items:
         raise ValueError("in_list needs at least one item")
-    return functools.reduce(operator.or_, [equal(value, item, collation=collation) for item in items])
+    return functools.reduce(operator.or_, [equal(value, item, collation=collation, unit=unit) for item in items])
 
 
-@helper(family="comparison", version="1.0.0", differences=["2.1", "2.4"], naive_built_in="F.nullif", caveat=_EQUAL_CAVEAT)
-def null_if_equal(a: Value, b: Value, *, collation: str) -> Column:
+@helper(family="comparison", version="1.1.0", differences=["2.1", "2.4"], naive_built_in="F.nullif", caveat=_EQUAL_CAVEAT)
+def null_if_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`NULLIF(a, b)` under the collation: NULL when the two are equal, else `a` as it was written."""
-    return F.when(equal(a, b, collation=collation), F.lit(None)).otherwise(_col(a))
+    return F.when(equal(a, b, collation=collation, unit=unit), F.lit(None)).otherwise(_col(a))
 
 
 @helper(family="comparison", version="1.0.0", differences=["2.7"], naive_built_in="Column.between", caveat=_ORDER_CAVEAT)

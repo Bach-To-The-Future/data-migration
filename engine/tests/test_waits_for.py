@@ -48,13 +48,18 @@ def test_money_arithmetic_waits_for_the_number_helpers():
     no_ticket_numbers_in_the_text(result)
 
 
-def test_a_string_compared_by_a_named_rule_waits_for_the_comparison_helpers():
-    compare = node("compare", "", column("argument", "Status"), column("argument", "Status"), type_=ir.BOOLEAN,
-                   operator="=", rule={"collation": "Latin1_General_CI_AS"})
+def test_a_string_compared_by_a_collation_the_helpers_cannot_match_exactly_waits_for_them():
+    wide = ir.VType.of("string", length=20, unit="utf16_units", fixed=False, collation="Latin1_General_100_CI_AS",
+                       origin="column")
+    compare = node("compare", "", column("argument", "Status", wide), column("argument", "Status", wide), type_=ir.BOOLEAN,
+                   operator="=", rule={"collation": "Latin1_General_100_CI_AS", "case_sensitive": False,
+                                       "accent_sensitive": True, "ignore_trailing_spaces": True, "origin": "column"})
 
     result = in_select_list(compare)
 
-    assert one_item(result).waits_for == ("#47",)
+    item = one_item(result)
+    assert item.waits_for == ("#89",)
+    assert "Latin1_General_100_CI_AS" in item.reason
     no_ticket_numbers_in_the_text(result)
 
 

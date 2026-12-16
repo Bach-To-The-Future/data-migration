@@ -236,7 +236,8 @@ def unified(a: VType, b: VType) -> VType:
         length = UNLIMITED if isinstance(la, str) or isinstance(lb, str) else max(la, lb)
         stronger = a if collations.STRENGTH.get(str(a.param("origin")), 0) >= collations.STRENGTH.get(
             str(b.param("origin")), 0) else b
-        return string(length, unit=a.str_param("unit"), fixed=a.flag("fixed") and b.flag("fixed"),
+        unit = max(a.str_param("unit"), b.str_param("unit"))     # "utf16_units" over "bytes": nvarchar has the higher precedence
+        return string(length, unit=unit, fixed=a.flag("fixed") and b.flag("fixed"),
                       label=label_of(stronger))
     if a.name == "decimal":
         scale = max(a.int_param("scale"), b.int_param("scale"))
