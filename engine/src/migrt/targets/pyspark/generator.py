@@ -733,8 +733,8 @@ class Generator:
         frame = self.plan(s.child("query"))
         self.draft.indent_since(mark, "    " * (self.depth - 1))
         self.draft.caveats[s.id] = STOPS_AT_ERROR
-        self.put(f"{self.result_sets}.append({frame})", [s])
-        self.done(s, f"{frame}.count()")
+        self.put(f"{self.result_sets}.append(ss.result_set({frame}))", [s])
+        self.done(s, f"{self.result_sets}[-1].count()")
 
     @STATEMENTS(*TRANSACTION_CALLS)
     def transaction_statement(self, s: Node, container: Node) -> None:
