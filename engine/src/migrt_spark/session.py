@@ -40,6 +40,7 @@ from .tables import ForeignKey, TableSpec
 from .transactions import NEEDS_MANUAL, Transaction, TxManager
 
 ORD = "__ord"
+ISOLATION_LEVELS = ("READ UNCOMMITTED", "READ COMMITTED", "REPEATABLE READ", "SNAPSHOT", "SERIALIZABLE")
 
 
 @dataclasses.dataclass
@@ -117,6 +118,7 @@ class SessionState:
         self.unmapped_errors: list[TsqlError] = []     # failures the mapping did not cover, with the reserved number
         self.inexact_errors: list[TsqlError] = []      # errors whose text is a stand-in: the failure lacked what it needs
         self.xact_abort = False
+        self.isolation_level = "READ COMMITTED"
         self.statement_line: int | None = None         # the line of the statement running, when generated code says
         self._tries: list[int] = []                    # the call depth of each TRY block in progress
         self.values: dict[str, Any] = {}
@@ -313,6 +315,12 @@ class SessionState:
         is the catch's, and with `XACT_ABORT` on every error ends the batch."""
         return Guard(self)
 
+    def set_isolation_level(self, level: str) -> None:
+        """`SET TRANSACTION ISOLATION LEVEL`: held in `isolation_level`, and back to what it was when a scope ends."""
+        if level not in ISOLATION_LEVELS:
+            raise ValueError(f"{level} is not an isolation level: {ISOLATION_LEVELS}")
+        self.isolation_level = level
+
     def set_xact_abort(self, on: bool) -> None:
         """`SET XACT_ABORT`: with it on, an error ends the batch and a guarded statement lets it through."""
         self.xact_abort = bool(on)
@@ -404,7 +412,7 @@ class SessionState:
         scope, with a different number of transactions open than it was called with, SQL Server raises error 266 in the
         caller, which goes on. A transaction the procedure opened and did not close is still open there."""
         entered = self._tx.trancount
-        options = dict(self.options)
+        options, isolation_level = dict(self.options), self.isolation_level
         scope = _Scope(procedure=procedure)
         self._scopes.append(scope)
         try:
@@ -419,6 +427,7 @@ class SessionState:
         finally:
             self._scopes.pop()
             self.options = options              # an option set in the scope ends with it
+            self.isolation_level = isolation_level
             for spec in scope.temps.values():
                 self._drop_physical(spec.target)
             for name in scope.owned:
@@ -653,24 +662,26 @@ class SessionState:
     # The transaction statements, one call each, for code that is not block-shaped: a transaction a procedure opens and does
     # not close is still open in its caller, which commits it or rolls it back.
 
-    def begin_transaction(self) -> None:
-        """`BEGIN TRANSACTION`: open one, or nest one level deeper in the open one."""
-        self._tx.begin()
+    def begin_transaction(self, name: str | None = None) -> None:
+        """`BEGIN TRANSACTION [name]`: open one, or nest one level deeper in the open one."""
+        self._tx.begin(name)
 
     def commit_transaction(self) -> None:
         """`COMMIT TRANSACTION`: close one level; closing the outermost keeps the changes."""
         self._tx.commit()
 
-    def rollback_transaction(self) -> None:
-        """`ROLLBACK TRANSACTION`: undo everything since the outermost level began and close every level."""
-        self._tx.rollback()
+    def rollback_transaction(self, name: str | None = None) -> None:
+        """`ROLLBACK TRANSACTION [name]`: without a name, undo everything since the outermost level began and close every
+        level; with one, what the name means when it runs (see `rollback_to_save_point`)."""
+        self._tx.rollback(name=name)
 
     def save_transaction(self, name: str) -> None:
         """`SAVE TRANSACTION name`."""
         self._tx.save(name, self._tx.real)
 
     def rollback_to_save_point(self, name: str) -> None:
-        """`ROLLBACK TRANSACTION name` of a savepoint: undo what came after it and leave the transaction open."""
+        """`ROLLBACK TRANSACTION name`: to the latest savepoint of that name, leaving the transaction open; else the whole
+        transaction if it is the outermost level's name; else error 6401."""
         self._tx.rollback_to(name, self._tx.real)
 
     def xact_state(self) -> int:
