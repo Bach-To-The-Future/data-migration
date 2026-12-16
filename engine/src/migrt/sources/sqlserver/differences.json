@@ -843,7 +843,8 @@
       ],
       "types": [],
       "behaviour": "The failing statement is rolled back and the transaction can continue and commit the rest ([XACT_ABORT][m-xactabort])",
-      "evidence": "Both"
+      "evidence": "Both",
+      "wording": "With XACT_ABORT off, a statement that fails inside a transaction is undone alone, and the code can go on and commit the rest"
     },
     {
       "id": "7.5",
@@ -870,6 +871,19 @@
       "types": [],
       "behaviour": "Catches errors of severity above 10 that do not close the connection. Does not catch warnings, or compile errors at the same execution level ([TRY...CATCH][m-trycatch])",
       "evidence": "Inferred"
+    },
+    {
+      "id": "7.7",
+      "section": "7. Errors and transactions",
+      "example": "`SET TRANSACTION ISOLATION LEVEL SERIALIZABLE; BEGIN TRAN; SELECT …`",
+      "vocabulary": "`set_isolation_level`",
+      "operations": [
+        "set_isolation_level"
+      ],
+      "types": [],
+      "behaviour": "The level is enforced: from `READ COMMITTED`, the default, up, a statement does not read uncommitted rows, and `REPEATABLE READ`, `SNAPSHOT` and `SERIALIZABLE` also keep what a transaction has read unchanged for it ([isolation levels][m-isolation])",
+      "evidence": "Both",
+      "wording": "SQL Server enforces the isolation level: from READ COMMITTED up a statement does not read uncommitted rows, and the higher levels also keep what a transaction has read unchanged for it"
     },
     {
       "id": "8.1",

@@ -499,26 +499,29 @@ def test_the_error_after_a_call_is_reset(corpus_snapshot, duo, monkeypatch):
 
 
 @pytest.mark.slow
-def test_a_call_runs_inside_a_scope_that_raises_error_266_for_a_callee_that_leaves_a_transaction_open(
-        corpus_snapshot, duo, monkeypatch):
-    """A callee that opens a transaction and does not close it. Opening one is not generated yet, so the callee here is
-    the function a person would write by hand; the generated caller's scope is what raises."""
-    callee_sql = "CREATE PROCEDURE sales.uspCallee AS BEGIN\nDECLARE @a int = 1;\nEND"
+def test_3_a_call_raises_error_266_for_a_generated_callee_that_leaves_a_transaction_open(corpus_snapshot, duo, monkeypatch):
+    """A callee that opens a transaction, writes and does not close it: the generated caller's scope raises 266, and the
+    transaction and its write are still open on both sides."""
+    world(duo)
+    callee_sql = ("CREATE PROCEDURE sales.uspCallee AS BEGIN\nBEGIN TRANSACTION;\n"
+                  "UPDATE sales.Inventory SET OnHand = OnHand + 4 WHERE ProductId >= 3;\nEND")
     caller_sql = "CREATE PROCEDURE sales.uspCaller AS BEGIN\nEXEC sales.uspCallee;\nEND"
-
-    def opens_and_forgets(ss) -> lib.ProcedureResult:
-        ss.begin_transaction()
-        return ss.result(0, {}, [])
-
-    callee, caller, function = define(duo, monkeypatch, corpus_snapshot, callee_sql, [], caller_sql, [],
-                                      by_hand=opens_and_forgets)
-    duo.tsql("CREATE PROCEDURE {s}.uspOpens AS BEGIN BEGIN TRANSACTION; END")
-    duo.tsql("CREATE PROCEDURE {s}.uspCalls AS BEGIN EXEC {s}.uspOpens; END")
+    callee, caller, function = define(duo, monkeypatch, corpus_snapshot, callee_sql, [], caller_sql, [])
+    duo.tsql(callee_sql.replace("sales.", "{s}."))
+    duo.tsql(caller_sql.replace("sales.", "{s}."))
     ss = duo.session()
 
-    assert_same_error(duo, "EXEC {s}.uspCalls", lambda: function(ss))
-    assert "with ss.scope('uspCallee', procedure_call=True):" in caller.text
+    raised = assert_same_error(duo, "EXEC {s}.uspCaller", lambda: function(ss))
+
+    assert raised.number == 266
+    [server] = duo.tsql("SELECT @@TRANCOUNT AS tc")
+    assert ss.trancount == server["tc"] == 1
+    assert_inventory_same(duo)
     duo.tsql("IF @@TRANCOUNT > 0 ROLLBACK")
+    ss.rollback_transaction()
+    assert_inventory_same(duo)
+    assert callee.file.manual_items == [] and caller.file.manual_items == []
+    assert "with ss.scope('uspCallee', procedure_call=True):" in caller.text
 
 
 @pytest.mark.slow

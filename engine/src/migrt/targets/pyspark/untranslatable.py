@@ -20,7 +20,7 @@ from ...core.ir import Artefact, Node
 # What a construct waits for, as `waits_for` names it (never in a reason, which a client may read).
 CALL_RINGS = "#160"            # artefacts that call each other: imports inside the calling function
 JOINED_WRITES = "#158"         # UPDATE and DELETE over joined rows, SET IDENTITY_INSERT
-TRANSACTIONS_AND_ERRORS = "#119"   # transactions, XACT_ABORT, TRY/CATCH, messages
+TRANSACTIONS_AND_ERRORS = "#119"   # XACT_ABORT, TRY/CATCH, messages
 TEMP_TABLES_AND_GUARDS = "#120"    # temp tables, table variables, SELECT @v =, guarded statements
 WRITE_FORMS = "#121"           # MERGE, OUTPUT, TOP in writes, INSERT ... EXEC, global temp tables
 TRIGGERS = "#122"              # triggers fired by the write wrapper
@@ -45,10 +45,7 @@ COLLATION_MATRIX = "#89"       # comparing and ordering strings under more colla
 # The ticket that builds the generation of each statement kind not generated yet: a construct of that kind is manual work for want
 # of it. A kind not here waits for nothing: no ticket has taken it, which a manual item says by an empty `waits_for`.
 TICKET_BY_KIND = {
-    "begin_transaction": TRANSACTIONS_AND_ERRORS, "commit_transaction": TRANSACTIONS_AND_ERRORS,
-    "rollback_transaction": TRANSACTIONS_AND_ERRORS, "save_point": TRANSACTIONS_AND_ERRORS,
-    "rollback_to_save_point": TRANSACTIONS_AND_ERRORS, "transaction_depth": TRANSACTIONS_AND_ERRORS,
-    "set_isolation_level": TRANSACTIONS_AND_ERRORS, "set_abort_on_error": TRANSACTIONS_AND_ERRORS,
+    "set_abort_on_error": TRANSACTIONS_AND_ERRORS,
     "try_catch": TRANSACTIONS_AND_ERRORS, "raise_error": TRANSACTIONS_AND_ERRORS, "rethrow": TRANSACTIONS_AND_ERRORS,
     "emit_message": TRANSACTIONS_AND_ERRORS, "error_field": TRANSACTIONS_AND_ERRORS,
     "create_temp_table": TEMP_TABLES_AND_GUARDS, "drop_temp_table": TEMP_TABLES_AND_GUARDS,

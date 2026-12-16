@@ -78,6 +78,18 @@ def global_temp_tables(body: Node, *, treatment: str, caveat: str) -> list[dict]
     return list(found.values())
 
 
+def single_writer_flags(body: Node, *, text: str) -> list[dict]:
+    """The transactions of an artefact, each flagged with what the target's emulation of it rests on (`text`, the target's
+    own words): every transaction it begins, or, where it only ends or marks transactions begun elsewhere, its first such
+    statement. A trigger's transaction statements are manual work, so nothing of them is emulated and it has no flag."""
+    if body.kind == "trigger_body":
+        return []
+    nodes = list(body.walk())
+    ends = ("commit_transaction", "rollback_transaction", "save_point", "rollback_to_save_point")
+    marked = [n for n in nodes if n.kind == "begin_transaction"] or [n for n in nodes if n.kind in ends][:1]
+    return [{"kind": "single_writer_assumption", "source_position": str(n.span), "text": text} for n in marked]
+
+
 def preview_artefact(*, name: str, artefact_type: str, area: str, output: str, layer1: dict,
                      constructs: list[dict], degradations: list[dict], secrets: list[dict],
                      name_adjustments: dict[str, dict[str, str]], hints: list[dict] | None = None,
