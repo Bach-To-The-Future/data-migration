@@ -162,6 +162,48 @@ def test_3_transaction_names_are_exact_and_savepoint_names_ignore_trailing_space
         assert other.trancount == 0, collation
 
 
+def test_5_savepoint_names_that_differ_only_in_what_the_collation_ignores_beyond_case_are_refused(duo):
+    """SQL Server treats such names as one name; the library does not work that out, and says so instead of choosing."""
+    one_table(duo)
+
+    def session(collation):
+        ss = duo.session(job=f"folded-{collation}",
+                         config=lib.Config(scratch_schema=duo.schema, database=duo.database, clock=duo.clock,
+                                           default_collation=collation))
+        ss.begin_transaction()
+        return ss
+
+    accents = session("Latin1_General_CI_AI")
+    accents.save_transaction("cafe")
+    with pytest.raises(lib.UnsupportedCollation):
+        accents.save_transaction("CAF\u00c9")
+    with pytest.raises(lib.UnsupportedCollation):                    # not error 6401: SQL Server would roll back to it
+        accents.rollback_to_save_point("caf\u00e9")
+    accents.rollback_to_save_point("CAFE")
+    accents.rollback_transaction()
+
+    sensitive = session("Latin1_General_CI_AS")                      # accents count here, width and kana type do not
+    sensitive.save_transaction("cafe")
+    sensitive.save_transaction("caf\u00e9")
+    sensitive.save_transaction("cafe")                               # the same name again is not two names
+    sensitive.save_transaction("\u0111i\u1ec3m")                     # a name outside ASCII is an ordinary name
+    sensitive.rollback_to_save_point("\u0110I\u1ec2M")
+    sensitive.rollback_to_save_point("caf\u00e9")
+    sensitive.save_transaction("a")
+    for other in ("\uff41", "\uff21"):                               # the fullwidth a and A
+        with pytest.raises(lib.UnsupportedCollation):
+            sensitive.save_transaction(other)
+    sensitive.save_transaction("\u304b")                             # hiragana ka
+    with pytest.raises(lib.UnsupportedCollation):
+        sensitive.save_transaction("\u30ab")                         # katakana ka
+    sensitive.rollback_transaction()
+
+    binary = session("Latin1_General_100_BIN2")
+    for name in ("cafe", "caf\u00e9", "a", "\uff41", "\u304b", "\u30ab"):
+        binary.save_transaction(name)
+    binary.rollback_transaction()
+
+
 LEVELS = {1: "READ UNCOMMITTED", 2: "READ COMMITTED", 3: "REPEATABLE READ", 4: "SERIALIZABLE", 5: "SNAPSHOT"}
 
 
