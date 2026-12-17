@@ -221,7 +221,13 @@ class SessionState:
     def result(self, return_code: int, outputs: dict[str, Any], result_sets: list[DataFrame]) -> ProcedureResult:
         """What a procedure gives back: its return code, its output parameters and its result sets, in order. A procedure
         returns an integer: `RETURN NULL` gives zero, as SQL Server does."""
-        return ProcedureResult(0 if return_code is None else return_code, outputs, result_sets)
+        procedure = self._scopes[-1].procedure
+        return ProcedureResult(0 if return_code is None else return_code, outputs, result_sets, session=self,
+                               procedure=procedure if isinstance(procedure, str) else None)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
 
     def statement_done(self, rows: int | None = None, *, reset_error: bool = True) -> None:
         """What a statement leaves behind when it succeeds: the number of rows it read or changed in `@@ROWCOUNT` (`None`

@@ -5,7 +5,9 @@ nothing can change afterwards stays a lazy DataFrame, so a procedure that only r
 SQL Server is the oracle: the same query runs on it at the same point between the same writes."""
 import pytest
 
+import migrt_spark as lib
 from generation_helpers import generate_text
+from test_procedural_transactions import generated_batch
 from test_procedural_writes import assert_inventory_same, define, generated_procedure, proc, world
 
 FIRST = ("SELECT ProductId, OnHand AS [On Hand (units)], ReorderLevel FROM sales.Inventory WHERE ProductId > 1 "
@@ -118,3 +120,23 @@ def test_a_batch_scripts_result_set_is_a_snapshot_where_a_later_batch_writes(cor
 
     assert generated.file.manual_items == []
     assert generated.text.count("ss.result_set(") == 1
+
+
+@pytest.mark.slow
+def test_a_procedures_result_sets_read_after_the_session_closes_raise_naming_the_procedure(corpus_snapshot, duo):
+    """Held in a scratch table or left lazy, the result sets are not read after the close: no empty or partial rows."""
+    world(duo)
+    _, held = generated_procedure(corpus_snapshot, duo, proc(f"{FIRST};\n{WRITE};", name="uspHeld"), name="uspHeld")
+    _, lazy = generated_procedure(corpus_snapshot, duo, proc(f"{FIRST};", name="uspLazy"), name="uspLazy")
+    _, batch = generated_batch(corpus_snapshot, duo, f"{FIRST};")
+    ss = duo.session()
+    results = {"the procedure uspHeld": held(ss), "the procedure uspLazy": lazy(ss), "a batch script": batch(ss)}
+    assert all(r.result_sets[0].count() == 3 for r in results.values())
+
+    ss.close()
+
+    for what, result in results.items():
+        with pytest.raises(lib.ResultSetsClosed, match=what) as raised:
+            result.result_sets
+        assert "ss.close()" in str(raised.value)
+        assert result.return_code == 0 and result.outputs == {}               # the rest of the result is plain values
