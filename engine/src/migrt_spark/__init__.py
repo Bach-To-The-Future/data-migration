@@ -6,8 +6,8 @@ recovery on start."""
 from . import columns
 from .config import VERSION, Config
 from .errors import (CounterNotInitialised, ErrorFieldUnknown, ErrorMappingNotLoaded, Failure, LeaseHeld, LeaseLost,
-                     LeaseWaitTimeout, ManualWrite, MissingDetail, RecoveryRefused, RestoreRefused, RethrowOutsideHandler,
-                     ScopeAborted, SettingNotSet, TsqlError, UnknownSetting, UnknownTable, UnsupportedCollation,
+                     LeaseWaitTimeout, ManualWrite, MissingDetail, RecoveryRefused, ResultSetsClosed, RestoreRefused,
+                     RethrowOutsideHandler, ScopeAborted, SettingNotSet, TsqlError, UnknownSetting, UnknownTable, UnsupportedCollation,
                      UnsupportedRaise, VersionVacuumed, WriteAfterRefusedRestore)
 from .registry import api_manifest, helper_version
 from .recovery import ClearancePreview, ClearedTransaction, ForcedRecovery, Report, cleared_transactions, forced_recoveries, recover
@@ -22,7 +22,7 @@ from .transactions import Transaction
 __all__ = [
     "VERSION", "Config", "api_manifest", "helper_version", "columns", "SessionState", "DEFAULT", "ProcedureResult", "Transaction", "TableSpec", "Column", "Unique", "Check", "ForeignKey", "Trigger",
     "TsqlError", "UnknownTable", "ManualWrite", "UnsupportedCollation", "CounterNotInitialised", "SettingNotSet",
-    "UnknownSetting", "RestoreRefused", "VersionVacuumed", "WriteAfterRefusedRestore", "RecoveryRefused", "LeaseHeld", "LeaseWaitTimeout", "LeaseLost",
+    "UnknownSetting", "RestoreRefused", "VersionVacuumed", "WriteAfterRefusedRestore", "RecoveryRefused", "ResultSetsClosed", "LeaseHeld", "LeaseWaitTimeout", "LeaseLost",
     "Failure", "ErrorMappingNotLoaded", "MissingDetail", "ErrorFieldUnknown", "RethrowOutsideHandler", "ScopeAborted",
     "UnsupportedRaise", "TryBlock", "Guard", "Message", "SourceErrors", "Rendered", "SparkFailures", "Classified",
     "recover", "forced_recoveries", "Report", "ForcedRecovery",

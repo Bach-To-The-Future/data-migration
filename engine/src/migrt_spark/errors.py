@@ -59,6 +59,16 @@ class MissingDetail(SupportLibraryError):
         self.error_class, self.missing = error_class, missing
 
 
+class ResultSetsClosed(SupportLibraryError):
+    """A procedure's result sets were read after the session closed, which drops the tables that hold them."""
+
+    def __init__(self, procedure: str | None):
+        what = f"the procedure {procedure}" if procedure else "a batch script"
+        super().__init__(f"The result sets of {what} were read after the session was closed, which drops what holds them. "
+                         "Read them before ss.close().")
+        self.procedure = procedure
+
+
 class ErrorFieldUnknown(SupportLibraryError):
     """Generated code read ERROR_LINE() or ERROR_PROCEDURE() of an error whose line or procedure it never said."""
 
