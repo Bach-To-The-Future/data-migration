@@ -718,6 +718,17 @@ def test_4_a_try_refused_for_doomed_transactions_still_reports_the_statements_in
     assert {m.waits_for for m in generated.file.manual_items} == {("#113",), ("#119",)}
 
 
+def test_4_a_handler_that_writes_in_a_transaction_is_generated_and_the_report_says_what_a_batch_ending_error_would_do(
+        corpus_snapshot):
+    body = ("BEGIN TRAN;\nBEGIN TRY\nSET @r = 100 / @a;\nEND TRY\nBEGIN CATCH\nUPDATE sales.Inventory SET OnHand = 0;\n"
+            "END CATCH\nCOMMIT;")
+
+    generated = generate_doomed_case(corpus_snapshot, "procedure", body, False)
+
+    assert generated.file.manual_items == []
+    assert any("doomed the transaction" in a and "batch" in a for a in generated.file.assumptions)
+
+
 @pytest.mark.parametrize("case", sorted(NOT_DOOMED))
 def test_4_any_other_try_is_generated_and_not_refused_for_doomed_transactions(corpus_snapshot, case):
     kind, body, calls = NOT_DOOMED[case]

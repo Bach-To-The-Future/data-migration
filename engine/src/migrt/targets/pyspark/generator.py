@@ -865,6 +865,12 @@ class Generator:
         finally:
             self.in_catch -= 1
             self.depth -= 1
+        if open_transaction and not (acts or acts_after) and any(
+                n.kind in (*WRITES, "call_procedure", "commit_transaction") for n in handled):
+            self.draft.assume(f"{self.artefact.identity}: a handler writes, commits or calls a procedure while a transaction may "
+                              "be open, and runs as if the error of its TRY had not doomed the transaction; an error that ends the "
+                              "batch (a failed conversion) dooms it in SQL Server even with XACT_ABORT off, and the handler's "
+                              "statement then fails there")
         if open_transaction and (acts or acts_after):
             # recorded, not raised, after the body and the handler: a statement given up inside them keeps its own item (ADR 0026)
             self.draft.manual_item_at(s, "SQL Server dooms a transaction that an error caught by a TRY has hit, so that it can "
