@@ -618,8 +618,9 @@ def test_4_try_catch_rethrow_and_error_field_are_no_longer_waiting_for_a_ticket(
 
 
 def test_4_the_statements_beside_it_that_are_not_generated_keep_their_tickets():
-    assert untranslatable.TICKET_BY_KIND["set_abort_on_error"] == "#119"
-    assert untranslatable.waits_for_kind("set_abort_on_error", generator.handled_kinds()) == ("#119",)
+    for kind in ("raise_error", "emit_message"):
+        assert untranslatable.TICKET_BY_KIND[kind] == "#119"
+        assert untranslatable.waits_for_kind(kind, generator.handled_kinds()) == ("#119",)
 
 
 @pytest.mark.parametrize("where", ["body", "handler"])

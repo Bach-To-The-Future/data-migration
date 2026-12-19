@@ -433,7 +433,7 @@ class SessionState:
         scope, with a different number of transactions open than it was called with, SQL Server raises error 266 in the
         caller, which goes on. A transaction the procedure opened and did not close is still open there."""
         entered = self._tx.trancount
-        options, isolation_level = dict(self.options), self.isolation_level
+        options, isolation_level, xact_abort = dict(self.options), self.isolation_level, self.xact_abort
         line = self.statement_line
         self.statement_line = None                  # a callee that sets no line never reports its caller's
         scope = _Scope(procedure=procedure)
@@ -444,7 +444,10 @@ class SessionState:
             self.at_error = stopped.error.number
         except Exception as exc:
             error = self.translate(exc)
-            if error is None or error is exc:
+            if error is None:
+                raise
+            self._abort_transaction()
+            if error is exc:
                 raise
             raise error from exc
         finally:
@@ -452,12 +455,32 @@ class SessionState:
             self.statement_line = line
             self.options = options              # an option set in the scope ends with it
             self.isolation_level = isolation_level
+            self.xact_abort = xact_abort            # SET XACT_ABORT in a procedure ends with it
             for spec in scope.temps.values():
                 self._drop_physical(spec.target)
             for name in scope.owned:
                 self._drop_physical(name)
         if procedure_call and self._tx.trancount != entered:
             raise self.fail("transaction_count_mismatch", previous=entered, current=self._tx.trancount)
+
+    @contextlib.contextmanager
+    def batch(self) -> Iterator[None]:
+        """The body of a batch of a script: with XACT_ABORT on, an error of the source that leaves it and no TRY took rolls the
+        transaction back. Options and XACT_ABORT stay as the batch left them, for the next batch of the script."""
+        try:
+            yield
+        except Exception as exc:
+            error = self.translate(exc)
+            if error is None:
+                raise
+            self._abort_transaction()
+            if error is exc:
+                raise
+            raise error from exc
+
+    def _abort_transaction(self) -> None:
+        if self.xact_abort and not self._tries:
+            self._tx.doom()                         # XACT_ABORT ON: an error that no TRY took rolls the transaction back
 
     def tables_in_scope(self) -> list[str]:
         return sorted(self._scopes[-1].names.values())

@@ -87,7 +87,7 @@ CHANGES_ROWS = (*WRITES, "call_procedure", "rollback_transaction", "rollback_to_
 CANNOT_FAIL = frozenset({"procedure_body", "trigger_body", "batch_script_body", "batch", "declare_parameter", "literal", "null",
                          "variable", "compare", "and", "or", "not", "is_null", "rows_affected", "last_statement_error",
                          "first_non_null", "between", "in_list", "null_replacement",
-                         "begin_transaction", "set_isolation_level", "transaction_depth",
+                         "begin_transaction", "set_isolation_level", "set_abort_on_error", "transaction_depth",
                          "declare_variable", "assign", "if", "while", "break", "continue", "return", "try_catch", "error_field"})
 VALUE_TYPES = ("integer", "string")      # the types a variable's value is held as in procedural code
 
@@ -278,6 +278,7 @@ class Generator:
         self.write_alias: str | None = None            # the row source whose columns a write's code names without it
         self.writing = False                           # the statement being generated changes rows
         self.role = ""                                 # `procedure`, `batch` or `trigger`
+        self.wrap_batches = False                      # the batches of this script run in `with ss.batch():`
         self.first_batch = True                        # the batch being generated is the first of its script
         self.in_try = 0                                # how many TRY bodies the statement being generated is in
         self.in_catch = 0                              # how many CATCH blocks it is in
@@ -543,11 +544,16 @@ class Generator:
             self.put(f"with ss.scope({routine_scope_name(self.artefact.identity)!r}, procedure_call=True):",
                      [_shallow(container)])
             self.depth += 1
-        elif role == "batch" and not self.first_batch:
-            self.put("ss.statement_line = None", [_shallow(container)])      # no line of this batch is known: none of the last
+        elif role == "batch":
+            if not self.first_batch:
+                self.put("ss.statement_line = None", [_shallow(container)])  # no line of this batch is known: none of the last
+            if self.wrap_batches:
+                self.put("with ss.batch():", [_shallow(container)])
+                self.depth += 1
         statements = container.children_with("statement")
         for statement in statements:
             self.statement(statement, container)
+        self.after_abort_on(statements)
         if self.collects and not (statements and statements[-1].kind == "return"):
             self.put(f"return ss.result(0, {self.outputs(declared)}, {self.result_sets}{self.implicit(role)})",
                      [_shallow(container)])
@@ -555,6 +561,18 @@ class Generator:
         added = self.draft.manual[before:]
         if added:
             self.discard(saved, added, name, noun, container)
+
+    def after_abort_on(self, statements: list[Node]) -> None:
+        """An error in a statement that follows an unconditional `SET XACT_ABORT ON` of its own routine ends the batch, as in the
+        source: no 7.2 caveat. Only a direct statement of the routine counts, `ON` or `OFF`."""
+        on = False
+        for statement in statements:
+            if statement.kind == "set_abort_on_error":
+                on = bool(statement.attrs["value"])
+            elif on:
+                for n in statement.walk():
+                    if self.draft.caveats.get(n.id) == STOPS_AT_ERROR:
+                        del self.draft.caveats[n.id]
 
     @staticmethod
     def implicit(role: str) -> str:
@@ -814,7 +832,11 @@ class Generator:
         body, handler = s.children_with("body"), s.children_with("handler")
         held = s.attrs.get("scope", {}).get("transaction", {})
         inside = [n for b in body for n in b.walk()]
-        if ((held.get("begun") or held.get("min", 0) > 0 or any(n.kind == "begin_transaction" for n in inside))
+        nodes = list(container.walk())
+        earlier = nodes[:next(i for i, n in enumerate(nodes) if n.id == s.id)]
+        abort_on = (any(n.kind == "set_abort_on_error" and n.attrs["value"] for n in earlier)
+                    and (held.get("max") is None or held["max"] > 0))
+        if ((held.get("begun") or held.get("min", 0) > 0 or any(n.kind == "begin_transaction" for n in inside) or abort_on)
                 and any(n.kind in (*WRITES, "call_procedure") for n in inside)):
             raise Unsupported(s, "SQL Server dooms a transaction that an error caught by a TRY has hit, so that it can only be "
                                  "rolled back, and the support library does not model a doomed transaction; this TRY writes or "
@@ -847,6 +869,11 @@ class Generator:
             raise Unsupported(s, "THROW without arguments outside a CATCH block: SQL Server refuses to create a routine that "
                                  "has one")
         self.put("ss.rethrow()", [s])
+
+    @STATEMENTS("set_abort_on_error")
+    def set_abort_on_error(self, s: Node, container: Node) -> None:
+        self.put(f"ss.set_xact_abort({bool(s.attrs['value'])})", [s])
+        self.done(s)
 
     @STATEMENTS("set_isolation_level")
     def set_isolation_level(self, s: Node, container: Node) -> None:
@@ -1211,6 +1238,7 @@ class Generator:
     @BODIES("batch_script_body")
     def batches(self, module_name: str, body: Node) -> None:
         names = []
+        self.wrap_batches = any(n.kind == "set_abort_on_error" for n in body.walk())
         for number, batch in enumerate(body.children_with("batch"), start=1):
             name = python_name(f"batch_{number}", self.draft.taken)
             names.append(name)
