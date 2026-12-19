@@ -186,7 +186,7 @@ def test_no_corpus_procedure_or_trigger_is_stopped_by_set_nocount_any_more(corpu
 # ---------------------------------------------------------------- what each kind waits for
 
 @pytest.mark.parametrize("kind,ticket", [
-    ("try_catch", "#119"), ("raise_error", "#119"), ("emit_message", "#119"),
+    ("raise_error", "#119"), ("emit_message", "#119"),
     ("set_abort_on_error", "#119"), ("create_temp_table", "#120"), ("assign_from_rows", "#120"),
     ("declare_row_set_variable", "#120"), ("merge_rows", "#121"), ("return_changed_rows", "#121"),
     ("read_changed_rows", "#122"), ("declare_cursor", "#124"), ("fetch_cursor", "#124"),
