@@ -27,6 +27,7 @@ test "$(git merge-tree --write-tree master <branch>)" = "$(git rev-parse 'master
 - this blind-build run recorded the worktree or branch as created by itself: a path its agents' results name, or a worktree it added with `git worktree add` (the evaluation's, or an agent's), confirmed in `git worktree list`;
 - the run's patches are committed on the ticket's branch;
 - that commit is verified to contain them: `git show --stat <commit>` lists every file the patches name, and `git apply --check --reverse` of the patches succeeds in the ticket's worktree.
+- if the reverse-apply check fails only because the files were edited after the patches were made (review fixes, a pinned number, a rebase), a content check takes its place: every changed or untracked file in the throwaway worktree either matches the same file on `master` or is superseded by a recorded later commit, meaning it equals the file at a commit of the ticket's branch (`git show <commit>:<path> | diff --strip-trailing-cr - <path>`, with any difference explained by what that commit changed afterwards, such as a pin it updated), or is a measurement output whose copy was kept elsewhere. Say in the reply which files were checked and how. A file that matches neither is work not yet delivered: keep the worktree.
 
 Never for the ticket's own worktree or branch, which follow the rules above, and never for one that another run or session created.
 
