@@ -14,10 +14,9 @@ from test_generation_corpus import generated
 from test_procedural_generation import PRELUDES, on_sql_server, on_target, procedure
 
 NOCOUNT = 512
-# The corpus procedures and triggers that generate without manual work. None yet: what still stops each is a statement kind a
-# later ticket builds (the failure message of the corpus test lists them). The ticket that makes the first one whole adds it
-# here, and each ticket after it adds its own.
-WHOLE: list[str] = []
+# The corpus procedures and triggers that generate without manual work: what still stops each of the others is a statement kind a
+# later ticket builds (the failure message of the corpus test lists them). Each ticket that makes one whole adds it here.
+WHOLE: list[str] = ["WideWorldImporters.Integration.GetStockHoldingUpdates"]       # #139: SET XACT_ABORT
 
 
 def nocount_on_sql_server(duo, batches: list[str]) -> list[int]:
@@ -187,7 +186,7 @@ def test_no_corpus_procedure_or_trigger_is_stopped_by_set_nocount_any_more(corpu
 
 @pytest.mark.parametrize("kind,ticket", [
     ("raise_error", "#119"), ("emit_message", "#119"),
-    ("set_abort_on_error", "#119"), ("create_temp_table", "#120"), ("assign_from_rows", "#120"),
+    ("create_temp_table", "#120"), ("assign_from_rows", "#120"),
     ("declare_row_set_variable", "#120"), ("merge_rows", "#121"), ("return_changed_rows", "#121"),
     ("read_changed_rows", "#122"), ("declare_cursor", "#124"), ("fetch_cursor", "#124"),
 ])

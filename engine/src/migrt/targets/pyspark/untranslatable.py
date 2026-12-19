@@ -45,7 +45,6 @@ COLLATION_MATRIX = "#89"       # comparing and ordering strings under more colla
 # The ticket that builds the generation of each statement kind not generated yet: a construct of that kind is manual work for want
 # of it. A kind not here waits for nothing: no ticket has taken it, which a manual item says by an empty `waits_for`.
 TICKET_BY_KIND = {
-    "set_abort_on_error": TRANSACTIONS_AND_ERRORS,
     "raise_error": TRANSACTIONS_AND_ERRORS, "emit_message": TRANSACTIONS_AND_ERRORS,
     "create_temp_table": TEMP_TABLES_AND_GUARDS, "drop_temp_table": TEMP_TABLES_AND_GUARDS,
     "declare_row_set_variable": TEMP_TABLES_AND_GUARDS, "assign_from_rows": TEMP_TABLES_AND_GUARDS,
