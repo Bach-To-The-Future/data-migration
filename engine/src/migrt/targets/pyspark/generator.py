@@ -88,8 +88,28 @@ CANNOT_FAIL = frozenset({"procedure_body", "trigger_body", "batch_script_body", 
                          "variable", "compare", "and", "or", "not", "is_null", "rows_affected", "last_statement_error",
                          "first_non_null", "between", "in_list", "null_replacement",
                          "begin_transaction", "set_isolation_level", "transaction_depth",
-                         "declare_variable", "assign", "if", "while", "break", "continue", "return"})
+                         "declare_variable", "assign", "if", "while", "break", "continue", "return", "try_catch", "error_field"})
 VALUE_TYPES = ("integer", "string")      # the types a variable's value is held as in procedural code
+
+
+def outside_try_bodies(node: Node) -> Iterator[Node]:
+    """The nodes of a subtree, but not the statements of a TRY body: an error there goes to the CATCH."""
+    yield node
+    for child in node.children:
+        if not (node.kind == "try_catch" and child.role == "body"):
+            yield from outside_try_bodies(child)
+
+
+def own_nodes(s: Node) -> list[Node]:
+    """What a statement itself evaluates, not the statements it holds: a condition of an IF or a WHILE, nothing of a TRY."""
+    if s.kind == "try_catch":
+        return []
+    return list(s.child("condition").walk()) if s.kind in ("if", "while") else list(s.walk())
+
+
+def routine_scope_name(identity: str) -> str:
+    """A procedure as ERROR_PROCEDURE() gives it: schema-qualified, without the database."""
+    return ".".join(identity.split(".")[-2:])
 
 
 def can_fail(node: Node) -> bool:
@@ -257,6 +277,10 @@ class Generator:
         self.discarded: list[Node] = []                # the procedural functions whose code is not in the file
         self.write_alias: str | None = None            # the row source whose columns a write's code names without it
         self.writing = False                           # the statement being generated changes rows
+        self.role = ""                                 # `procedure`, `batch` or `trigger`
+        self.first_batch = True                        # the batch being generated is the first of its script
+        self.in_try = 0                                # how many TRY bodies the statement being generated is in
+        self.in_catch = 0                              # how many CATCH blocks it is in
 
     # ------------------------------------------------------------------ the file
 
@@ -504,9 +528,10 @@ class Generator:
         saved = self.draft.checkpoint()
         before = len(self.draft.manual)
         self.depth, self.collects = 1, role != "trigger"
+        self.role, self.in_try, self.in_catch = role, 0, 0
         self.result_sets = python_name("result_sets", self.draft.taken)
         self.guards_needed = (any(n.kind == "last_statement_error" for n in container.walk())
-                              and any(can_fail(n) for n in container.walk()))
+                              and any(can_fail(n) for n in outside_try_bodies(container)))
         self.result = "procedure" if self.collects else "none"
         self.account_for_parameters(declared)
         self.apply_defaults(declared, container)
@@ -515,18 +540,26 @@ class Generator:
         if self.collects:
             self.put(f"{self.result_sets} = []", [_shallow(container)])
         if role == "procedure":
-            short = self.artefact.identity.rsplit(".", 1)[-1]
-            self.put(f"with ss.scope({short!r}, procedure_call=True):", [_shallow(container)])
+            self.put(f"with ss.scope({routine_scope_name(self.artefact.identity)!r}, procedure_call=True):",
+                     [_shallow(container)])
             self.depth += 1
+        elif role == "batch" and not self.first_batch:
+            self.put("ss.statement_line = None", [_shallow(container)])      # no line of this batch is known: none of the last
         statements = container.children_with("statement")
         for statement in statements:
             self.statement(statement, container)
         if self.collects and not (statements and statements[-1].kind == "return"):
-            self.put(f"return ss.result(0, {self.outputs(declared)}, {self.result_sets})", [_shallow(container)])
+            self.put(f"return ss.result(0, {self.outputs(declared)}, {self.result_sets}{self.implicit(role)})",
+                     [_shallow(container)])
         self.depth = 1
         added = self.draft.manual[before:]
         if added:
             self.discard(saved, added, name, noun, container)
+
+    @staticmethod
+    def implicit(role: str) -> str:
+        """A procedure that ends without `RETURN <expression>` returns what the errors of its own statements make it."""
+        return ", implicit=True" if role == "procedure" else ""
 
     def hold_strings(self, declared: Sequence[Node]) -> None:
         """A string parameter holds what the source's type would hold, from the function's entry on: cut and padded to its
@@ -603,10 +636,21 @@ class Generator:
         self.draft.comments(node, self.pad)
         self.scopes.append(node.attrs.get("scope", {}).get("variables", []))
         self.writing = node.kind in ("insert_rows", "update_rows", "delete_rows")
+        if node.kind != "while":                            # a loop sets it before each evaluation of its condition
+            self.set_line(node)
         try:
             handler(self, node, container)
         finally:
             self.scopes.pop()
+
+    def set_line(self, s: Node) -> None:
+        """`ERROR_LINE()` is the line the failing statement starts on: said before each statement that can fail, in every
+        procedure and trigger, and in a batch only inside a TRY body of the first batch of a script (the lines of a later batch
+        start after a `GO`, which generation does not know)."""
+        if self.role == "batch" and not (self.first_batch and self.in_try):
+            return
+        if any(can_fail(n) for n in own_nodes(s)):
+            self.put(f"ss.statement_line = {s.position.start_line}", [_shallow(s)])
 
     def block(self, statements: list[Node], container: Node, owner: Node) -> None:
         """The statements of a branch or a loop body, one level in."""
@@ -680,6 +724,7 @@ class Generator:
         self.put("while True:", [_shallow(s)])
         self.depth += 1
         try:
+            self.set_line(s)
             self.put(f"{flag} = ss.twin.holds({self.value(condition)})", [_shallow(s), condition])
             self.done(s)
             self.put(f"if not {flag}:", [_shallow(s)])
@@ -721,12 +766,13 @@ class Generator:
             self.put("return", [ret])
             return
         code = "0"
+        implicit = "" if argument else self.implicit(self.role)
         if argument:
             code = python_name("return_code", self.draft.taken)
             self.put(f"{code} = {self.value(argument[0])}", [ret])
         self.done(ret)
-        self.put(f"return ss.result({code}, {self.outputs(container.children_with('parameter'))}, {self.result_sets})",
-                 [ret])
+        self.put(f"return ss.result({code}, {self.outputs(container.children_with('parameter'))}, {self.result_sets}"
+                 f"{implicit})", [ret])
 
     @STATEMENTS("emit_result_set")
     def emit_result_set(self, s: Node, container: Node) -> None:
@@ -762,6 +808,45 @@ class Generator:
             self.draft.caveats[s.id] = difference
         self.put(f"ss.{call}({'' if name is None else repr(name)})", [s])
         self.done(s)
+
+    @STATEMENTS("try_catch")
+    def try_catch(self, s: Node, container: Node) -> None:
+        body, handler = s.children_with("body"), s.children_with("handler")
+        held = s.attrs.get("scope", {}).get("transaction", {})
+        inside = [n for b in body for n in b.walk()]
+        if ((held.get("begun") or held.get("min", 0) > 0 or any(n.kind == "begin_transaction" for n in inside))
+                and any(n.kind in (*WRITES, "call_procedure") for n in inside)):
+            raise Unsupported(s, "SQL Server dooms a transaction that an error caught by a TRY has hit, so that it can only be "
+                                 "rolled back, and the support library does not model a doomed transaction; this TRY writes or "
+                                 "calls a procedure while a transaction may be open", (untranslatable.DOOMED_TRANSACTIONS,))
+        caught = python_name("caught", self.draft.taken)
+        self.put(f"with ss.try_catch() as {caught}:", [_shallow(s)])
+        self.in_try += 1
+        try:
+            self.block(body, container, s)
+        finally:
+            self.in_try -= 1
+        for n in inside:                                    # an error of the body goes to the CATCH, which is exact
+            if self.draft.caveats.get(n.id) == STOPS_AT_ERROR:
+                del self.draft.caveats[n.id]
+        self.put(f"if {caught}.error is not None:", [_shallow(s)])
+        self.put(f"    with ss.handling({caught}.error):", [_shallow(s)])
+        self.depth += 1
+        self.put("    ss.statement_done(0, reset_error=False)", [_shallow(s)])
+        self.in_catch += 1
+        try:
+            self.block(handler, container, s)
+        finally:
+            self.in_catch -= 1
+            self.depth -= 1
+        self.done(s)
+
+    @STATEMENTS("rethrow")
+    def rethrow(self, s: Node, container: Node) -> None:
+        if not self.in_catch:
+            raise Unsupported(s, "THROW without arguments outside a CATCH block: SQL Server refuses to create a routine that "
+                                 "has one")
+        self.put("ss.rethrow()", [s])
 
     @STATEMENTS("set_isolation_level")
     def set_isolation_level(self, s: Node, container: Node) -> None:
@@ -923,7 +1008,7 @@ class Generator:
             arguments.append(f"{names[key]}={code}")
         result = python_name("call_result", self.draft.taken)
         local = self.callee(callee, "procedure")
-        self.put(f"with ss.scope({callee.rsplit('.', 1)[-1]!r}, procedure_call=True):", [_shallow(s)])
+        self.put(f"with ss.scope({routine_scope_name(callee)!r}, procedure_call=True):", [_shallow(s)])
         self.put(f"    {result} = {local}({', '.join(['ss', *arguments])})", [s])
         if s.attrs.get("return_variable"):
             self.put(f"{self.params[s.attrs['return_variable'].casefold()]} = {result}.return_code", [_shallow(s)])
@@ -1101,6 +1186,10 @@ class Generator:
     def value_rows_affected(self, node: Node) -> str:
         return "ss.rowcount"
 
+    @VALUES("error_field")
+    def value_error_field(self, node: Node) -> str:
+        return f"ss.error_{node.attrs['field']}()"
+
     @VALUES("transaction_depth")
     def value_transaction_depth(self, node: Node) -> str:
         return self.transaction_depth()
@@ -1139,6 +1228,7 @@ class Generator:
         """One `GO`-separated batch of a script: a function of session state that gives back its result sets."""
         parent = self.artefact.body
         number = parent.children_with("batch").index(batch) + 1
+        self.first_batch = number == 1
         self.procedural(name, batch, "batch", "object", f"batch {number}", positional=True,
                         docstring=f"Batch {number} of the script {prose(self.artefact.identity)}.",
                         link=[parent] if number == 1 else [])

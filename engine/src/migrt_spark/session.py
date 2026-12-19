@@ -50,6 +50,7 @@ class _Scope:
     names: dict[str, str] = dataclasses.field(default_factory=dict)             # lower-case name -> the name as written
     owned: list[str] = dataclasses.field(default_factory=list)                  # snapshots to drop when it ends
     scope_identity: int | None = None
+    severity: int = 0                           # the highest severity above 10 of the errors created here: the implicit return code
     procedure: "str | None | Any" = None        # what ERROR_PROCEDURE() says here: a name, None for a batch, UNKNOWN if not given
 
 
@@ -120,6 +121,7 @@ class SessionState:
         self.xact_abort = False
         self.isolation_level = "READ COMMITTED"
         self.statement_line: int | None = None         # the line of the statement running, when generated code says
+        self._rethrown: TsqlError | None = None        # the error the last `rethrow()` raised
         self._tries: list[int] = []                    # the call depth of each TRY block in progress
         self.values: dict[str, Any] = {}
         self.updated_columns: set[str] = set()
@@ -218,10 +220,15 @@ class SessionState:
             raise KeyError(f"{name} is not a session option the library holds: {sorted(self.options)}")
         self.options[name] = bool(on)
 
-    def result(self, return_code: int, outputs: dict[str, Any], result_sets: list[DataFrame]) -> ProcedureResult:
+    def result(self, return_code: int, outputs: dict[str, Any], result_sets: list[DataFrame], implicit: bool = False
+               ) -> ProcedureResult:
         """What a procedure gives back: its return code, its output parameters and its result sets, in order. A procedure
-        returns an integer: `RETURN NULL` gives zero, as SQL Server does."""
+        returns an integer: `RETURN NULL` gives zero, as SQL Server does. A procedure that ends without `RETURN <expression>`
+        (`implicit`) returns 0, or `-(S - 10)` where S is the highest severity above 10 of the errors of its own statements."""
         procedure = self._scopes[-1].procedure
+        if implicit:
+            severity = self._scopes[-1].severity
+            return_code = -(severity - 10) if severity > 10 else 0
         return ProcedureResult(0 if return_code is None else return_code, outputs, result_sets, session=self,
                                procedure=procedure if isinstance(procedure, str) else None)
 
@@ -251,6 +258,12 @@ class SessionState:
         previous, self.error = self.error, error
         try:
             yield
+        except BaseException as leaving:
+            # an error that leaves a CATCH block leaves @@ERROR 0 for the next batch, except one raised by THROW n, m, s
+            # (and not one that THROW; raised again, whatever it was)
+            if not (isinstance(leaving, TsqlError) and leaving.error_class == "thrown_error" and leaving is not self._rethrown):
+                self.at_error = 0
+            raise
         finally:
             self.error = previous
 
@@ -276,6 +289,7 @@ class SessionState:
                           catchable_at_same_level=rendered.catchable_at_same_level, exact_message=rendered.exact_message,
                           unmapped=rendered.unmapped, cause=cause, depth=len(self._scopes),
                           procedure=scope.procedure if known else None, procedure_known=known, line=self.statement_line)
+        scope.severity = max(scope.severity, rendered.severity)
         if rendered.unmapped:
             self.unmapped_errors.append(error)
         elif not rendered.exact_message:
@@ -369,6 +383,7 @@ class SessionState:
                           depth=len(self._scopes), procedure=handled.procedure, procedure_known=handled.procedure_known,
                           line=handled.line)
         self.at_error = handled.number
+        self._rethrown = again
         raise again
 
     def error_number(self) -> int | None:
@@ -419,6 +434,8 @@ class SessionState:
         caller, which goes on. A transaction the procedure opened and did not close is still open there."""
         entered = self._tx.trancount
         options, isolation_level = dict(self.options), self.isolation_level
+        line = self.statement_line
+        self.statement_line = None                  # a callee that sets no line never reports its caller's
         scope = _Scope(procedure=procedure)
         self._scopes.append(scope)
         try:
@@ -432,6 +449,7 @@ class SessionState:
             raise error from exc
         finally:
             self._scopes.pop()
+            self.statement_line = line
             self.options = options              # an option set in the scope ends with it
             self.isolation_level = isolation_level
             for spec in scope.temps.values():

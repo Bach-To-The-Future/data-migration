@@ -393,7 +393,7 @@ def test_a_call_passes_arguments_uses_defaults_and_gives_back_the_outputs_and_th
 
     assert actual == expected
     assert caller.file.manual_items == [] and callee.file.manual_items == []
-    assert "with ss.scope('uspCallee', procedure_call=True):" in caller.text
+    assert "with ss.scope('sales.uspCallee', procedure_call=True):" in caller.text
 
 
 @pytest.mark.slow
@@ -521,7 +521,7 @@ def test_3_a_call_raises_error_266_for_a_generated_callee_that_leaves_a_transact
     ss.rollback_transaction()
     assert_inventory_same(duo)
     assert callee.file.manual_items == [] and caller.file.manual_items == []
-    assert "with ss.scope('uspCallee', procedure_call=True):" in caller.text
+    assert "with ss.scope('sales.uspCallee', procedure_call=True):" in caller.text
 
 
 @pytest.mark.slow
