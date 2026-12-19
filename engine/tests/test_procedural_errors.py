@@ -705,6 +705,19 @@ def test_4_a_try_whose_body_writes_or_calls_while_a_transaction_may_be_open_wait
     assert generated.file.fails_when_called
 
 
+def test_4_a_try_refused_for_doomed_transactions_still_reports_the_statements_inside_it_that_are_manual_themselves(
+        corpus_snapshot):
+    body = ("BEGIN TRAN;\nBEGIN TRY\nUPDATE sales.Inventory SET OnHand = OnHand + @a;\nRAISERROR('x', 16, 1);\nEND TRY\n"
+            "BEGIN CATCH\nSET @r = 1;\nEND CATCH\nCOMMIT;")
+
+    generated = generate_doomed_case(corpus_snapshot, "procedure", body, False)
+
+    kinds = {n.id: n.kind for n in generated.artefact.nodes()}
+    reported = sorted(kinds[m.node] for m in generated.file.manual_items)
+    assert reported == ["raise_error", "try_catch"], reported
+    assert {m.waits_for for m in generated.file.manual_items} == {("#113",), ("#119",)}
+
+
 @pytest.mark.parametrize("case", sorted(NOT_DOOMED))
 def test_4_any_other_try_is_generated_and_not_refused_for_doomed_transactions(corpus_snapshot, case):
     kind, body, calls = NOT_DOOMED[case]

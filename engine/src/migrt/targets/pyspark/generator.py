@@ -564,12 +564,16 @@ class Generator:
 
     def after_abort_on(self, statements: list[Node]) -> None:
         """An error in a statement that follows an unconditional `SET XACT_ABORT ON` of its own routine ends the batch, as in the
-        source: no 7.2 caveat. Only a direct statement of the routine counts, `ON` or `OFF`."""
+        source: no 7.2 caveat. Only a direct statement of the routine counts, `ON` or `OFF`; an `OFF` nested in a branch or a loop
+        may or may not have run, so from the statement that holds it on the setting is not known and 7.2 stays."""
         on = False
         for statement in statements:
             if statement.kind == "set_abort_on_error":
                 on = bool(statement.attrs["value"])
             elif on:
+                if any(n.kind == "set_abort_on_error" and not n.attrs["value"] for n in statement.walk()):
+                    on = False
+                    continue
                 for n in statement.walk():
                     if self.draft.caveats.get(n.id) == STOPS_AT_ERROR:
                         del self.draft.caveats[n.id]
@@ -836,11 +840,11 @@ class Generator:
         earlier = nodes[:next(i for i, n in enumerate(nodes) if n.id == s.id)]
         abort_on = (any(n.kind == "set_abort_on_error" and n.attrs["value"] for n in earlier)
                     and (held.get("max") is None or held["max"] > 0))
-        if ((held.get("begun") or held.get("min", 0) > 0 or any(n.kind == "begin_transaction" for n in inside) or abort_on)
-                and any(n.kind in (*WRITES, "call_procedure") for n in inside)):
-            raise Unsupported(s, "SQL Server dooms a transaction that an error caught by a TRY has hit, so that it can only be "
-                                 "rolled back, and the support library does not model a doomed transaction; this TRY writes or "
-                                 "calls a procedure while a transaction may be open", (untranslatable.DOOMED_TRANSACTIONS,))
+        open_transaction = held.get("begun") or held.get("min", 0) > 0 or any(n.kind == "begin_transaction" for n in inside) or abort_on
+        handled = [n for h in handler for n in h.walk()]
+        acts = any(n.kind in (*WRITES, "call_procedure") for n in inside)
+        # with XACT_ABORT ON an error of the body dooms the transaction, and what the handler then writes or commits meets it
+        acts_after = abort_on and any(n.kind in (*WRITES, "call_procedure", "commit_transaction") for n in handled)
         caught = python_name("caught", self.draft.taken)
         self.put(f"with ss.try_catch() as {caught}:", [_shallow(s)])
         self.in_try += 1
@@ -861,6 +865,12 @@ class Generator:
         finally:
             self.in_catch -= 1
             self.depth -= 1
+        if open_transaction and (acts or acts_after):
+            # recorded, not raised, after the body and the handler: a statement given up inside them keeps its own item (ADR 0026)
+            self.draft.manual_item_at(s, "SQL Server dooms a transaction that an error caught by a TRY has hit, so that it can "
+                                         "only be rolled back, and the support library does not model a doomed transaction; "
+                                         "this TRY or its handler writes, commits or calls a procedure while a transaction may "
+                                         "be open", (untranslatable.DOOMED_TRANSACTIONS,))
         self.done(s)
 
     @STATEMENTS("rethrow")

@@ -470,7 +470,7 @@ NESTED = {
         ("SET @m = @m + 1;", False), ("END", None)],
     "an ON, then a nested OFF, which is not a direct one": [
         ("DECLARE @m int = @n + 1;", True), ("SET XACT_ABORT ON;", None), ("IF @n > 0", None), ("BEGIN", None),
-        ("SET XACT_ABORT OFF;", None), ("END", None), (ASSIGN_2, False)],
+        ("SET XACT_ABORT OFF;", None), ("END", None), (ASSIGN_2, True)],
 }
 
 
@@ -493,6 +493,12 @@ DOOMED_BY_ON = {
                                      "END CATCH", True),
     "an ON nested in an IF, then a TRY that writes": ("IF @a > 0\nBEGIN\nSET XACT_ABORT ON;\nEND\n" + TRY_WRITES, False),
     "an ON and an OFF, then a TRY that writes": ("SET XACT_ABORT ON;\nSET XACT_ABORT OFF;\n" + TRY_WRITES, False),
+    # the error of the body dooms the transaction, so the handler's own write or commit would meet a doomed one
+    "an ON, then a TRY that writes only in its handler": (
+        "SET XACT_ABORT ON;\nBEGIN TRY\nSET @r = 100 / @a;\nEND TRY\nBEGIN CATCH\nUPDATE sales.Inventory SET OnHand = 0;\n"
+        "END CATCH", False),
+    "an ON, a transaction, then a TRY that commits only in its handler": (
+        "SET XACT_ABORT ON;\nBEGIN TRAN;\nBEGIN TRY\nSET @r = 100 / @a;\nEND TRY\nBEGIN CATCH\nCOMMIT;\nEND CATCH", False),
     "an ON in a loop, then a TRY that deletes": (
         "WHILE @a < 0\nBEGIN\nSET XACT_ABORT ON;\nBREAK;\nEND\n"
         "BEGIN TRY\nDELETE sales.Inventory WHERE ProductId = @a;\nEND TRY\nBEGIN CATCH\nSET @r = 1;\nEND CATCH", False),
@@ -502,9 +508,6 @@ NOT_DOOMED_BY_ON = {
     "a TRY that writes, then an ON": (TRY_WRITES + "\nSET XACT_ABORT ON;", False),
     "an ON, then a TRY whose body only assigns": (
         "SET XACT_ABORT ON;\nBEGIN TRY\nSET @r = 100 / @a;\nEND TRY\nBEGIN CATCH\nSET @r = 2;\nEND CATCH", False),
-    "an ON, then a TRY that writes only in its handler": (
-        "SET XACT_ABORT ON;\nBEGIN TRY\nSET @r = 100 / @a;\nEND TRY\nBEGIN CATCH\nUPDATE sales.Inventory SET OnHand = 0;\n"
-        "END CATCH", False),
 }
 
 
