@@ -130,7 +130,7 @@ def test_a_procedures_result_sets_read_after_the_session_closes_raise_naming_the
     _, lazy = generated_procedure(corpus_snapshot, duo, proc(f"{FIRST};", name="uspLazy"), name="uspLazy")
     _, batch = generated_batch(corpus_snapshot, duo, f"{FIRST};")
     ss = duo.session()
-    results = {"the procedure uspHeld": held(ss), "the procedure uspLazy": lazy(ss), "a batch script": batch(ss)}
+    results = {"the procedure sales.uspHeld": held(ss), "the procedure sales.uspLazy": lazy(ss), "a batch script": batch(ss)}
     assert all(r.result_sets[0].count() == 3 for r in results.values())
 
     ss.close()
