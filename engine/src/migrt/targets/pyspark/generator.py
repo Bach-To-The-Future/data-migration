@@ -1739,10 +1739,9 @@ class Generator:
         except UnsupportedCollation as e:
             raise Unsupported(node, f"{what}: {e}", (untranslatable.COLLATION_MATRIX,)) from None
         if unit == "utf16_units" and not rule["binary"]:
-            other = "compares any other as written" if rule["case_sensitive"] else "only lower-cases any other"
             self.draft.assume(f"{self.artefact.identity}: nvarchar strings compared under the collation {collation} are exact "
-                              f"for the characters of code page 1252: equality {other}, and ordering fails the query on any "
-                              "character but the ASCII letters, digits and space")
+                              "for the characters of code page 1252 only: equality and ordering fail the query on any character "
+                              "beyond it, and ordering on any character but the ASCII letters, digits and space")
         return f"collation={collation!r}, unit={unit!r}"
 
     @EXPRESSIONS("between")

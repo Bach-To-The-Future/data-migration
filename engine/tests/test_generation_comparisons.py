@@ -420,6 +420,13 @@ def test_criterion_6_a_varchar_compared_with_an_nvarchar_is_generated_with_no_ma
     check_all(failures)
 
 
+def assumption_text(file, collation: str) -> str:
+    """The assumption the generator records for nvarchar strings compared under a non-binary collation (ticket 47, slice 3b)."""
+    return (f"{file.artefact.identity}: nvarchar strings compared under the collation {collation} are exact for the "
+            "characters of code page 1252 only: equality and ordering fail the query on any character beyond it, and ordering "
+            "on any character but the ASCII letters, digits and space")
+
+
 @pytest.mark.parametrize("select, collation", [
     ("SELECT c.CustomerId FROM ref.Customer AS c WHERE c.Name = N'x' OR c.Name <> N'y' OR c.Name IN (N'a', N'b')",
      "SQL_Latin1_General_CP1_CI_AS"),
@@ -441,6 +448,30 @@ def test_criterion_6_comparing_nvarchar_under_a_non_binary_collation_records_one
     named = [a for a in file.file.assumptions if collation in a]
     assert len(named) == 1, file.file.assumptions
     assert "1252" in named[0] and not TICKET.search(named[0]), named[0]
+    assert named[0] == assumption_text(file, collation), named[0]
+
+
+@pytest.mark.parametrize("select, kind, collation", [
+    ("SELECT c.CustomerId FROM ref.Customer AS c WHERE c.Name < N'm'", "view", "SQL_Latin1_General_CP1_CI_AS"),
+    ("SELECT c.CustomerId FROM ref.Customer AS c ORDER BY c.Name", "procedure", "SQL_Latin1_General_CP1_CI_AS"),
+    ("SELECT c.CustomerId FROM ref.Customer AS c WHERE c.Name BETWEEN N'a' AND N'm'", "view", "SQL_Latin1_General_CP1_CI_AS"),
+    ("SELECT c.CustomerId FROM ref.Customer AS c WHERE c.Name <> N'x'", "procedure", "SQL_Latin1_General_CP1_CI_AS"),
+    ("SELECT a.CustomerId AS A FROM ref.Customer AS a JOIN ref.Customer AS b ON a.Name COLLATE Latin1_General_CS_AS = b.Name",
+     "view", "Latin1_General_CS_AS"),
+])
+def test_criterion_5_47b_the_assumption_text_is_exact_for_each_comparison_and_artefact_kind(corpus_snapshot, select, kind,
+                                                                                          collation):
+    if kind == "view":
+        sql, name = f"CREATE VIEW sales.vTest AS {select}", "vTest"
+    else:
+        sql, name = f"CREATE PROCEDURE sales.uspTest AS BEGIN\n{select};\nEND", "uspTest"
+    file = generate_text(corpus_snapshot, sql, kind=kind, name=name)
+
+    assert file.layer1.passed, file.layer1.failures
+    assert file.file.manual_items == [], [m.reason for m in file.file.manual_items]
+    named = [a for a in file.file.assumptions if "nvarchar strings compared" in a]
+    assert named == [assumption_text(file, collation)], file.file.assumptions
+    assert "lower-cases" not in named[0] and "as written" not in named[0]
 
 
 @pytest.mark.parametrize("select", [

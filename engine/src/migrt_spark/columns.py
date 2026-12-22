@@ -34,9 +34,9 @@ _ORDER_CAVEAT = ("Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for
                  "Of two strings that are equal under the collation, MIN and MAX may return either spelling.")
 _EQUAL_CAVEAT = ("Exact over the characters of code page 1252 under any binary (_BIN, _BIN2) collation, Latin1_General_CI_AS, "
                  "Latin1_General_CS_AS, SQL_Latin1_General_CP1_CI_AS and SQL_Latin1_General_CP1_CS_AS. For unit 'utf16_units' SQL Server "
-                 "compares by Windows rules even under an SQL_ collation; a character beyond code page 1252 is only lower-cased under a "
-                 "case-insensitive collation and compared as written under a case-sensitive one. Every other case raises "
-                 "UnsupportedCollation.")
+                 "compares by Windows rules even under an SQL_ collation, and a character beyond code page 1252 in an nvarchar string "
+                 "makes the Spark query fail when the value is evaluated, naming the collation and the character. Every other case "
+                 "raises UnsupportedCollation.")
 
 
 def _col(value: Value) -> Column:
@@ -46,6 +46,23 @@ def _col(value: Value) -> Column:
 @functools.cache
 def _data() -> dict:
     return json.loads(resources.files(__package__).joinpath("collation_weights.json").read_text(encoding="utf-8"))
+
+
+@functools.cache
+def _covered() -> list[str]:
+    """The 256 characters that a varchar of code page 1252 holds: the characters equality is exact for."""
+    return list(_data()["collations"][exactness.ORDERED_COLLATION]["bytes"]["weights"])
+
+
+def _equality_check(value: Column, collation: str, unit: str) -> Column:
+    """True for every value, but fails the Spark query on a character beyond code page 1252 in an nvarchar string whose
+    equality is folded."""
+    if unit != "utf16_units" or exactness.fold_table(collation, unit) is None:
+        return F.lit(True)
+    missing = F.lit(f"Collation {collation}, unit {unit}: the equality table has no entry for the character ")
+    chars = F.filter(F.split(value, ""), lambda c: c != "")
+    ok = F.forall(chars, lambda c: F.when(c.isin(_covered()), True).otherwise(F.raise_error(F.concat(missing, c))))
+    return F.coalesce(ok, F.lit(True))
 
 
 def _ordering_key(value: Column, collation: str, unit: str) -> Column:
@@ -100,8 +117,9 @@ def _padded(weights: Column, space: int) -> Column:
     return F.concat(F.aggregate(F.reverse(weights), start, step)["out"], F.array(F.lit(2 * space)))
 
 
-@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
-        naive_built_in="Column == and !=, and Column <, <=, > and >= on strings", caveat=_ORDER_CAVEAT)
+@helper(family="comparison", version="1.3.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
+        naive_built_in="Column == and !=, and Column <, <=, > and >= on strings",
+        caveat=_ORDER_CAVEAT + " For nvarchar equality (= and <>), a character beyond code page 1252 also fails the query.")
 def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a op b` as SQL Server compares strings under the collation: NULL if either side is NULL, trailing spaces never count."""
     if op in _EQUALITY:
@@ -111,19 +129,19 @@ def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column
     return _ORDERING[op](_ordering_key(_col(a), collation, unit), _ordering_key(_col(b), collation, unit))
 
 
-@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.3.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column ==", caveat=_EQUAL_CAVEAT)
 def equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a = b` as SQL Server compares strings under the collation."""
     return key(a, collation=collation, unit=unit) == key(b, collation=collation, unit=unit)
 
 
-@helper(family="comparison", version="1.2.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.3.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5"], naive_built_in="Column !=", caveat=_EQUAL_CAVEAT)
 def not_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a <> b` as SQL Server compares strings under the collation."""
     return key(a, collation=collation, unit=unit) != key(b, collation=collation, unit=unit)
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.1", "2.2", "2.3", "2.4", "2.5"],
+@helper(family="comparison", version="1.2.0", differences=["2.1", "2.2", "2.3", "2.4", "2.5"],
         naive_built_in="the string column itself as a join, GROUP BY or DISTINCT key", caveat=_EQUAL_CAVEAT)
 def key(value: Value, *, collation: str, unit: str) -> Column:
     """A value that equals another exactly when the two strings are equal under the collation, for joins, grouping and distinct."""
@@ -134,10 +152,10 @@ def key(value: Value, *, collation: str, unit: str) -> Column:
     folds = _data()["equality_folds"][table]
     fold = F.create_map(*[F.lit(x) for pair in folds.items() for x in pair])
     chars = F.filter(F.split(v, ""), lambda c: c != "")
-    return F.when(v.isNotNull(), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), c if "_CS_" in table else F.lower(c))))))
+    return F.when(v.isNotNull() & _equality_check(v, collation, unit), F.rtrim(F.concat_ws("", F.transform(chars, lambda c: F.coalesce(F.try_element_at(fold, c), c if "_CS_" in table else F.lower(c))))))
 
 
-@helper(family="comparison", version="1.2.0", twin="ss.twin.in_list", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.3.0", twin="ss.twin.in_list", differences=["2.2"], naive_built_in="Column.isin", caveat=_EQUAL_CAVEAT)
 def in_list(value: Value, items: list[Value], *, collation: str, unit: str) -> Column:
     """`value IN (items)` as SQL Server compares strings under the collation: a NULL item makes a non-match unknown."""
     if not items:
@@ -145,7 +163,7 @@ def in_list(value: Value, items: list[Value], *, collation: str, unit: str) -> C
     return functools.reduce(operator.or_, [equal(value, item, collation=collation, unit=unit) for item in items])
 
 
-@helper(family="comparison", version="1.1.0", differences=["2.1", "2.4"], naive_built_in="F.nullif", caveat=_EQUAL_CAVEAT)
+@helper(family="comparison", version="1.2.0", differences=["2.1", "2.4"], naive_built_in="F.nullif", caveat=_EQUAL_CAVEAT)
 def null_if_equal(a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`NULLIF(a, b)` under the collation: NULL when the two are equal, else `a` as it was written."""
     return F.when(equal(a, b, collation=collation, unit=unit), F.lit(None)).otherwise(_col(a))

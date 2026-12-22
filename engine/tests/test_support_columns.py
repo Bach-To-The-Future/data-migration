@@ -4,6 +4,7 @@ order). SQL Server is the oracle for every expected value; the strings tried are
 each helper with its version."""
 from __future__ import annotations
 
+import contextlib
 import importlib.resources
 import inspect
 import itertools
@@ -29,8 +30,10 @@ UNIT_HELPERS = ["key", "equal", "not_equal", "in_list", "null_if_equal"]
 # Each helper with a twin for procedural values, and that twin; each of these took one more minor version with it.
 TWINS = {"compare": "ss.twin.compare", "equal": "ss.twin.compare", "not_equal": "ss.twin.compare",
          "between": "ss.twin.between", "in_list": "ss.twin.in_list", "guid_compare": "ss.twin.guid_compare"}
-VERSIONS = {**dict.fromkeys(HELPERS, "1.0.0"), "key": "1.1.0", "null_if_equal": "1.1.0", "compare": "1.2.0",
-            "equal": "1.2.0", "not_equal": "1.2.0", "in_list": "1.2.0", "between": "1.1.0", "guid_compare": "1.1.0"}
+VERSIONS = {**dict.fromkeys(HELPERS, "1.0.0"), "key": "1.2.0", "null_if_equal": "1.2.0", "compare": "1.3.0",
+            "equal": "1.3.0", "not_equal": "1.3.0", "in_list": "1.3.0", "between": "1.1.0", "guid_compare": "1.1.0"}
+# The helpers that fail the query on a character beyond code page 1252 under a fold-table collation, for nvarchar.
+EQUALITY_HELPERS = ["compare", "equal", "not_equal", "key", "in_list", "null_if_equal"]
 UNITS = ["bytes", "utf16_units"]
 OPS = {"=": "=", "<>": "<>", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
 
@@ -150,7 +153,7 @@ def test_criterion_5_each_helper_with_a_twin_names_it_and_took_one_more_minor_ve
         "compare": "ss.twin.compare", "equal": "ss.twin.compare", "not_equal": "ss.twin.compare",
         "between": "ss.twin.between", "in_list": "ss.twin.in_list", "guid_compare": "ss.twin.guid_compare"}
     assert {n: by_name[n]["version"] for n in ("compare", "equal", "not_equal", "in_list", "between", "guid_compare")} == {
-        "compare": "1.2.0", "equal": "1.2.0", "not_equal": "1.2.0", "in_list": "1.2.0", "between": "1.1.0",
+        "compare": "1.3.0", "equal": "1.3.0", "not_equal": "1.3.0", "in_list": "1.3.0", "between": "1.1.0",
         "guid_compare": "1.1.0"}
 
 
@@ -172,9 +175,9 @@ def test_c1_the_manifest_lists_exactly_the_public_functions_of_the_columns_modul
 def test_c1_helper_version_returns_the_manifest_version_of_each_helper():
     for entry in lib.api_manifest()["helpers"]:
         assert lib.helper_version(entry["name"]) == entry["version"]
-    assert lib.helper_version("compare") == "1.2.0"
+    assert lib.helper_version("compare") == "1.3.0"
     assert lib.helper_version("between") == "1.1.0"
-    assert lib.helper_version("key") == "1.1.0"
+    assert lib.helper_version("key") == "1.2.0"
     assert lib.helper_version("sort_key") == "1.0.0"
 
 
@@ -185,6 +188,47 @@ def test_c1_the_ordering_helpers_say_in_their_caveat_which_repertoire_is_exact()
         assert caveat, name
         assert "1252" in caveat and "ASCII" in caveat, (name, caveat)
         assert "2.7" in by_name[name]["differences"], name
+
+
+def test_c4_47b_the_equality_helpers_say_a_character_beyond_code_page_1252_fails_the_query_and_no_longer_say_it_is_lower_cased():
+    by_name = {e["name"]: e for e in lib.api_manifest()["helpers"]}
+    for name in EQUALITY_HELPERS:
+        caveat = by_name[name]["caveat"]
+        assert caveat, name
+        assert "code page 1252" in caveat and "fail" in caveat, (name, caveat)
+        assert "lower-cased" not in caveat.lower() and "as written" not in caveat.lower(), (name, caveat)
+        assert by_name[name]["version"] == VERSIONS[name], name
+
+
+def test_c4_47b_compare_says_that_nvarchar_equality_fails_beyond_code_page_1252_and_keeps_its_ordering_text():
+    by_name = {e["name"]: e for e in lib.api_manifest()["helpers"]}
+    caveat = by_name["compare"]["caveat"]
+    assert "equality" in caveat.lower() and "code page 1252" in caveat and "fail" in caveat, caveat
+    assert "lower-cas" not in caveat.lower() and "lowercas" not in caveat.lower(), caveat
+    for sentence in (
+            "Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for unit 'bytes' over the characters of code page 1252 "
+            "that a varchar holds, and for unit 'utf16_units' over the ASCII letters, digits and space only.",
+            "A string with any other character makes the Spark query fail when it is evaluated, naming the collation and the "
+            "character.",
+            "Of two strings that are equal under the collation, MIN and MAX may return either spelling."):
+        assert sentence in caveat, (sentence, caveat)
+    for name in ("between", "sort_key", "minimum", "maximum"):
+        assert caveat != by_name[name]["caveat"], name
+
+
+def test_c4_47b_every_other_helper_keeps_its_version_and_the_ordering_helpers_their_caveat():
+    by_name = {e["name"]: e for e in lib.api_manifest()["helpers"]}
+    for name in set(HELPERS) - set(EQUALITY_HELPERS):
+        assert by_name[name]["version"] == VERSIONS[name], name
+    assert {n: by_name[n]["version"] for n in ("between", "sort_key", "minimum", "maximum", "guid_compare", "guid_sort_key")} == {
+        "between": "1.1.0", "sort_key": "1.0.0", "minimum": "1.0.0", "maximum": "1.0.0", "guid_compare": "1.1.0",
+        "guid_sort_key": "1.0.0"}
+    for name in ("between", "sort_key", "minimum", "maximum"):
+        assert by_name[name]["caveat"] == (
+            "Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for unit 'bytes' over the characters of code page 1252 "
+            "that a varchar holds, and for unit 'utf16_units' over the ASCII letters, digits and space only. A string with "
+            "any other character makes the Spark query fail when it is evaluated, naming the collation and the character. "
+            "Of two strings that are equal under the collation, MIN and MAX may return either spelling."), name
 
 
 @pytest.mark.slow
@@ -198,7 +242,11 @@ def test_c1_a_sessions_columns_is_the_columns_module(duo):
 @pytest.mark.parametrize("collation, unit", cases.EXACT_EQUALITY)
 def test_c2_equality_and_inequality_equal_sql_servers_three_valued_answer(duo, collation, unit):
     ss = duo.session()
-    pairs = cases.EQUALITY_PAIRS + (cases.EQUALITY_PAIRS_UNICODE if unit == "utf16_units" else [])
+    # A character beyond code page 1252 fails the query under a fold-table collation (criterion 47b_1), so only a binary
+    # collation is asked about the pairs that have one.
+    pairs = cases.EQUALITY_PAIRS
+    if unit == "utf16_units":
+        pairs = pairs + cases.EQUALITY_PAIRS_NVARCHAR_COVERED + (cases.EQUALITY_PAIRS_UNICODE if collation in cases.BINARY_COLLATIONS else [])
     rows = [(i, a, b) for i, (a, b) in enumerate(pairs)]
     df = load(duo, "eq", unit, rows, columns=2)
     expected = oracle(duo, f"SELECT id, {tri(f'c0 COLLATE {collation} = c1')} AS eq, {tri(f'c0 COLLATE {collation} <> c1')} AS ne "
@@ -334,6 +382,187 @@ def test_c3_the_write_wrapper_refuses_to_compare_a_column_of_such_a_collation(du
     with pytest.raises(lib.UnsupportedCollation, match=r"(?i)Name.*Latin1_General_100_CI_AS"):
         ss.insert_values(duo.target("NF"), [{"Id": 1, "Name": "a"}])
     assert duo.spark.table(duo.target("NF")).count() == 0
+
+
+# ---------------------------------------------------------------- 47b: nvarchar equality fails outside code page 1252
+
+NO_ENTRY = "the equality table has no entry for the character"
+ONE_ROW_SCHEMA = "id int, bad string, other string"
+# Each helper built over a column `bad` (a string with an uncovered character) and a column `other`, with the bad value in
+# each place a helper evaluates a string: first or second operand, the value or an item of an IN list, NULLIF's two sides.
+BAD_CALLS = {
+    "key": lambda b, o, **k: lib.columns.key(b, **k),
+    "equal, bad first": lambda b, o, **k: lib.columns.equal(b, o, **k),
+    "equal, bad second": lambda b, o, **k: lib.columns.equal(o, b, **k),
+    "not_equal, bad first": lambda b, o, **k: lib.columns.not_equal(b, o, **k),
+    "not_equal, bad second": lambda b, o, **k: lib.columns.not_equal(o, b, **k),
+    "compare =, bad first": lambda b, o, **k: lib.columns.compare("=", b, o, **k),
+    "compare =, bad second": lambda b, o, **k: lib.columns.compare("=", o, b, **k),
+    "compare <>, bad first": lambda b, o, **k: lib.columns.compare("<>", b, o, **k),
+    "compare <>, bad second": lambda b, o, **k: lib.columns.compare("<>", o, b, **k),
+    "in_list, bad value": lambda b, o, **k: lib.columns.in_list(b, [o, F.lit("nomatch")], **k),
+    "in_list, bad only item": lambda b, o, **k: lib.columns.in_list(o, [b], **k),
+    "in_list, bad item after a non-match": lambda b, o, **k: lib.columns.in_list(o, [F.lit("nomatch"), b], **k),
+    "in_list, bad item after a NULL": lambda b, o, **k: lib.columns.in_list(o, [F.lit(None).cast("string"), b], **k),
+    "null_if_equal, bad first": lambda b, o, **k: lib.columns.null_if_equal(b, o, **k),
+    "null_if_equal, bad second": lambda b, o, **k: lib.columns.null_if_equal(o, b, **k),
+}
+
+
+def evaluate(spark, call: str, bad, other, collation: str, unit: str = "utf16_units") -> list:
+    df = spark.createDataFrame([(1, bad, other)], ONE_ROW_SCHEMA)
+    return df.select(BAD_CALLS[call](F.col("bad"), F.col("other"), collation=collation, unit=unit)).collect()
+
+
+def fails_naming(spark, call: str, bad: str, other, collation: str, char: str | None) -> None:
+    """The query fails, with the equality-table message naming the collation, the unit and (when given) the character."""
+    with pytest.raises(Exception) as raised:
+        evaluate(spark, call, bad, other, collation)
+    message = str(raised.value)
+    assert f"Collation {collation}, unit utf16_units: {NO_ENTRY}" in message, (call, bad, message[:400])
+    if char is not None:
+        assert f"Collation {collation}, unit utf16_units: {NO_ENTRY} {char}" in message, (call, bad, message[:400])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation", cases.FOLD_TABLE_COLLATIONS)
+@pytest.mark.parametrize("call", list(BAD_CALLS))
+def test_c1_47b_every_equality_helper_fails_the_query_on_a_character_beyond_code_page_1252(spark, collation, call):
+    for i, (text, char) in enumerate(cases.UNCOVERED_STRINGS):
+        # a two-operand comparison must fail when both operands are non-NULL; key whenever its value is
+        fails_naming(spark, call, text, ("abc", "ABC ", "zz")[i % 3], collation, char)
+    # a character just outside the covered set, and one beyond the BMP (named by itself or its first UTF-16 unit)
+    for edge in cases.UNCOVERED_EDGES:
+        fails_naming(spark, call, "ab" + edge, "ab", collation, None)
+    if call == "key":
+        fails_naming(spark, call, "ab日", None, collation, "日")
+    # every row that is evaluated, not only the first
+    df = spark.createDataFrame([(1, "abc", "abc"), (2, "ABC", None), (3, "ab日", "x")], ONE_ROW_SCHEMA)
+    column = BAD_CALLS[call](F.col("bad"), F.col("other"), collation=collation, unit="utf16_units")
+    with pytest.raises(Exception) as raised:
+        df.select("id", column).collect()
+    assert NO_ENTRY in str(raised.value) and collation in str(raised.value)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation", cases.FOLD_TABLE_COLLATIONS)
+@pytest.mark.parametrize("call", ["key", "equal, bad first", "not_equal, bad second", "compare =, bad first",
+                                  "in_list, bad value", "null_if_equal, bad first"])
+def test_c1_47b_each_character_beyond_code_page_1252_is_named_in_the_message(spark, collation, call):
+    for char in cases.UNCOVERED_CHARS:
+        fails_naming(spark, call, "ab" + char + "c", "ab", collation, char)
+    # the supplementary character: the collation is named, and the character or its first UTF-16 unit
+    with pytest.raises(Exception) as raised:
+        evaluate(spark, call, "a\U0001f600", "a", collation)
+    message = str(raised.value)
+    assert f"Collation {collation}, unit utf16_units: {NO_ENTRY}" in message, message[:400]
+    assert "\U0001f600" in message or "\ud83d" in message.lower(), message[:400]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation", cases.FOLD_TABLE_COLLATIONS)
+def test_c1_47b_a_null_value_stays_null_and_never_fails(spark, collation):
+    df = spark.createDataFrame([(1, None, None), (2, None, "abc"), (3, "abc", None)], "id int, bad string, other string")
+    a, b = F.col("bad"), F.col("other")
+    kw = {"collation": collation, "unit": "utf16_units"}
+    got = {r["id"]: tuple(r[i] for i in range(1, 10)) for r in df.select(
+        "id", lib.columns.key(a, **kw), lib.columns.equal(a, b, **kw), lib.columns.not_equal(a, b, **kw),
+        lib.columns.compare("=", a, b, **kw), lib.columns.compare("<>", a, b, **kw), lib.columns.in_list(a, [b], **kw),
+        lib.columns.in_list(a, [F.lit("x"), b], **kw), lib.columns.null_if_equal(a, b, **kw),
+        lib.columns.null_if_equal(b, a, **kw)).collect()}
+    assert got == {1: (None,) * 9, 2: (None,) * 7 + (None, "abc"), 3: ("abc", None, None, None, None, None, None, "abc", None)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("collation, unit", cases.NEVER_FAILING)
+def test_c2_47b_no_character_fails_under_a_binary_collation_or_for_unit_bytes(spark, collation, unit):
+    df = spark.createDataFrame([(i, t, t + " ", t + "x") for i, (t, _) in enumerate(cases.UNCOVERED_STRINGS)]
+                               + [(100 + i, "a" + e, "a" + e + "  ", "a" + e + "x") for i, e in enumerate(cases.UNCOVERED_EDGES)],
+                               "id int, a string, same string, other string")
+    a, same_, other = F.col("a"), F.col("same"), F.col("other")
+    kw = {"collation": collation, "unit": unit}
+    rows = df.select("id", lib.columns.equal(a, same_, **kw), lib.columns.not_equal(a, same_, **kw),
+                     lib.columns.compare("=", a, same_, **kw), lib.columns.compare("<>", a, same_, **kw),
+                     lib.columns.in_list(a, [other, same_], **kw), lib.columns.null_if_equal(a, same_, **kw),
+                     lib.columns.equal(a, other, **kw), lib.columns.key(a, **kw) == lib.columns.key(same_, **kw)).collect()
+    assert len(rows) == len(cases.UNCOVERED_STRINGS) + len(cases.UNCOVERED_EDGES)
+    for row in rows:
+        # trailing spaces never count, and a different string is different
+        assert tuple(row[1:]) == (True, False, True, False, True, None, False, True), (row["id"], tuple(row))
+
+
+@pytest.mark.slow
+def test_c2_47b_ordering_still_fails_with_its_own_message_and_is_not_changed_by_the_equality_table(spark):
+    collation = cases.ORDER_COLLATION
+    df = spark.createDataFrame([(1, "ab", "a漢")], "id int, c0 string, c1 string")
+    with pytest.raises(Exception) as raised:
+        df.select(lib.columns.compare("<", F.col("c0"), F.col("c1"), collation=collation, unit="utf16_units")).collect()
+    message = str(raised.value)
+    assert f"Collation {collation}, unit utf16_units: the ordering table has no weight for the character" in message
+    assert NO_ENTRY not in message
+
+
+# ---------------------------------------------------------------- 47b, criterion 6: an equality join stays an equi-join
+
+JOIN_CONDITIONS = {
+    "equal": lambda collation: lib.columns.equal(F.col("a"), F.col("b"), collation=collation, unit="utf16_units"),
+    "compare =": lambda collation: lib.columns.compare("=", F.col("a"), F.col("b"), collation=collation, unit="utf16_units"),
+}
+JOIN_TYPES = {"inner": "INNER", "left": "LEFT", "right": "RIGHT", "full": "FULL"}
+JOIN_LEFT = ["abc", "ABC  ", "straße", "café", "Œuvre", "€1", "x", "", "only left", None]
+JOIN_RIGHT = ["ABC", "STRASSE", "CAFÉ", "cafe", "œuvre", "€1 ", "y", "   ", "only right", None]
+
+
+@contextlib.contextmanager
+def no_broadcast(spark):
+    name = "spark.sql.autoBroadcastJoinThreshold"
+    before = spark.conf.get(name)
+    spark.conf.set(name, "-1")
+    try:
+        yield
+    finally:
+        spark.conf.set(name, before)
+
+
+def assert_equi_join(df: DataFrame, what) -> None:
+    plan = getattr(df, "_jdf").queryExecution().executedPlan().toString()
+    assert "CartesianProduct" not in plan and "BroadcastNestedLoopJoin" not in plan, (what, plan)
+    assert "SortMergeJoin" in plan or "HashJoin" in plan, (what, plan)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("call", list(JOIN_CONDITIONS))
+@pytest.mark.parametrize("collation", cases.FOLD_TABLE_COLLATIONS)
+def test_c6_47b_a_join_on_the_equality_is_an_equi_join_with_sql_servers_rows(duo, collation, call):
+    left_rows, right_rows = list(enumerate(JOIN_LEFT)), list(enumerate(JOIN_RIGHT))
+    left = load(duo, "jl", "utf16_units", left_rows).select(F.col("id").alias("li"), F.col("c0").alias("a"))
+    right = load(duo, "jr", "utf16_units", right_rows).select(F.col("id").alias("ri"), F.col("c0").alias("b"))
+    with no_broadcast(duo.spark):
+        for how, sql in JOIN_TYPES.items():
+            joined = left.join(right, JOIN_CONDITIONS[call](collation), how).select("li", "ri")
+            assert_equi_join(joined, how)
+            expected = duo.tsql(f"SELECT l.id AS li, r.id AS ri FROM {{s}}.[jl] l {sql} JOIN {{s}}.[jr] r "
+                                f"ON l.c0 COLLATE {collation} = r.c0")
+            assert sorted((str(r["li"]), str(r["ri"])) for r in joined.collect()) == sorted(
+                (str(r["li"]), str(r["ri"])) for r in expected), how
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("call", list(JOIN_CONDITIONS))
+@pytest.mark.parametrize("collation", cases.FOLD_TABLE_COLLATIONS)
+def test_c6_47b_a_join_still_fails_on_an_uncovered_character_in_a_joined_column(spark, collation, call):
+    good = [(1, "abc"), (2, "x")]
+    bad = good + [(3, "ab日")]
+    with no_broadcast(spark):
+        for side, left_rows, right_rows in (("left", bad, good), ("right", good, bad)):
+            left = spark.createDataFrame(left_rows, "li int, a string")
+            right = spark.createDataFrame(right_rows, "ri int, b string")
+            for how in JOIN_TYPES:
+                joined = left.join(right, JOIN_CONDITIONS[call](collation), how)
+                assert_equi_join(joined, (side, how))
+                with pytest.raises(Exception) as raised:
+                    joined.collect()
+                assert f"Collation {collation}, unit utf16_units: {NO_ENTRY} 日" in str(raised.value), (side, how)
 
 
 # ---------------------------------------------------------------- 4: ordering

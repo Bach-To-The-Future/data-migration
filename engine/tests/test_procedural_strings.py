@@ -14,6 +14,7 @@ import re
 import pytest
 
 import migrt_spark as lib
+from migrt_spark.twins import Twins
 from migrt.core.catalog import Snapshot
 from generation_helpers import generate_text
 from lowering_helpers import parameter
@@ -30,8 +31,14 @@ EQUALITY_COLLATIONS = ["SQL_Latin1_General_CP1_CI_AS", "SQL_Latin1_General_CP1_C
 # Spellings equal under some rules and not others; every character is in code page 1252.
 BYTES_STRINGS = [None, "", " ", "straße", "STRASSE", "strasse ", "ss", "ß", "Æsir", "AESIR", "aesir", "café", "CAFÉ", "cafe",
                  "Šárka", "šárka", "Œuvre", "oeuvre", "abc", "ABC  ", "abd", "a-b", "ab", "_a", "Þór", "thor"]
-# nvarchar equality also meets characters beyond code page 1252.
-UTF16_EQUAL = BYTES_STRINGS + ["Łódź", "łÓDŹ", "lodz", "Ωmega", "ωMEGA"]
+# nvarchar equality also meets characters beyond code page 1252, which only a binary collation compares: under any other
+# the twin raises (ticket 47, slice 3b), so the others get the covered strings, with the nvarchar-only covered ones.
+BEYOND_1252 = ["Łódź", "łÓDŹ", "lodz", "Ωmega", "ωMEGA"]
+UTF16_COVERED = BYTES_STRINGS + ["€uro", "ŸÿŸ", "™", "\u0081a", "a\u008d ", "Žlutý", "žLUTÝ"]
+UTF16_EQUAL = UTF16_COVERED + BEYOND_1252
+FOLD_COLLATIONS = ["SQL_Latin1_General_CP1_CI_AS", "SQL_Latin1_General_CP1_CS_AS", "Latin1_General_CI_AS",
+                   "Latin1_General_CS_AS"]
+BINARY_COLLATIONS = ["Latin1_General_BIN2", "Latin1_General_BIN"]
 # nvarchar ordering covers ASCII letters, digits and space only.
 UTF16_ORDERED = [None, "", " ", "abc", "ABC", "ABC  ", "ab c", "ab", "a1", "10", "9", "Zeta", "zeta", "abd ", " x", "Z9"]
 OPS = ["=", "<>", "<", "<=", ">", ">="]
@@ -106,7 +113,7 @@ def on_target(duo, function, arguments: dict, outputs=()) -> dict:
 @pytest.mark.parametrize("collation", EQUALITY_COLLATIONS)
 def test_criterion_1_equality_twins_under_each_exact_collation_give_sql_servers_truth(duo, collation):
     ss = duo.session()
-    for unit, strings in (("bytes", BYTES_STRINGS), ("utf16_units", UTF16_EQUAL)):
+    for unit, strings in (("bytes", BYTES_STRINGS), ("utf16_units", UTF16_EQUAL if collation in BINARY_COLLATIONS else UTF16_COVERED)):
         rows = list(itertools.product(strings, repeat=2))
         conditions = [f"v0 COLLATE {collation} {op} v1" for op in ("=", "<>")]
         expected = truths(duo, unit, rows, conditions)
@@ -143,8 +150,9 @@ def test_criterion_1_between_and_not_between_twins_give_sql_servers_truth(duo):
 @pytest.mark.parametrize("collation", ["SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CS_AS", "Latin1_General_BIN2"])
 def test_criterion_1_in_and_not_in_twins_give_sql_servers_truth(duo, collation):
     ss = duo.session()
+    beyond = ["Łódź", "łódź "] if collation in BINARY_COLLATIONS else ["Ÿ", "ÿ "]
     for unit, strings in (("bytes", [None, "Straße", "STRASSE", "strasse ", "æ", "AE"]),
-                          ("utf16_units", [None, "Łódź", "łódź ", "ab", "AB", "Ab  "])):
+                          ("utf16_units", [None, *beyond, "ab", "AB", "Ab  "])):
         rows = list(itertools.product(strings, repeat=4))
         expected = truths(duo, unit, rows, [f"v0 COLLATE {collation} IN (v1, v2, v3)",
                                             f"v0 COLLATE {collation} NOT IN (v1, v2, v3)"])
@@ -167,6 +175,83 @@ def test_criterion_1_in_and_not_in_twins_give_sql_servers_truth(duo, collation):
 def test_criterion_1_ordering_nvarchar_beyond_ascii_letters_digits_and_space_raises_never_answers(duo, call):
     with pytest.raises(lib.UnsupportedCollation):
         call(duo.session().twin)
+
+
+UNCOVERED = [("日", "日"), ("Ωmega", "Ω"), ("abcŁ", "Ł"), ("ab\u2010cd", "\u2010"), ("café Ā", "Ā"), ("x\u0400 ", "\u0400"),
+             ("ſ", "ſ")]
+NO_ENTRY = "the equality table has no entry for the character"
+
+
+def message(collation: str, char: str) -> str:
+    return re.escape(f"Collation {collation}, unit utf16_units: {NO_ENTRY} {char}")
+
+
+@pytest.mark.parametrize("collation", FOLD_COLLATIONS)
+@pytest.mark.parametrize("op", ["=", "<>"])
+def test_c3_47b_an_equality_twin_raises_on_a_character_beyond_code_page_1252_whatever_the_other_operand_is(collation, op):
+    twin = Twins
+    for text, char in UNCOVERED:
+        for other in ("abc", "", None, text, "日", text + " "):
+            # with two uncovered operands the message names either one's character
+            named = message(collation, char)
+            if other == "日":
+                named = f"(?:{named}|{message(collation, other)})"
+            with pytest.raises(lib.UnsupportedCollation, match=named):
+                twin.compare(op, text, other, collation=collation, unit="utf16_units")
+            with pytest.raises(lib.UnsupportedCollation, match=named):
+                twin.compare(op, other, text, collation=collation, unit="utf16_units")
+    # a supplementary character: the collation is named
+    with pytest.raises(lib.UnsupportedCollation, match=re.escape(f"Collation {collation}, unit utf16_units: {NO_ENTRY}")):
+        twin.compare(op, "a\U0001f600", None, collation=collation, unit="utf16_units")
+    with pytest.raises(lib.UnsupportedCollation, match=re.escape(f"Collation {collation}, unit utf16_units: {NO_ENTRY}")):
+        twin.compare(op, "x", "\U0001f600", collation=collation, unit="utf16_units")
+    # characters at the edge of the covered set
+    for edge in ("\u0080", "\u008e", "\u009e", "\u009f", "\u0100"):
+        with pytest.raises(lib.UnsupportedCollation, match=re.escape(f"Collation {collation}, unit utf16_units: {NO_ENTRY}")):
+            twin.compare(op, "a" + edge, "a", collation=collation, unit="utf16_units")
+
+
+@pytest.mark.parametrize("collation", FOLD_COLLATIONS)
+def test_c3_47b_in_list_twin_raises_when_the_value_or_any_item_has_a_character_beyond_code_page_1252(collation):
+    twin = Twins
+    kw = {"collation": collation, "unit": "utf16_units"}
+    for text, char in UNCOVERED:
+        for items in (("abc",), ("abc", None), (None,), ("x", "y", "z")):
+            with pytest.raises(lib.UnsupportedCollation, match=message(collation, char)):
+                twin.in_list(text, *items, **kw)
+        for items in ((text,), ("abc", text), (None, text), ("x", "y", text)):
+            with pytest.raises(lib.UnsupportedCollation, match=message(collation, char)):
+                twin.in_list("abc", *items, **kw)
+            with pytest.raises(lib.UnsupportedCollation, match=message(collation, char)):
+                twin.in_list(None, *items, **kw)
+        # the twin compares the value with every item, so an item after a match is checked too
+        with pytest.raises(lib.UnsupportedCollation, match=message(collation, char)):
+            twin.in_list("abc", "ABC", text, **kw)
+
+
+@pytest.mark.parametrize("collation, unit", [(c, u) for c in BINARY_COLLATIONS for u in ("bytes", "utf16_units")]
+                         + [(c, "bytes") for c in FOLD_COLLATIONS])
+def test_c3_47b_no_character_raises_under_a_binary_collation_or_for_unit_bytes(collation, unit):
+    twin = Twins
+    for text, _ in UNCOVERED:
+        assert twin.compare("=", text, text, collation=collation, unit=unit) is True
+        assert twin.compare("<>", text, text, collation=collation, unit=unit) is False
+        assert twin.compare("=", text, text + "x", collation=collation, unit=unit) is False
+        assert twin.compare("=", text, text + "  ", collation=collation, unit=unit) is True
+        assert twin.compare("=", text, None, collation=collation, unit=unit) is None
+        assert twin.compare("<>", None, text, collation=collation, unit=unit) is None
+        assert twin.in_list("abc", text, text + "x", collation=collation, unit=unit) is False
+        assert twin.in_list(text, "q", text, collation=collation, unit=unit) is True
+
+
+def test_c3_47b_ordering_twins_are_unchanged_by_the_equality_check():
+    twin = Twins
+    # unknown comes first for ordering: a NULL operand is not looked into
+    assert twin.compare("<", None, "日", collation=ORDERED, unit="utf16_units") is None
+    assert twin.compare(">=", "日", None, collation=ORDERED, unit="utf16_units") is None
+    # and a character beyond the ordering table raises the ordering message, not the equality one
+    with pytest.raises(lib.UnsupportedCollation, match="the ordering table has no weight for the character"):
+        twin.compare("<", "ab", "a日", collation=ORDERED, unit="utf16_units")
 
 
 # ---------------------------------------------------------------- 1: procedures compare strings as SQL Server does
