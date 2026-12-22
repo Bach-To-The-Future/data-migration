@@ -85,13 +85,13 @@ class Twins:
             else:
                 exactness.check_ordering(collation)
                 key = _ordering_value
-            table = exactness.fold_table(collation, unit)     # refuses a case that is not exact, NULL or not
-            if key is _equality_value and table is not None and unit == "utf16_units":
+            exactness.fold_table(collation, unit)     # refuses a case that is not exact, NULL or not
+            message = exactness.missing_equality(collation, unit) if key is _equality_value else None
+            if message is not None:
                 for value in (a, b):
                     outside = None if value is None else next((c for c in value if c not in columns._covered()), None)
                     if outside is not None:
-                        raise UnsupportedCollation(f"Collation {collation}, unit {unit}: the equality table has no entry "
-                                                   f"for the character {outside}")
+                        raise UnsupportedCollation(message + outside)
         if a is None or b is None:
             return None
         if key is not None and collation is not None and unit is not None:
@@ -164,8 +164,7 @@ class Twins:
         if value is None:
             return None
         if unit == "bytes":
-            held = columns._data()["collations"][exactness.ORDERED_COLLATION]["bytes"]["weights"]
-            outside = next((c for c in value if c not in held), None)
+            outside = next((c for c in value if c not in columns._covered()), None)
             if outside is not None:
                 raise UnsupportedCollation(f"A varchar or char value holds only the characters of code page 1252, not "
                                            f"U+{ord(outside):04X}.")

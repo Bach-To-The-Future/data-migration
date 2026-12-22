@@ -4,8 +4,9 @@ as `ss.columns.<name>`.
 
 An argument that is a `str` is a column name, as in `F.col`; a NULL stays NULL. `unit` is "bytes" for `varchar` and `char`
 and "utf16_units" for `nvarchar` and `nchar`. A collation the library cannot reproduce exactly raises `UnsupportedCollation`
-when the helper is called, and a character the ordering table does not cover fails the Spark query when the value is
-evaluated, never a wrong answer. Every public function here is recorded in the API manifest (`registry`), with its own version.
+when the helper is called. A character the ordering table does not cover, and for equality a character beyond code page
+1252 in an nvarchar string under a collation that is not binary, fails the Spark query when the value is evaluated, never a
+wrong answer. Every public function here is recorded in the API manifest (`registry`), with its own version.
 SQL Server's tests of these helpers compare each with SQL Server, never with a table written here."""
 from __future__ import annotations
 
@@ -34,8 +35,8 @@ _ORDER_CAVEAT = ("Ordering is exact only under SQL_Latin1_General_CP1_CI_AS: for
                  "Of two strings that are equal under the collation, MIN and MAX may return either spelling.")
 _EQUAL_CAVEAT = ("Exact over the characters of code page 1252 under any binary (_BIN, _BIN2) collation, Latin1_General_CI_AS, "
                  "Latin1_General_CS_AS, SQL_Latin1_General_CP1_CI_AS and SQL_Latin1_General_CP1_CS_AS. For unit 'utf16_units' SQL Server "
-                 "compares by Windows rules even under an SQL_ collation, and a character beyond code page 1252 in an nvarchar string "
-                 "makes the Spark query fail when the value is evaluated, naming the collation and the character. Every other case "
+                 "compares by Windows rules even under an SQL_ collation, and under a collation that is not binary a character beyond "
+                 "code page 1252 in an nvarchar string makes the Spark query fail when the value is evaluated, naming the collation and the character. Every other case "
                  "raises UnsupportedCollation.")
 
 
@@ -57,11 +58,11 @@ def _covered() -> list[str]:
 def _equality_check(value: Column, collation: str, unit: str) -> Column:
     """True for every value, but fails the Spark query on a character beyond code page 1252 in an nvarchar string whose
     equality is folded."""
-    if unit != "utf16_units" or exactness.fold_table(collation, unit) is None:
+    message = exactness.missing_equality(collation, unit)
+    if message is None:
         return F.lit(True)
-    missing = F.lit(f"Collation {collation}, unit {unit}: the equality table has no entry for the character ")
     chars = F.filter(F.split(value, ""), lambda c: c != "")
-    ok = F.forall(chars, lambda c: F.when(c.isin(_covered()), True).otherwise(F.raise_error(F.concat(missing, c))))
+    ok = F.forall(chars, lambda c: F.when(c.isin(_covered()), True).otherwise(F.raise_error(F.concat(F.lit(message), c))))
     return F.coalesce(ok, F.lit(True))
 
 
@@ -119,7 +120,8 @@ def _padded(weights: Column, space: int) -> Column:
 
 @helper(family="comparison", version="1.3.0", twin="ss.twin.compare", differences=["2.1", "2.3", "2.4", "2.5", "2.7"],
         naive_built_in="Column == and !=, and Column <, <=, > and >= on strings",
-        caveat=_ORDER_CAVEAT + " For nvarchar equality (= and <>), a character beyond code page 1252 also fails the query.")
+        caveat=_ORDER_CAVEAT + " For nvarchar equality (= and <>) under a collation that is not binary, a character beyond code page 1252 "
+        "also fails the query.")
 def compare(op: str, a: Value, b: Value, *, collation: str, unit: str) -> Column:
     """`a op b` as SQL Server compares strings under the collation: NULL if either side is NULL, trailing spaces never count."""
     if op in _EQUALITY:
