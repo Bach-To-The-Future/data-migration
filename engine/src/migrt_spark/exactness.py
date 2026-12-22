@@ -26,6 +26,14 @@ def fold_table(collation: str, unit: str) -> str | None:
     raise UnsupportedCollation(f"The support library cannot compare strings exactly under the collation {collation} yet.")
 
 
+def missing_equality(collation: str, unit: str) -> str | None:
+    """The message, less the character, with which equality refuses a character beyond code page 1252; None where no
+    character is refused (unit "bytes", or nothing but trailing spaces is dropped)."""
+    if fold_table(collation, unit) is None or unit != "utf16_units":
+        return None
+    return f"Collation {collation}, unit {unit}: the equality table has no entry for the character "
+
+
 def check_ordering(collation: str) -> None:
     """Raise unless the library orders strings exactly under the collation."""
     if collation.lower() != ORDERED_COLLATION.lower():
