@@ -11,6 +11,24 @@ ORDER_COLLATION = "SQL_Latin1_General_CP1_CI_AS"
 EQUALITY_COLLATIONS = ["SQL_Latin1_General_CP1_CI_AS", "SQL_Latin1_General_CP1_CS_AS", "Latin1_General_CI_AS",
                        "Latin1_General_BIN2"]
 
+# The collations for which unit utf16_units has a fold table: equality over a character beyond code page 1252 fails there.
+FOLD_TABLE_COLLATIONS = ["SQL_Latin1_General_CP1_CI_AS", "SQL_Latin1_General_CP1_CS_AS", "Latin1_General_CI_AS",
+                         "Latin1_General_CS_AS"]
+# Binary collations, where no character fails for either unit.
+BINARY_COLLATIONS = ["Latin1_General_BIN2", "Latin1_General_BIN", "Latin1_General_100_BIN2", "SQL_Latin1_General_CP850_BIN"]
+# Collations and units under which equality never fails on a character: binary ones with either unit, and unit bytes.
+NEVER_FAILING = ([(c, u) for c in BINARY_COLLATIONS for u in ("bytes", "utf16_units")]
+                 + [(c, "bytes") for c in FOLD_TABLE_COLLATIONS])
+
+# Characters beyond code page 1252 that SQL Server can hold in an nvarchar, each printable so the message can name it.
+UNCOVERED_CHARS = ["日", "Ω", "Ł", "ā", "ſ", "\u2010", "\u2011", "\u0400", "\u1e9e"]
+# Characters just outside the covered set, which may not print: only that the query fails is checked.
+UNCOVERED_EDGES = ["\u0080", "\u008e", "\u009e", "\u009f", "\u0100", "\u2012", "\U0001f600"]
+# Strings with an uncovered character in each place: alone, first, last, in the middle, before a trailing space, among
+# covered characters that need folding.
+UNCOVERED_STRINGS = [("日", "日"), ("Ωmega", "Ω"), ("abcŁ", "Ł"), ("ab\u2010cd", "\u2010"), ("café Ā", "Ā"),
+                     ("Straße\u0400 ", "\u0400"), ("ÀÉÎ ā ñ", "ā"), ("x" + "y" * 30 + "ſ", "ſ")]
+
 # Names with a feature the library cannot reproduce exactly.
 # Case-insensitive collations the library has no fold table for: Spark's lower() is not their equality, so none is compared.
 NO_FOLD_TABLE_COLLATIONS = ["Latin1_General_100_CI_AS", "SQL_Latin1_General_CP850_CI_AS", "Japanese_CI_AS"]
@@ -50,9 +68,16 @@ EQUALITY_PAIRS = [
     ("A1", "a1 "), ("ab c", "AB C "), (None, "a"), ("a", None), (None, None), ("", None), (None, ""),
 ]
 
-# Extra pairs for nvarchar, where characters outside the code page can occur.
+# Extra pairs for nvarchar, where characters outside the code page can occur. Under a fold-table collation (the four of
+# FOLD_TABLE_COLLATIONS, unit utf16_units) such a character fails the query, so these pairs are only for the collations
+# where it does not: the binary ones.
 EQUALITY_PAIRS_UNICODE = [("日本", "日本"), ("日本", "日本 "), ("日", "本"), ("日本", "日本語"), ("Привет", "привет"),
                           ("Привет", "привет  "), ("αβγ", "αβγ"), ("a日", "A日 ")]
+
+# Extra nvarchar pairs of characters that are all in code page 1252 but above U+00FF or in the U+0080-U+009F gap: equality over them is answered, never failed, under every collation.
+EQUALITY_PAIRS_NVARCHAR_COVERED = [("€", "€ "), ("Œuvre", "œUVRE"), ("Šárka", "šÁRKA"), ("ÿ", "Ÿ"), ("™", "™"), ("“a”", "“A”"),
+                                   ("\u0081", "\u0081 "), ("a\u008d", "A\u008d"), ("\u008f", "\u0090"), ("•–—", "•–—  "),
+                                   ("ž", "Ž"), ("˜", "˜")]
 
 # Strings for the key tests: groups that are equal under some collation and not under others.
 KEY_STRINGS = [
