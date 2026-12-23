@@ -1756,7 +1756,7 @@ class Generator:
             else:
                 exactness.fold_table(collation, unit)
         except UnsupportedCollation as e:
-            raise Unsupported(node, f"{what}: {e}", (untranslatable.COLLATION_MATRIX,)) from None
+            raise Unsupported(node, f"{what}: {e}", untranslatable.collation_waits(collation)) from None
         if unit == "utf16_units" and not rule["binary"]:
             self.draft.assume(f"{self.artefact.identity}: nvarchar strings compared under the collation {collation} are exact "
                               "for the characters of code page 1252 only: equality and ordering fail the query on any character "

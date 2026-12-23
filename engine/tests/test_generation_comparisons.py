@@ -320,7 +320,9 @@ def test_criterion_4_a_case_that_is_not_exact_is_manual_work_that_names_the_coll
     assert file.layer1.passed, file.layer1.failures
     items = file.file.manual_items
     assert items, file.text
-    waiting = [m for m in items if m.waits_for == ("#89",)]
+    # the Vietnamese collations ticket covers these two of the cases' collations
+    ticket = "#264" if collation in ("Latin1_General_CI_AS", "Latin1_General_100_CI_AS") else "#89"
+    waiting = [m for m in items if m.waits_for == (ticket,)]
     assert waiting, [(m.reason, m.waits_for) for m in items]
     assert all(collation.lower() in m.reason.lower() for m in waiting), [m.reason for m in waiting]
     assert not any(TICKET.search(m.reason) for m in items), [m.reason for m in items]

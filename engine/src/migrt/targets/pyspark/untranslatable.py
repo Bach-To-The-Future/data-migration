@@ -12,6 +12,7 @@ it is never generated as if its scope were certain.
 from __future__ import annotations
 
 import dataclasses
+import re
 from collections.abc import Set as AbstractSet
 
 from ...core import vocabulary
@@ -42,6 +43,14 @@ NUMBER_HELPERS = "#87"         # the support library's number, date and time hel
 DOOMED_TRANSACTIONS = "#113"   # the library modelling doomed transactions, which reading XACT_STATE() depends on
 STRING_HELPERS = "#47"         # the support library's comparison, collation and string helpers
 COLLATION_MATRIX = "#89"       # comparing and ordering strings under more collations
+VIETNAMESE_COLLATIONS = "#264"   # comparing and ordering under the collations clients with Vietnamese text use
+COVERED_BY_VIETNAMESE_COLLATIONS = re.compile(
+    r"vietnamese(_100)?_ci_as(_sc)?(_utf8)?|latin1_general(_100)?_ci_as|sql_latin1_general_cp1_ci_as", re.IGNORECASE)
+
+
+def collation_waits(collation: str) -> tuple[str, ...]:
+    """The ticket that comparing or ordering strings under a collation the library cannot reproduce waits for."""
+    return (VIETNAMESE_COLLATIONS if COVERED_BY_VIETNAMESE_COLLATIONS.fullmatch(collation) else COLLATION_MATRIX,)
 # The ticket that builds the generation of each statement kind not generated yet: a construct of that kind is manual work for want
 # of it. A kind not here waits for nothing: no ticket has taken it, which a manual item says by an empty `waits_for`.
 TICKET_BY_KIND = {

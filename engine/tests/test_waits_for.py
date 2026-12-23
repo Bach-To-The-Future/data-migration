@@ -48,18 +48,33 @@ def test_money_arithmetic_waits_for_the_number_helpers():
     no_ticket_numbers_in_the_text(result)
 
 
-def test_a_string_compared_by_a_collation_the_helpers_cannot_match_exactly_waits_for_them():
-    wide = ir.VType.of("string", length=20, unit="utf16_units", fixed=False, collation="Latin1_General_100_CI_AS",
-                       origin="column")
+@pytest.mark.parametrize("collation, operator, ticket", [
+    # the collations the Vietnamese collations ticket covers, comparing and ordering
+    ("Latin1_General_100_CI_AS", "=", "#264"),
+    ("Vietnamese_CI_AS", "=", "#264"),
+    ("Vietnamese_100_CI_AS", "<", "#264"),
+    ("Vietnamese_100_CI_AS_SC", "=", "#264"),
+    ("Vietnamese_100_CI_AS_SC_UTF8", "=", "#264"),
+    ("Latin1_General_CI_AS", "<", "#264"),
+    # any other collation stays with the test matrix
+    ("Latin1_General_CS_AS", "<", "#89"),
+    ("Latin1_General_100_CI_AS_SC_UTF8", "=", "#89"),
+    ("Vietnamese_CS_AS", "=", "#89"),
+    ("Vietnamese_CI_AI", "=", "#89"),
+    ("Cyrillic_General_CI_AS", "=", "#89"),
+])
+def test_a_string_compared_by_a_collation_the_helpers_cannot_match_exactly_waits_for_its_ticket(collation, operator,
+                                                                                               ticket):
+    wide = ir.VType.of("string", length=20, unit="utf16_units", fixed=False, collation=collation, origin="column")
     compare = node("compare", "", column("argument", "Status", wide), column("argument", "Status", wide), type_=ir.BOOLEAN,
-                   operator="=", rule={"collation": "Latin1_General_100_CI_AS", "case_sensitive": False,
-                                       "accent_sensitive": True, "ignore_trailing_spaces": True, "origin": "column"})
+                   operator=operator, rule={"collation": collation, "case_sensitive": False, "accent_sensitive": True,
+                                            "binary": False, "ignore_trailing_spaces": True, "origin": "column"})
 
     result = in_select_list(compare)
 
     item = one_item(result)
-    assert item.waits_for == ("#89",)
-    assert "Latin1_General_100_CI_AS" in item.reason
+    assert item.waits_for == (ticket,)
+    assert collation in item.reason
     no_ticket_numbers_in_the_text(result)
 
 
