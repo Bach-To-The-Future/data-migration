@@ -1481,13 +1481,14 @@ class Generator:
         for number, key in enumerate(keys):
             ref = (key.attrs["relation"], key.attrs["column"])
             code = f'F.col("{ref[0]}.{ref[1]}")'
-            self.draft.pending.append((key.id, code))
+            held = self.recollated(key, code, column=True)       # grouped as converted, spelled as read
+            self.draft.pending.append((key.id, held))
             if key.id in normalised:
                 before, after = normalised[key.id]
-                self.draft.emit(f'        {before}{code}{after}.alias("__key{number}"),', [key])
+                self.draft.emit(f'        {before}{held}{after}.alias("__key{number}"),', [key])
                 spellings.append((key, f'F.first({code}).alias("{key_alias[ref]}")'))
             else:
-                self.draft.emit(f'        {code}.alias("{key_alias[ref]}"),', [key])
+                self.draft.emit(f'        {held}.alias("{key_alias[ref]}"),', [key])
         self.draft.emit("    ).agg(", [_shallow(node)])
         for key, spelling in spellings:
             self.draft.emit(f"        {spelling},", [key])
@@ -1883,15 +1884,22 @@ class Generator:
             return f"ss.columns.to_code_page({code}, code_page={page})"
         return f"ss.twin.to_string({code}, length=None, unit='bytes', code_page={page})"
 
+    @staticmethod
+    def collation_chain(node: Node) -> list[str]:
+        """The collations a varchar or char passes through, its own first; none for any other value."""
+        t = node.value_type
+        if t.name != "string" or t.param("unit") != "bytes":
+            return []
+        return node.attrs.get("recollated") or [t.str_param("collation")]
+
     def held_literal(self, node: Node):
         """A literal's value as SQL Server holds it: one written without N is converted to the code page of the database's
         collation, then to that of each collation it takes, and the report names one that this changes."""
         value = node.attrs["value"]
-        t = node.value_type
-        if t.name != "string" or t.param("unit") != "bytes" or value.isascii():
+        chain = self.collation_chain(node)
+        if not chain or value.isascii():
             return value
         self.refuse_conflicting_pages(node)
-        chain = node.attrs.get("recollated") or [t.str_param("collation")]
         held = value
         for collation in chain:
             if held.isascii():
@@ -1903,16 +1911,15 @@ class Generator:
                                   (untranslatable.COLLATION_MATRIX,))
             held = code_pages.convert(held, page)
         if held != value:
-            self.draft.assume(f"{self.artefact.identity}: the literal {value!r} is held as {held!r}: SQL Server converts a "
-                              f"literal written without N to the code page of its collation ({', then '.join(chain)})")
+            self.draft.assume(f"{self.artefact.identity}: the literal {value!r} is generated as {held!r}, converted to the "
+                              f"code page of the collation {', then '.join(chain)}")
         return held
 
     def converted_setting(self, node: Node, code: str, *, column: bool) -> str:
         """A marked secret written without N, converted when the code runs: its text is not known here."""
-        t = node.value_type
-        if t.name != "string" or t.param("unit") != "bytes":
+        chain = self.collation_chain(node)
+        if not chain:
             return code
-        chain = node.attrs.get("recollated") or [t.str_param("collation")]
         page = code_pages.code_page(chain[0])
         if page != code_pages.UTF8:
             code = self.to_page(code, page, column=column)

@@ -224,7 +224,7 @@ class Expressions:
         if source.param("unit") == "bytes" and held and collation and held != collation:
             node.attrs = dict(node.attrs, recollated=[*(node.attrs.get("recollated") or [held]), collation])
 
-    def declared_by(self, identity: str) -> collations.Label:
+    def default_label_of(self, identity: str) -> collations.Label:
         """The collation of a string another object declares without one of its own, as a parameter or a returned value: the
         default of that object's database, not of the caller's."""
         database = identity.split(".")[0]
@@ -1093,7 +1093,7 @@ class Expressions:
             raise Opaque(e, f"{'.'.join(parts)} does not resolve to a scalar function in the catalog")
         returns = self.reader.value(found, "returns")
         nodes = self.function_arguments(e, found, list(e.Parameters))
-        return self.node("call_scalar_function", e, T.from_column(returns, default=self.declared_by(found)),
+        return self.node("call_scalar_function", e, T.from_column(returns, default=self.default_label_of(found)),
                          {"function": found}, [as_role(n, "argument") for n in nodes])
 
     def function_arguments(self, e, function: str, params) -> list[Node]:
@@ -1105,7 +1105,7 @@ class Expressions:
         for p, parameter in zip(params, declared):
             if type_name(p) == "DefaultLiteral":
                 raise Opaque(e, "DEFAULT as an argument is not lowered yet")
-            out.append(self.convert_toward(self.expression(p), T.from_column(parameter, default=self.declared_by(function))))
+            out.append(self.convert_toward(self.expression(p), T.from_column(parameter, default=self.default_label_of(function))))
         return out
 
 

@@ -889,11 +889,11 @@ class Procedural(Queries):
                 if value.kind != "variable":
                     raise Opaque(p, "an OUTPUT argument must be a variable")
                 if fact["system_type"] != "table":      # passed as it is, in the collation of the callee's parameter
-                    held = T.from_column(fact, default=self.declared_by(procedure))
+                    held = T.from_column(fact, default=self.default_label_of(procedure))
                     if T.is_string(held) and held.param("unit") == "bytes" and T.is_string(value.type):
                         self.recollate(value, value.value_type, held.param("collation"))
             elif value.kind != "opaque_fragment" and fact["system_type"] != "table":
-                value = self.convert_toward(value, T.from_column(fact, default=self.declared_by(procedure)))
+                value = self.convert_toward(value, T.from_column(fact, default=self.default_label_of(procedure)))
             node = as_role(value, "argument")
             node.attrs = dict(node.attrs, parameter=fact["name"], output=bool(p.IsOutput), named=named is not None)
             arguments.append(node)
@@ -908,7 +908,7 @@ class Procedural(Queries):
         table = fact["system_type"] == "table"
         return {"name": fact["name"], "direction": fact["direction"], "table": table,
                 "has_default": fact.get("default") is not None or "default_unknown" in fact,
-                "type": None if table else T.from_column(fact, default=self.declared_by(procedure)).to_json()}
+                "type": None if table else T.from_column(fact, default=self.default_label_of(procedure)).to_json()}
 
     def dynamic_sql(self, statement) -> Node | None:
         """EXEC (string) and sp_executesql: the expressions that build the text are lowered; the statement is a
