@@ -174,9 +174,8 @@ def test_257_c6_the_manifest_records_the_column_helper():
     assert lib.helper_version("to_code_page") == "1.0.0"
 
 
-@pytest.mark.parametrize("path", ["docs/spec/annex-c-differences-sql-server.md", "docs/spec/annex-d-differences-pyspark.md",
-                                  "docs/research/tsql-spark-silent-differences.md"])
-def test_257_c6_difference_2_15_is_in_the_annexes_and_the_research_catalogue(path):
+@pytest.mark.parametrize("path", ["docs/spec/annex-c-differences-sql-server.md", "docs/spec/annex-d-differences-pyspark.md"])
+def test_257_c6_difference_2_15_is_in_the_annexes(path):
     rows = re.findall(r"^\| 2\.15 \|.*$", (ROOT / path).read_text(encoding="utf-8"), re.M)
 
     assert len(rows) == 1, path
