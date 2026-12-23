@@ -13,6 +13,7 @@ from .errors import UnsupportedCollation
 
 UTF8 = 65001
 SUPPORTED = (1252, 1258, UTF8)
+UNCONVERTIBLE = "The support library cannot convert text to code page {} yet."
 
 
 @functools.cache
@@ -26,7 +27,7 @@ def _pages() -> dict[str, int]:
 
 
 @functools.cache
-def _conversion(page: int) -> tuple[str, dict[str, str]]:
+def conversion(page: int) -> tuple[str, dict[str, str]]:
     """The characters the page holds, and what it fits others to."""
     table = _data()["tables"][str(page)]
     return table["held"], dict(zip(table["best_fit_from"], table["best_fit_to"]))
@@ -43,7 +44,7 @@ def convert(text: str, page: int) -> str:
     if text.isascii() or page == UTF8:
         return text
     if page not in SUPPORTED:
-        raise UnsupportedCollation(f"The support library cannot convert text to code page {page} yet.")
-    held, best_fit = _conversion(page)
+        raise UnsupportedCollation(UNCONVERTIBLE.format(page))
+    held, best_fit = conversion(page)
     kept = set(held)
     return "".join(c if c in kept else best_fit.get(c, "??" if c > "\uffff" else "?") for c in text)

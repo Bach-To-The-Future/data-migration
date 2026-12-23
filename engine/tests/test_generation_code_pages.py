@@ -692,3 +692,17 @@ def test_257_c7_a_function_return_from_another_database_is_converted_or_manual_w
     namespace: dict = {}
     exec(compile(caller.text, "uspTest.py", "exec"), namespace)
     assert on_target(duo, namespace["uspTest"], {"o": None}, {"o": "varchar(10)"}) == expected
+
+
+@pytest.mark.slow
+def test_257_c4_group_by_a_column_under_a_collation_of_another_page_groups_the_converted_values(corpus_snapshot, duo):
+    # Under code page 1258: ã, õ and ð become `?`, so several of these codes are one group.
+    codes = ["abã", "abõ", "ab?", "abc", "abþ", "abc", "ð", "?", "d"]
+    frames = customers(duo, [(i, code, "x", None, "emea") for i, code in enumerate(codes, 1)])
+    key = "c.CustomerCode COLLATE Vietnamese_BIN2"
+    queries(corpus_snapshot, duo, frames, {
+        "the key alone": (f"SELECT {key} AS V" + FROM + f" GROUP BY {key}", []),
+        "with COUNT": (f"SELECT {key} AS V, COUNT(*) AS N" + FROM + f" GROUP BY {key}", []),
+        "COUNT of a column beside two keys": (f"SELECT {key} AS V, c.Region, COUNT(c.CustomerId) AS N" + FROM
+                                              + f" GROUP BY {key}, c.Region", []),
+    })

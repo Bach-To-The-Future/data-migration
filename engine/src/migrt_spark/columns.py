@@ -228,9 +228,9 @@ def to_code_page(value: Value, *, code_page: int) -> Column:
     if code_page == code_pages.UTF8:
         return v
     if code_page not in code_pages.SUPPORTED:
-        message = F.lit(f"The support library cannot convert text to code page {code_page} yet.")
+        message = F.lit(code_pages.UNCONVERTIBLE.format(code_page))
         return F.when(v.isNull() | v.rlike(r"^[\x00-\x7F]*$"), v).otherwise(F.raise_error(message))
-    held, best_fit = code_pages._conversion(code_page)
+    held, best_fit = code_pages.conversion(code_page)
     kept = "".join(f"\\x{{{ord(c):X}}}" for c in held)
     # a character beyond the BMP is two UTF-16 units, so two question marks
     paired = F.regexp_replace(v, r"[\x{10000}-\x{10FFFF}]", "??")
