@@ -172,6 +172,13 @@
       "naive_built_in": "<"
     },
     {
+      "id": "2.15",
+      "section": "2. Collation, case sensitivity and trailing spaces",
+      "behaviour": "Keeps every character: a string is Unicode whatever its column or collation ([Spark data types][s-types])",
+      "reproduces": "`ss.columns.to_code_page` and `ss.twin.to_string`",
+      "evidence": "SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string type"
+    },
+    {
       "id": "3.1",
       "section": "3. Numbers: division, implicit conversion, decimal precision",
       "behaviour": "`2.5`: `/` returns `DOUBLE` unless both operands are `DECIMAL` ([Databricks `/`][d-slash])",

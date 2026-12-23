@@ -363,12 +363,13 @@ def test_criterion_3_a_bounded_string_parameter_is_cut_and_padded_as_sql_server_
 
 @pytest.mark.slow
 @pytest.mark.parametrize("given", [{"v": "Łx"}, {"c": "ő"}, {"v": "ok", "c": "a‐b"}], ids=repr)
-def test_criterion_3_a_varchar_or_char_parameter_given_a_character_outside_code_page_1252_raises(corpus_snapshot, duo, given):
+def test_257_c3_a_character_outside_code_page_1252_is_converted_as_sql_server_does_never_refused(corpus_snapshot, duo, given):
     _, function = procedure(corpus_snapshot, CUT, CUT_PARAMETERS, name="uspCut")
-    arguments = {"v": "a", "c": "b", "n": "c", "nc": "d", **given, **dict.fromkeys(CUT_TYPES)}
+    created(duo, CUT)
+    outputs = {n: f"{t}({k})" for n, (t, k) in CUT_TYPES.items()}
+    arguments = {"v": "a", "c": "b", "n": "c", "nc": "d", **given, **dict.fromkeys(outputs)}
 
-    with pytest.raises(lib.UnsupportedCollation):
-        function(duo.session(), **arguments)
+    assert on_target(duo, function, arguments, outputs) == called(duo, "uspCut", arguments, outputs)
 
 
 # ---------------------------------------------------------------- 4: uniqueidentifier values

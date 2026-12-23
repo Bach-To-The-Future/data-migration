@@ -44,12 +44,12 @@ TARGET = target_differences.half()
 # ---------------------------------------------------------------- consistency with the annexes
 
 def test_the_source_half_has_every_annex_c_entry():
-    assert len(ANNEX_C) == 85
+    assert len(ANNEX_C) == 86
     assert SOURCE.ids() == tuple(ANNEX_C)
 
 
 def test_the_target_half_has_every_annex_d_entry():
-    assert len(ANNEX_D) == 86
+    assert len(ANNEX_D) == 87
     assert TARGET.ids() == tuple(ANNEX_D)
 
 

@@ -6,7 +6,7 @@ Entries are copied unchanged from [the research catalogue](../research/tsql-spar
 
 Thirteen of this half's entries were marked "Inferred" from documentation; twelve were later confirmed on SQL Server and local Spark, and entry 8.5 was refuted (no difference). The fourteenth inferred entry, 9.14, is in Annex D only. Those results are in [Annex G](annex-g-agreements-and-tested-differences.md), not in the entries below.
 
-Entry 9.14 is in Annex D only: it concerns SQL text the target embeds in its escape hatch, not a SQL Server construct (decided in [Independent review of the assembled spec](https://github.com/Bach-To-The-Future/data-migration/issues/28)). So this half has 85 entries and Annex D 86, counting entries 3.14, 2.14 and 7.7, added after the research catalogue was copied.
+Entry 9.14 is in Annex D only: it concerns SQL text the target embeds in its escape hatch, not a SQL Server construct (decided in [Independent review of the assembled spec](https://github.com/Bach-To-The-Future/data-migration/issues/28)). So this half has 86 entries and Annex D 87, counting entries 3.14, 2.14, 2.15 and 7.7, added after the research catalogue was copied.
 
 This annex is also data, in [`engine/src/migrt/sources/sqlserver/differences.json`](../../engine/src/migrt/sources/sqlserver/differences.json), and the engine's tests check that the two agree cell by cell: change both together.
 
@@ -43,6 +43,7 @@ The **Vocabulary** column names the operations and types in [Annex A](../spec-dr
 | 2.12 | `CAST('ab' AS char(5)) + '!'` | `string` (fixed), `convert` | `'ab   !'` (derived): `char(n)` is fixed-size and padded with blanks ([char and varchar][m-charvarchar], [ANSI_PADDING][m-ansipadding]) | Both |
 | 2.13 | `CAST('abcdef' AS varchar(3))`; `CAST(x AS varchar)` (length 30); `DECLARE @v varchar` (length 1) | `fit_to_type`, `convert` | Silently truncated to the length ([char and varchar][m-charvarchar], [CAST and CONVERT][m-cast]) | Both |
 | 2.14 | `ORDER BY`, `<` or `BETWEEN` on `uniqueidentifier` values such as `'00000000-0000-0000-0000-000000000002'` and `'00000001-0000-0000-0000-000000000001'`; `=` on one value spelled in upper and in lower case | `compare`, `sort`, `between` on `guid` | Compared in a byte order of its own: the last group first, then the fourth, then the third, second and first, so the first value is greater than the second; the two spellings of a value are equal | SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string order. Added by the owner in [Support library: comparison, collation, NULL and string helpers](https://github.com/Bach-To-The-Future/data-migration/issues/47) |
+| 2.15 | `SET @v = 'abŁ'` in a database of code page 1252; a `varchar` parameter given `abã` under `Vietnamese_CI_AS`; `name COLLATE Vietnamese_CI_AS` | `implicit_convert`, `compare` on `string` | A `varchar` or `char` holds only its code page: each UTF-16 unit becomes one byte, the character itself, a best fit (1252 holds `Ł` as `L`) or `?` ([collation and code pages][m-collation]); UTF-8 keeps everything | SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string type |
 
 ## 3. Numbers: division, implicit conversion, decimal precision
 

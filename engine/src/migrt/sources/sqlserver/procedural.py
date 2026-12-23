@@ -888,23 +888,27 @@ class Procedural(Queries):
             if p.IsOutput:
                 if value.kind != "variable":
                     raise Opaque(p, "an OUTPUT argument must be a variable")
+                if fact["system_type"] != "table":      # passed as it is, in the collation of the callee's parameter
+                    held = T.from_column(fact, default=self.declared_by(procedure))
+                    if T.is_string(held) and held.param("unit") == "bytes" and T.is_string(value.type):
+                        self.recollate(value, value.value_type, held.param("collation"))
             elif value.kind != "opaque_fragment" and fact["system_type"] != "table":
-                value = self.convert_toward(value, T.from_column(fact, default=self.default_label))
+                value = self.convert_toward(value, T.from_column(fact, default=self.declared_by(procedure)))
             node = as_role(value, "argument")
             node.attrs = dict(node.attrs, parameter=fact["name"], output=bool(p.IsOutput), named=named is not None)
             arguments.append(node)
         return Node("call_procedure", self.span(s), None,
                     {"procedure": procedure, "return_variable": return_variable, "may_touch_temp_tables": True,
-                     "declared_parameters": [self.declared_parameter(d) for d in declared], "defaulted": defaulted},
+                     "declared_parameters": [self.declared_parameter(d, procedure) for d in declared], "defaulted": defaulted},
                     arguments)
 
-    def declared_parameter(self, fact: dict) -> dict:
+    def declared_parameter(self, fact: dict, procedure: str) -> dict:
         """What a call needs of one parameter the procedure declares: its name, direction and type (an output value is
         converted from it) and whether it has a default, which an argument left out or `DEFAULT` takes."""
         table = fact["system_type"] == "table"
         return {"name": fact["name"], "direction": fact["direction"], "table": table,
                 "has_default": fact.get("default") is not None or "default_unknown" in fact,
-                "type": None if table else T.from_column(fact, default=self.default_label).to_json()}
+                "type": None if table else T.from_column(fact, default=self.declared_by(procedure)).to_json()}
 
     def dynamic_sql(self, statement) -> Node | None:
         """EXEC (string) and sp_executesql: the expressions that build the text are lowered; the statement is a

@@ -206,6 +206,8 @@ class Expressions:
         if node.kind == "null":
             node.type = target
             return node
+        if source.name == target.name == "string" and target.param("unit") == "bytes":
+            self.recollate(node, source, target.param("collation"))
         if not T.needs_conversion(source, target):
             return node
         if target.name == "decimal" and source.name in ("integer", "money"):
@@ -214,6 +216,21 @@ class Expressions:
             target = T.string(source.length(), unit=target.str_param("unit"), fixed=source.flag("fixed"),
                               label=T.label_of(source))
         return Node("implicit_convert", node.span, target, {}, [as_role(node, "argument")])
+
+    def recollate(self, node: Node, source: VType, collation: str | None) -> None:
+        """Record that a varchar or char takes another collation: `recollated` lists the collations it passes through, since
+        SQL Server converts it to the code page of each in turn."""
+        held = source.param("collation")
+        if source.param("unit") == "bytes" and held and collation and held != collation:
+            node.attrs = dict(node.attrs, recollated=[*(node.attrs.get("recollated") or [held]), collation])
+
+    def declared_by(self, identity: str) -> collations.Label:
+        """The collation of a string another object declares without one of its own, as a parameter or a returned value: the
+        default of that object's database, not of the caller's."""
+        database = identity.split(".")[0]
+        if database == self.database:
+            return self.default_label
+        return collations.Label(self.reader.value(database, "collation"), collations.DEFAULT)
 
     def check_comparable(self, e, a: VType, b: VType) -> None:
         if a.name in ("unknown", "unsupported_type") or b.name in ("unknown", "unsupported_type"):
@@ -242,7 +259,15 @@ class Expressions:
         for n in typed[1:]:
             self.check_comparable(e, top, n.value_type)
             top = T.unified(top, n.value_type)
-        return [self.convert_toward(n, top) for n in nodes]
+        labels = [label for n in typed if T.is_string(n.type) and (label := T.label_of(n.value_type))]
+        strongest = max((collations.STRENGTH[x.origin] for x in labels), default=0)
+        conflict = len({x.collation for x in labels if collations.STRENGTH[x.origin] == strongest}) > 1
+        converted = [self.convert_toward(n, top) for n in nodes]
+        if conflict:       # a conversion between the two would settle what SQL Server does not: the target is told
+            for n in nodes:
+                if "recollated" in n.attrs:
+                    n.attrs = dict(n.attrs, collation_conflict=n.attrs["recollated"][-2:])
+        return converted
 
     def rule_for(self, e, *nodes: Node) -> dict | None:
         """The comparison rule of strings compared together, by collation precedence; None if none is a string."""
@@ -287,6 +312,7 @@ class Expressions:
         """`x COLLATE name`: the string keeps its value and takes the named collation, which beats every other."""
         if not T.is_string(node.type):
             raise Opaque(e, "COLLATE on a value that is not a string is not lowered yet")
+        self.recollate(node, node.value_type, collation)
         node.type = T.relabelled(node.value_type, collations.Label(collation, collations.EXPLICIT))
         node.attrs = dict(node.attrs, collate=collation)
         return node
@@ -355,7 +381,9 @@ class Expressions:
         value = str(e.Value)
         national = bool(e.IsNational)
         cap = T.MAX_UTF16 if national else T.MAX_BYTES
-        length = max(len(value), 1) if len(value) <= cap else T.UNLIMITED
+        # a varchar is as long as its UTF-16 units: a character beyond the BMP becomes two characters in a code page
+        units = len(value) if national else len(value.encode("utf-16-le", "surrogatepass")) // 2
+        length = max(units, 1) if units <= cap else T.UNLIMITED
         return self.literal(e, T.varchar(length, self.default_label, national), value)
 
     def x_UnaryExpression(self, e) -> Node:
@@ -475,8 +503,13 @@ class Expressions:
     def x_NullIfExpression(self, e) -> Node:
         own = self.expression(e.FirstExpression)
         result = own.value_type if own.kind != "null" else T.INT
-        first, second = self.meet(e, own, self.expression(e.SecondExpression))
-        return self.node("null_if_equal", e, result, {"rule": self.rule_for(e, first, second)},
+        other, before = self.expression(e.SecondExpression), own.attrs
+        first, second = self.meet(e, own, other)
+        attrs: dict = {"rule": self.rule_for(e, first, second)}
+        if own.attrs is not before:       # compared in another collation, but returned as it was
+            attrs["compared_in"] = own.attrs["recollated"][-1]
+            own.attrs = before
+        return self.node("null_if_equal", e, result, attrs,
                          [as_role(first, "argument"), as_role(second, "argument")])
 
     # ------------------------------------------------------------------ conversions
@@ -1060,7 +1093,7 @@ class Expressions:
             raise Opaque(e, f"{'.'.join(parts)} does not resolve to a scalar function in the catalog")
         returns = self.reader.value(found, "returns")
         nodes = self.function_arguments(e, found, list(e.Parameters))
-        return self.node("call_scalar_function", e, T.from_column(returns, default=self.default_label),
+        return self.node("call_scalar_function", e, T.from_column(returns, default=self.declared_by(found)),
                          {"function": found}, [as_role(n, "argument") for n in nodes])
 
     def function_arguments(self, e, function: str, params) -> list[Node]:
@@ -1072,7 +1105,7 @@ class Expressions:
         for p, parameter in zip(params, declared):
             if type_name(p) == "DefaultLiteral":
                 raise Opaque(e, "DEFAULT as an argument is not lowered yet")
-            out.append(self.convert_toward(self.expression(p), T.from_column(parameter, default=self.default_label)))
+            out.append(self.convert_toward(self.expression(p), T.from_column(parameter, default=self.declared_by(function))))
         return out
 
 

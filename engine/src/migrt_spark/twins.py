@@ -14,7 +14,7 @@ import operator
 import re
 from typing import TYPE_CHECKING, Any
 
-from . import columns, exactness
+from . import code_pages, columns, exactness
 from .errors import UnsupportedCollation
 
 if TYPE_CHECKING:
@@ -158,19 +158,23 @@ class Twins:
     # ------------------------------------------------------------------ strings
 
     @staticmethod
-    def to_string(value: str | None, *, length: int | None, unit: str, fixed: bool = False) -> str | None:
-        """A value held by a string of `length` (None: unlimited) bytes of code page 1252 ("bytes") or UTF-16 units: a
-        longer one is cut without an error, a `fixed` one is padded with spaces, NULL stays NULL."""
+    def to_string(value: str | None, *, length: int | None, unit: str, fixed: bool = False,
+                  code_page: int | None = None) -> str | None:
+        """A value held by a string of `length` (None: unlimited) bytes of `code_page` ("bytes") or UTF-16 units: bytes are
+        first converted to the code page as SQL Server converts them, a longer value is cut without an error, a `fixed` one
+        is padded with spaces, NULL stays NULL."""
+        if unit == "bytes":
+            if code_page is None:
+                raise ValueError("a string held in bytes needs the code page")
+            if code_page == code_pages.UTF8 and length is not None:
+                raise UnsupportedCollation("The support library cannot cut a value to a number of bytes of UTF-8 yet.")
         if value is None:
             return None
-        if unit == "bytes":
-            outside = next((c for c in value if c not in columns._covered()), None)
-            if outside is not None:
-                raise UnsupportedCollation(f"A varchar or char value holds only the characters of code page 1252, not "
-                                           f"U+{ord(outside):04X}.")
+        if unit == "bytes" and code_page is not None:
+            value = code_pages.convert(value, code_page)
         if length is None:
             return value
-        # every character of code page 1252 is one UTF-16 unit, so units count both
+        # a character of a single-byte page is one UTF-16 unit, so units count both
         cut = value.encode("utf-16-le", "surrogatepass")[:2 * length]
         value = cut.decode("utf-16-le", "surrogatepass")
         return value + " " * (length - len(cut) // 2) if fixed else value
