@@ -35,12 +35,13 @@ import ast
 import contextlib
 import dataclasses
 import functools
+import itertools
 import keyword
 import re
 from collections.abc import Callable, Iterator, Sequence
 from typing import NoReturn, Protocol
 
-from migrt_spark import exactness
+from migrt_spark import code_pages, exactness
 from migrt_spark.errors import UnsupportedCollation
 
 from ...core import vocabulary
@@ -585,14 +586,19 @@ class Generator:
 
     def hold_strings(self, declared: Sequence[Node]) -> None:
         """A string parameter holds what the source's type would hold, from the function's entry on: cut and padded to its
-        declared length, and for varchar and char only the characters of code page 1252."""
+        declared length, and for varchar and char converted to the code page of its collation."""
         for p in declared:
             if p.type is None or p.type.name != "string":
                 continue
             length, unit = p.type.length(), p.type.str_param("unit")
             length = None if length == "unlimited" else int(length)
             collation = str(p.type.param("collation") or "")
-            utf8 = unit == "bytes" and collation.upper().endswith("_UTF8")
+            page = code_pages.code_page(collation) if unit == "bytes" else None
+            if unit == "bytes" and page not in code_pages.SUPPORTED:
+                self.draft.manual_item_at(p, f"a varchar or char under the collation {collation} holds code page {page}, which "
+                                             "the support library does not convert to yet", (untranslatable.COLLATION_MATRIX,))
+                continue
+            utf8 = page == code_pages.UTF8
             if length is None and (unit == "utf16_units" or utf8):
                 continue        # nothing to cut, and every character can be held
             if utf8:
@@ -601,7 +607,8 @@ class Generator:
                 continue
             python = self.params[p.attrs["name"].casefold()]
             fixed = ", fixed=True" if p.type.flag("fixed") else ""
-            self.put(f"{python} = ss.twin.to_string({python}, length={length}, unit={unit!r}{fixed})", [_shallow(p)])
+            held = f", code_page={page}" if unit == "bytes" else ""
+            self.put(f"{python} = ss.twin.to_string({python}, length={length}, unit={unit!r}{fixed}{held})", [_shallow(p)])
 
     def hoist_variables(self, container: Node) -> None:
         """A variable is declared for the whole batch, and is NULL until something assigns it: a declaration run again in a
@@ -1025,7 +1032,7 @@ class Generator:
         passed = {a.attrs["parameter"].casefold(): a for a in s.children_with("argument")}
         defaulted = {name.casefold() for name in s.attrs["defaulted"]}
         arguments: list[str] = []
-        received: list[tuple[str, str]] = []             # (the callee's output parameter, the variable that receives it)
+        received: list[tuple[str, str, Node, list[str]]] = []      # output parameter, its variable, the argument, collations
         for d in declared:
             key, argument = d["name"].casefold(), passed.get(d["name"].casefold())
             if d["table"]:
@@ -1043,11 +1050,16 @@ class Generator:
                 if d["direction"] != "output":
                     raise Unsupported(argument, f"{d['name']} is passed with OUTPUT but {callee} does not declare it OUTPUT, "
                                                 "so the call is not generated")
-                if argument.type is None or argument.type.to_json() != d["type"]:
+                # another collation is converted to, not another type
+                uncollated = [{k: v for k, v in t.items() if k not in ("collation", "origin")}
+                              for t in (argument.value_type.to_json(), d["type"])]
+                if uncollated[0] != uncollated[1]:
                     raise Unsupported(argument, f"the output parameter {d['name']} is received by a variable of another type "
                                                 f"({argument.type}), a conversion that is not generated yet",
                                       (untranslatable.VALUE_TYPES,))
-                received.append((names[key], code))
+                held, own = d["type"].get("collation"), argument.value_type.param("collation")
+                chain = [held, own] if d["type"].get("unit") == "bytes" and held != own else []
+                received.append((names[key], self.params[argument.attrs["name"].casefold()], argument, chain))
             arguments.append(f"{names[key]}={code}")
         result = python_name("call_result", self.draft.taken)
         local = self.callee(callee, "procedure")
@@ -1055,8 +1067,11 @@ class Generator:
         self.put(f"    {result} = {local}({', '.join(['ss', *arguments])})", [s])
         if s.attrs.get("return_variable"):
             self.put(f"{self.params[s.attrs['return_variable'].casefold()]} = {result}.return_code", [_shallow(s)])
-        for output, variable in received:
-            self.put(f"{variable} = {result}.outputs[{output!r}]", [_shallow(s)])
+        for output, variable, argument, chain in received:
+            value = f"{result}.outputs[{output!r}]"
+            if chain:        # the callee's value, converted to the collation of the variable that receives it
+                value = self.recollated(argument, value, column=False, chain=chain)
+            self.put(f"{variable} = {value}", [_shallow(s)])
         sets = f"{result}.result_sets"
         if self.changed_later(s):                       # the callee left them lazy where it writes nothing after them
             sets = f"map(ss.result_set, {sets})"
@@ -1073,6 +1088,8 @@ class Generator:
             raise Unsupported(node, f"{node.kind} is not generated in procedural code yet",
                               untranslatable.waits_for_kind(node.kind, self.handled))
         code = handler(self, node)
+        if node.kind != "literal":       # a literal is converted where it is written
+            code = self.recollated(node, code, column=False)
         self.draft.pending.append((node.id, code))
         self.note_readable(node)
         return code
@@ -1115,11 +1132,11 @@ class Generator:
                 raise Unsupported(node, f"a marked secret of type {node.type} is not generated in procedural code yet",
                                   self.type_waits(node.value_type))
             self.draft.settings_used.append(settings[0])
-            return f'ss.setting("{settings[0]}")'
+            return self.converted_setting(node, f'ss.setting("{settings[0]}")', column=False)
         if node.value_type.name not in VALUE_TYPES:
             raise Unsupported(node, f"a literal of type {node.type} is not generated in procedural code yet",
                               self.type_waits(node.value_type))
-        return repr(node.attrs["value"])
+        return repr(self.held_literal(node))
 
     @VALUES("null")
     def value_null(self, node: Node) -> str:
@@ -1557,7 +1574,8 @@ class Generator:
         handler = EXPRESSIONS.by_kind.get(node.kind)
         if handler is None:
             raise self.no_handler(node)
-        return handler(self, node, grouped)
+        code = handler(self, node, grouped)
+        return code if node.kind == "literal" else self.recollated(node, code, column=True)
 
     @staticmethod
     def arguments(node: Node) -> list[Node]:
@@ -1605,7 +1623,7 @@ class Generator:
             return self.secret(node)
         if node.value_type.name not in ("integer", "boolean", "string"):
             raise Unsupported(node, f"a literal of type {node.type} has no PySpark generation yet")
-        return f"F.lit({node.attrs['value']!r})"
+        return f"F.lit({self.held_literal(node)!r})"
 
     @EXPRESSIONS("call_scalar_function")
     def expr_call_scalar_function(self, node: Node, grouped: dict) -> str:
@@ -1777,6 +1795,12 @@ class Generator:
         a, b = self.operands(node, grouped)
         if node.attrs.get("rule"):
             arguments = self.collation_arguments("NULLIF over strings", node, *self.arguments(node))
+            if "compared_in" in node.attrs:
+                first = self.arguments(node)[0]
+                compared = self.recollated(first, a, column=True,
+                                           chain=[first.value_type.str_param("collation"), node.attrs["compared_in"]])
+                if compared != a:       # converted to be compared, returned as it is
+                    return f"F.when(ss.columns.equal({compared}, {b}, {arguments}), F.lit(None)).otherwise({a})"
             return f"ss.columns.null_if_equal({a}, {b}, {arguments})"
         if self.is_guid(self.arguments(node)[0]):
             return f"F.when(ss.columns.guid_compare('=', {a}, {b}), F.lit(None)).otherwise({a})"
@@ -1826,8 +1850,73 @@ class Generator:
         self.draft.settings_used.append(settings[0])
         code = f'F.lit(ss.setting("{settings[0]}"))'
         if node.value_type.name == "string":
-            return code
+            return self.converted_setting(node, code, column=True)
         return f'{code}.cast("{spark_type(node.value_type, node)}")'
+
+    # ------------------------------------------------------------------ code pages
+
+    def refuse_conflicting_pages(self, node: Node) -> None:
+        conflict = node.attrs.get("collation_conflict")
+        if conflict and code_pages.code_page(conflict[0]) != code_pages.code_page(conflict[1]):
+            raise Unsupported(node, f"a collation conflict between {conflict[0]} and {conflict[1]}, whose code pages differ")
+
+    def recollated(self, node: Node, code: str, *, column: bool, chain: Sequence[str] | None = None) -> str:
+        """`code`, a varchar or char of `node`, converted as SQL Server converts it at each change of code page on its way
+        through the collations of `chain`; manual work where the support library does not convert from or to a page."""
+        steps: Sequence[str] = chain or node.attrs.get("recollated") or ()
+        self.refuse_conflicting_pages(node)
+        for source, target in itertools.pairwise(steps):
+            page, wanted = code_pages.code_page(source), code_pages.code_page(target)
+            if page == wanted and page is not None:
+                continue
+            if page not in code_pages.SUPPORTED or wanted not in code_pages.SUPPORTED:
+                raise Unsupported(node, f"a string of the collation {source} (code page {page}) converted to the collation "
+                                        f"{target} (code page {wanted}): the support library does not convert between "
+                                        "these yet", (untranslatable.COLLATION_MATRIX,))
+            if wanted != code_pages.UTF8:
+                code = self.to_page(code, wanted, column=column)
+        return code
+
+    @staticmethod
+    def to_page(code: str, page: int | None, *, column: bool) -> str:
+        if column:
+            return f"ss.columns.to_code_page({code}, code_page={page})"
+        return f"ss.twin.to_string({code}, length=None, unit='bytes', code_page={page})"
+
+    def held_literal(self, node: Node):
+        """A literal's value as SQL Server holds it: one written without N is converted to the code page of the database's
+        collation, then to that of each collation it takes, and the report names one that this changes."""
+        value = node.attrs["value"]
+        t = node.value_type
+        if t.name != "string" or t.param("unit") != "bytes" or value.isascii():
+            return value
+        self.refuse_conflicting_pages(node)
+        chain = node.attrs.get("recollated") or [t.str_param("collation")]
+        held = value
+        for collation in chain:
+            if held.isascii():
+                break
+            page = code_pages.code_page(collation)
+            if page not in code_pages.SUPPORTED:
+                raise Unsupported(node, f"the literal holds a character beyond ASCII, and the support library does not "
+                                        f"convert to code page {page} of the collation {collation} yet",
+                                  (untranslatable.COLLATION_MATRIX,))
+            held = code_pages.convert(held, page)
+        if held != value:
+            self.draft.assume(f"{self.artefact.identity}: the literal {value!r} is held as {held!r}: SQL Server converts a "
+                              f"literal written without N to the code page of its collation ({', then '.join(chain)})")
+        return held
+
+    def converted_setting(self, node: Node, code: str, *, column: bool) -> str:
+        """A marked secret written without N, converted when the code runs: its text is not known here."""
+        t = node.value_type
+        if t.name != "string" or t.param("unit") != "bytes":
+            return code
+        chain = node.attrs.get("recollated") or [t.str_param("collation")]
+        page = code_pages.code_page(chain[0])
+        if page != code_pages.UTF8:
+            code = self.to_page(code, page, column=column)
+        return self.recollated(node, code, column=column, chain=chain)
 
     @EXPRESSIONS("case")
     def case(self, node: Node, grouped: dict) -> str:

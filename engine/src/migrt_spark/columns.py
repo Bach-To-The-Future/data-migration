@@ -20,7 +20,7 @@ from typing import Union
 from pyspark.sql import Column
 from pyspark.sql import functions as F
 
-from . import exactness, registry
+from . import code_pages, exactness, registry
 from .registry import helper
 
 Value = Union[Column, str]
@@ -217,6 +217,24 @@ def guid_compare(op: str, a: Value, b: Value) -> Column:
 def guid_sort_key(value: Value) -> Column:
     """A Column to `orderBy`: ascending order is SQL Server's `ORDER BY` over uniqueidentifier values given as text."""
     return _guid_key(_col(value))
+
+
+@helper(family="string", version="1.0.0", twin="ss.twin.to_string", differences=["2.15"],
+        naive_built_in="the string as it is")
+def to_code_page(value: Value, *, code_page: int) -> Column:
+    """The value as a varchar of the code page holds it: NULL stays NULL. Under a page that is not 1252, 1258 or 65001 a
+    value that is not ASCII fails the Spark query when it is evaluated."""
+    v = _col(value)
+    if code_page == code_pages.UTF8:
+        return v
+    if code_page not in code_pages.SUPPORTED:
+        message = F.lit(f"The support library cannot convert text to code page {code_page} yet.")
+        return F.when(v.isNull() | v.rlike(r"^[\x00-\x7F]*$"), v).otherwise(F.raise_error(message))
+    held, best_fit = code_pages._conversion(code_page)
+    kept = "".join(f"\\x{{{ord(c):X}}}" for c in held)
+    # a character beyond the BMP is two UTF-16 units, so two question marks
+    paired = F.regexp_replace(v, r"[\x{10000}-\x{10FFFF}]", "??")
+    return F.regexp_replace(F.translate(paired, "".join(best_fit), "".join(best_fit.values())), f"[^{kept}]", "?")
 
 
 registry.require_all(sys.modules[__name__])

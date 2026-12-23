@@ -295,6 +295,21 @@
       "evidence": "SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string order. Added by the owner in [Support library: comparison, collation, NULL and string helpers](https://github.com/Bach-To-The-Future/data-migration/issues/47)"
     },
     {
+      "id": "2.15",
+      "section": "2. Collation, case sensitivity and trailing spaces",
+      "example": "`SET @v = 'abŁ'` in a database of code page 1252; a `varchar` parameter given `abã` under `Vietnamese_CI_AS`; `name COLLATE Vietnamese_CI_AS`",
+      "vocabulary": "`implicit_convert`, `compare` on `string`",
+      "operations": [
+        "implicit_convert",
+        "compare"
+      ],
+      "types": [
+        "string"
+      ],
+      "behaviour": "A `varchar` or `char` holds only its code page: each UTF-16 unit becomes one byte, the character itself, a best fit (1252 holds `Ł` as `L`) or `?` ([collation and code pages][m-collation]); UTF-8 keeps everything",
+      "evidence": "SQL Server half tested on the 2022 CU27 sandbox, by the support library's tests; the Spark half is derived from the documented string type"
+    },
+    {
       "id": "3.1",
       "section": "3. Numbers: division, implicit conversion, decimal precision",
       "example": "`5 / 2` on integers",
