@@ -94,7 +94,8 @@ def _family_of(t) -> tuple:
 
 
 def plan_columns(node: Node) -> list[str] | None:
-    """The names of the columns a query plan returns, from its select block (the left query of a set operation)."""
+    """The names of the columns a query plan returns, from its select block (the left query of a set operation), or
+    the one output of a `to_json`."""
     while node.kind not in ("project", "aggregate"):
         if node.kind == "to_json":
             return [node.attrs["output_name"]]
@@ -402,7 +403,8 @@ def check(artefact: Artefact, columns_of: Callable[[str], set[str]]) -> list[Fin
         if node.kind in ("and", "or", "not") and any(c.type is None or c.type.name != "boolean" for c in arguments):
             fail(node, f"{node.kind} needs boolean operands")
     # A result set sent to the caller, the rows an INSERT reads and the rows EXISTS tests (`SELECT *` over a join
-    # repeats names) may repeat a column name; a view, a derived table or a named query may not.
+    # repeats names, and the input of a `to_json`) may repeat a column name; a view, a derived table or a named query
+    # may not.
     repeating = set()
     for node in artefact.nodes():
         if node.kind in ("emit_result_set", "assign_from_rows", "exists", "insert_rows", "to_json"):

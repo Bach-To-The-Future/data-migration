@@ -131,8 +131,10 @@ def reason_for_kind(kind: str, handled: AbstractSet[str]) -> str | None:
 
 
 def waits_for_kind(kind: str, handled: AbstractSet[str]) -> tuple[str, ...]:
-    """What a node kind the target has no handler for waits for: procedural generation, or lowering assist. Dynamic
-    SQL, schema and permission changes are manual work for good, and so are kinds nothing is planned for."""
+    """What a node kind the target has no handler for waits for: procedural generation, the helper or ticket of its
+    kind, lowering assist for an opaque fragment, or, for a fragment that says what is not lowered (its `label`), the
+    lowering of that. Dynamic SQL, schema and permission changes are manual work for good, and so are kinds nothing is
+    planned for."""
     if kind.startswith("opaque_fragment"):
         return (TICKET_BY_UNLOWERED.get(kind, LOWERING_ASSIST),)
     if kind == "transaction_state" and kind not in handled:

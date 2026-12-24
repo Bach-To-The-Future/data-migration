@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from typing import Any
 
 from ...core import secrets
 from ...core.catalog import CatalogReader
@@ -64,6 +65,7 @@ class Relation:
     written: str | None = None       # its alias, else its name as FROM writes it
     json: bool = False               # a named query that holds a FOR JSON
     recased: bool = False            # a named query read in another letter case than it is declared in
+    ref: Any = None                  # the FROM item it was registered for (a parser fragment)
 
 
 def type_name(fragment) -> str:

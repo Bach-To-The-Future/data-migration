@@ -5,8 +5,11 @@ steps: the row sources (`read_table`, `named_query`, `call_table_function`, `rea
 `shred_xml`, `pivot`, `external_reference`) joined by `join` and `lateral_join`, then
 `filter` for WHERE, then one `project` or `aggregate` step holding the key expressions, the
 HAVING condition (`having`) and the select list (`output`), then `distinct`, `sort`, and `limit` or
-`skip_and_limit`. FOR JSON is a `to_json` over all of these, with one output. A set operation is `union`, `intersect`
-or `except` over `left` and `right`.
+`skip_and_limit`. A set operation is `union`, `intersect` or `except` over `left` and `right`.
+FOR JSON is a `to_json` over all of these (`input`), with one output (`output_name`): `mode` "path" or "auto", `root`
+(None without ROOT, "root" for a bare ROOT), `include_nulls`, `array_wrapper`, and `columns`, each column's `name` as
+written and its `table`: under "auto" the alias, else the name as FROM writes it, of the row source of this query that
+the column is read from; None for a computed column, and under "path".
 Common table expressions are `named_query` children of the outermost step, role `definition`.
 
 Roles: a step's input is `input` (`left` and `right` for a join, a set operation); a join's
@@ -21,7 +24,8 @@ from ...core.scopes import is_global_temp_table
 from . import names
 from . import types as T
 from .expressions import Expressions, Opaque, Relation, as_role, type_name, unwrapped
-from .parser import walk
+from .extractor import SOURCE
+from .parser import ParseFailed, parse, walk
 
 JOINS = {"Inner": "inner", "LeftOuter": "left", "RightOuter": "right", "FullOuter": "full"}
 OUTPUT = "(output)"
@@ -144,7 +148,7 @@ class Queries(Expressions):
             last = last.SecondQueryExpression if type_name(last) == "BinaryQueryExpression" else last.QueryExpression
             kind = None if last.ForClause is None else type_name(last.ForClause)
             if kind == "JsonForClause":
-                raise Opaque(qe, "FOR JSON over a set operation is not lowered yet", "to_json")
+                raise Opaque(qe, "FOR JSON over a set operation is lowered only on the query of a statement, not here", "to_json")
             if kind == "XmlForClause":
                 raise Opaque(qe, "FOR XML over a set operation is not lowered yet")
         left, left_outputs = self.query_expression(qe.FirstQueryExpression)
@@ -172,7 +176,10 @@ class Queries(Expressions):
         def unlowered(form: str) -> Opaque:
             return Opaque(qe, f"FOR JSON {form} is not lowered yet", "to_json")
 
-        if self.json_clauses(qe) - self.direct_json(qe) or self.reads_json(qe):
+        # the query's own text, and every row source of an enclosing query, whose columns it can name
+        outer = [r.ref for frame in self.scopes for r in frame.values() if r.ref is not None]
+        if self.json_clauses(qe) - self.direct_json(qe) or self.reads_json(qe) \
+                or any(self.json_clauses(ref) or self.reads_json(ref) for ref in outer):
             raise unlowered("over a query that holds another FOR JSON other than as a subquery column")
         options = {str(o.OptionKind): o.Value for o in clause.Options}
         unknown = sorted(set(options) - JSON_OPTIONS)
@@ -198,8 +205,9 @@ class Queries(Expressions):
             if any(r.recased for r in frame.values()):
                 raise unlowered("AUTO over a common table expression named in another letter case than declared")
             for item in qe.SelectElements:
-                if type_name(item) == "SelectScalarExpression" and self.constant_case(unwrapped(item.Expression)):
-                    raise unlowered("AUTO over a CASE or IIF whose conditions read no column or variable")
+                if type_name(item) == "SelectScalarExpression" \
+                        and self.may_become_a_column(unwrapped(item.Expression)):
+                    raise unlowered("AUTO over a CASE, IIF, COALESCE or NULLIF that SQL Server may reduce to a column")
             block = plan
             while block.kind not in ("project", "aggregate"):
                 block = block.child("input")
@@ -248,34 +256,97 @@ class Queries(Expressions):
         return found
 
     def reads_json(self, fragment) -> bool:
-        """Whether a fragment reads a common table expression that holds a FOR JSON."""
+        """Whether a fragment reads a row source that may pass on the text of a FOR JSON: a common table expression, a
+        view or an inline function that holds one."""
         found: list = []
 
         def visit(f):
-            if type_name(f) == "NamedTableReference" and f.SchemaObject.SchemaIdentifier is None:
-                name = self.fold(str(f.SchemaObject.BaseIdentifier.Value))
-                relation = next((frame[name] for frame in reversed(self.ctes) if name in frame), None)
-                if relation is not None and relation.json:
-                    found.append(f)
+            kind = type_name(f)
+            if kind not in ("NamedTableReference", "SchemaObjectFunctionTableReference"):
+                return
+            obj = f.SchemaObject
+            parts = tuple(str(i.Value) for i in obj.Identifiers)
+            if obj.ServerIdentifier is not None or parts[-1].startswith("#"):
+                return
+            if kind == "NamedTableReference":
+                if len(parts) == 1:
+                    name = self.fold(parts[0])
+                    relation = next((frame[name] for frame in reversed(self.ctes) if name in frame), None)
+                    if relation is not None:
+                        if relation.json:
+                            found.append(f)
+                        return
+                kinds = {"table", "view"}
+            else:
+                kinds = {"inline_function", "table_function"}
+            try:
+                identity = self.reader.resolve(parts, dict(self.name_context, kinds=kinds))
+            except names.AmbiguousName:
+                return          # the reference itself is manual work
+            if identity is not None and self.object_holds_json(identity, set()):
+                found.append(f)
         walk(fragment, visit)
         return bool(found)
 
-    def constant_case(self, e) -> bool:
-        """Whether an expression is a CASE or IIF whose conditions read no column or variable."""
+    def object_holds_json(self, identity: str, seen: set[str]) -> bool:
+        """Whether a view or inline function may pass on the text of a FOR JSON: its own, or that of a view or inline
+        function it reads. SQL Server embeds such a column as JSON, where the representation has a plain string. One
+        whose text or references cannot be read is taken to."""
+        kind = self.reader.kind_of(identity)
+        if identity in seen or kind not in ("view", "inline_function"):
+            return False
+        seen.add(identity)
+        if not self.reader.value(identity, "extractable"):
+            return True
+        level = self.reader.value(identity.split(".", 1)[0], "compatibility_level", SOURCE)
+        try:
+            parsed = parse(identity, str(self.reader.value(identity, "source_text")), level,
+                           bool(self.reader.value(identity, "quoted_identifier", SOURCE)))
+        except ParseFailed:
+            return True
+        if self.json_clauses(parsed.tree) or not self.reader.has_fact(identity, "references"):
+            return True
+        return any(r.get("resolved") and self.object_holds_json(r["resolved"], seen)
+                   for r in self.reader.value(identity, "references"))
+
+    def may_become_a_column(self, e) -> bool:
+        """Whether SQL Server may rewrite an expression to a column it holds while compiling, which under AUTO moves
+        the output to that column's table: a CASE, IIF, COALESCE or NULLIF with a part decided without reading a row,
+        also under CAST or CONVERT."""
+        while type_name(e) in ("CastCall", "ConvertCall", "TryCastCall", "TryConvertCall"):
+            e = unwrapped(e.Parameter)
+
+        def holds(fragment, *types: str) -> bool:
+            found: list = []
+            walk(fragment, lambda f: found.append(f) if type_name(f) in types else None)
+            return bool(found)
+
+        def reads(fragment) -> bool:
+            return holds(fragment, "ColumnReferenceExpression", "VariableReference")
+
+        def predicates(condition):
+            kind = type_name(condition)
+            if kind == "BooleanBinaryExpression":
+                return predicates(condition.FirstExpression) + predicates(condition.SecondExpression)
+            if kind in ("BooleanNotExpression", "BooleanParenthesisExpression"):
+                return predicates(condition.Expression)
+            return [condition]
+
         kind = type_name(e)
+        if kind == "CoalesceExpression":
+            return any(not reads(a) or holds(a, "NullLiteral") for a in list(e.Expressions)[:-1])
+        if kind == "NullIfExpression":
+            return holds(e.SecondExpression, "NullLiteral")
+        if kind == "SimpleCaseExpression":
+            return not reads(e.InputExpression) or holds(e.InputExpression, "NullLiteral") \
+                or any(holds(w.WhenExpression, "NullLiteral") for w in e.WhenClauses)
         if kind == "IIfCall":
             conditions = [e.Predicate]
-        elif kind in ("SearchedCaseExpression", "SimpleCaseExpression"):
+        elif kind == "SearchedCaseExpression":
             conditions = [w.WhenExpression for w in e.WhenClauses]
-            if kind == "SimpleCaseExpression":
-                conditions.append(e.InputExpression)
         else:
             return False
-        reads: list = []
-        for condition in conditions:
-            walk(condition, lambda f: reads.append(f)
-                 if type_name(f) in ("ColumnReferenceExpression", "VariableReference") else None)
-        return not reads
+        return any(holds(c, "NullLiteral") or not all(reads(p) for p in predicates(c)) for c in conditions)
 
     # ------------------------------------------------------------------ one query specification
 
@@ -453,6 +524,7 @@ class Queries(Expressions):
             relation.written = ".".join(str(i.Value) for i in ref.SchemaObject.Identifiers)
         elif getattr(ref, "Variable", None) is not None:
             relation.written = str(ref.Variable.Name)
+        relation.ref = ref
         self.scopes[-1][key] = relation
 
     def hints_of(self, hints) -> list[str]:

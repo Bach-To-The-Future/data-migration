@@ -451,8 +451,8 @@ class Generator:
         self.draft.fail_when_called(given_up.item.reason, [body])
 
     def result_columns(self, query: Node) -> list[dict] | None:
-        """The columns the query returns, from its select list; None where the query is not a select, which the
-        report says."""
+        """The columns the query returns, from its select list, or the one output of a `to_json`; None where the query
+        has neither, which the report says."""
         node = query
         while node.kind not in ("project", "aggregate", "to_json"):
             inputs = node.children_with("input") or node.children_with("left")
