@@ -38,6 +38,9 @@ NOT_BUILT_NOTES = (
      "waits_for": ["#67"]},
 )
 GENERATOR_WAITS_FOR = ("#53",)
+ERROR_ONLY = {"text": "The original raised an error in a procedure with no TRY, no SET XACT_ABORT ON and no read of "
+                      "@@ERROR: the original carries on where the generated code stops, so only the error was compared, "
+                      "not the result sets or the tables after it."}
 UNCOUNTED = {"text": "The original raised an error. The server counts no rows for a failed statement, so what the client "
                      "read for it was not checked against the server."}
 
@@ -91,6 +94,7 @@ class Subject:
     shape: tuple[Column, ...] | None
     tables: CatalogSlice
     procedure: bool = False                          # only its first result set has a described shape
+    carries_on: frozenset[int] = frozenset()         # errors the original carries on after and the conversion stops at
 
 
 @dataclasses.dataclass(frozen=True)
@@ -152,11 +156,18 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
     if subject.manual_items:
         return build(verdict.NOT_TESTABLE, "The generated code holds manual work, so it cannot be reconciled: there is "
                                            "no partial reconciliation.")
+    sources: list[SourceRunner] = []
+
+    def original() -> SourceRunner:
+        if not sources:
+            sources.append(runner(open_source, "source"))
+        return sources[0]
+
     try:
         target = runner(open_target, "target")
-        _static_check(subject, target, same_type, statuses, layer_notes)
+        _static_check(subject, target, original, same_type, statuses, layer_notes)
         statuses[3] = verdict.NOT_BUILT
-        source = runner(open_source, "source")
+        source = original()
         for layer, role, chosen in ((4, "visible", seeds.visible), (5, "holdout", seeds.holdout)):
             _reconcile(subject, layer, role, chosen, source, target, same_type, statuses, notes, inputs)
         statuses[6] = verdict.NOT_BUILT
@@ -170,18 +181,26 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
     finally:
         for made in opened:
             made.close()
+    unchecked = (", and the result sets and tables after an error the original carried on from"
+                 if ERROR_ONLY in notes else "")
     return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
                                          "(mutation testing) are not built, and without them no verdict is Reconciled. "
-                                         "Not checked: return value, row counts, row order, output parameters, messages, errors after the first.")
+                                         "Not checked: return value, row counts, row order, output parameters, messages, errors after the first"
+                                         f"{unchecked}.")
 
 
-def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.SameType, statuses: dict,
-                  layer_notes: dict) -> None:
-    seen = target.observe(empty_input(subject.tables))
+def _static_check(subject: Subject, target: TargetRunner, original: Callable[[], SourceRunner],
+                  same_type: comparison.SameType, statuses: dict, layer_notes: dict) -> None:
+    empty = empty_input(subject.tables)
+    seen = target.observe(empty)
     if seen.error is not None:
-        statuses[2] = verdict.LAYER_FAILED
-        raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
-                                    "tables.", {"layer": 2, "text": seen.error.text})
+        # An error the original procedure raises on the same empty tables is not the generated code being broken.
+        expected = _observe_original(original(), empty).error if subject.procedure else None
+        if expected is None or expected.number != seen.error.number:
+            statuses[2] = verdict.LAYER_FAILED
+            raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
+                                        "tables.", {"layer": 2, "text": seen.error.text})
+        layer_notes[2].append({"text": f"The original raises error {expected.number} on empty tables too."})
     if subject.shape is None:
         layer_notes[2].append({"text": "The original's result shape could not be described, so the static check did "
                                        "not compare the output shape."})
@@ -205,6 +224,14 @@ def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.
     statuses[2] = verdict.PASSED
 
 
+def _observe_original(source: SourceRunner, test_input: TestInput) -> Observation:
+    try:
+        return source.observe(test_input)
+    except ClientDisagrees as defect:
+        raise _Stop(verdict.BLOCKED_BY_DEFECT, f"The source's client disagrees with the server's own count of "
+                                               f"rows: {defect}") from None
+
+
 def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
                target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict],
                inputs: list[dict]) -> None:
@@ -218,15 +245,16 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
                 notes.append(note)
         inputs.append({"seed": seed, "role": role,
                        "sha256": hashlib.sha256(made.input.to_json().encode("utf-8")).hexdigest()})
-        try:
-            expected = source.observe(made.input)
-        except ClientDisagrees as defect:
-            raise _Stop(verdict.BLOCKED_BY_DEFECT, f"The source's client disagrees with the server's own count of "
-                                                   f"rows: {defect}") from None
+        expected = _observe_original(source, made.input)
         actual = target.observe(made.input)
         if subject.procedure and expected.error is not None and UNCOUNTED not in notes:
             notes.append(UNCOUNTED)
-        differences = comparison.compare(expected, actual, same_type=same_type)
+        compared = (expected, actual)
+        if expected.error is not None and expected.error.number in subject.carries_on:
+            compared = tuple(dataclasses.replace(o, result_sets=(), after_state={}) for o in compared)
+            if ERROR_ONLY not in notes:
+                notes.append(ERROR_ONLY)
+        differences = comparison.compare(*compared, same_type=same_type)
         if differences:
             statuses[layer] = verdict.LAYER_FAILED
             raise _Stop(verdict.FAILED, f"Layer {layer}, {LAYER_NAMES[layer]}, failed on seed {seed}.",

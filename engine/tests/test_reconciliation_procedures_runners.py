@@ -110,7 +110,7 @@ def test_c5_a_write_and_a_nested_call_give_their_after_state_and_row_counts(obse
     assert table(first, "Item") == (list(ITEM[0]), [("11", "alpha", "5", "1"), ("12", "beta", "115", "2"),
                                                     ("13", "gamma", "125", "2"), ("14", "delta", "135", "1"),
                                                     ("5000", "added", "1", "1")])
-    assert {helpers.name("Item")} <= tables_of(first) <= {helpers.name("Item"), helpers.name("Log")}
+    assert {helpers.name("Item")} <= tables_of(first) <= {helpers.name(t) for t in ("Item", "Log", "Category")}
     assert in_order([3, 1, 1, 1, 5], first.row_counts), first.row_counts
     assert list(again.result_sets[1].rows) == after and table(again, "Item") == table(first, "Item")   # reverted
 

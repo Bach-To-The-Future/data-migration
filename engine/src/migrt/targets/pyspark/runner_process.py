@@ -6,7 +6,8 @@ engine: only Spark, Delta, the support library the delivered project imports, an
 - `start`: the Spark session (Delta, the catalog plugin for each Unity Catalog catalog, ADR 0028), the tables, the state
   table, and the entry point imported from the project.
 - `observe`: reload every table from the input's canonical text, rows shuffled by the seed across several files; open the
-  session state as a job would; call the entry point; return the observation in canonical text: a DataFrame as one result
+  session state as a job would, with the project's table descriptions and identity counters that continue from the
+  loaded rows; call the entry point; return the observation in canonical text: a DataFrame as one result
   set, a procedure's result as its result sets and return code, with the messages and every table's after-state.
 - `stop`: stop Spark and end.
 """
@@ -20,6 +21,7 @@ import json
 import platform
 import random
 import sys
+import time
 import traceback
 
 MARK = "MIGRT-RESPONSE "
@@ -100,6 +102,12 @@ class Verification:
         self.spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {request['state_table'].split('.')[0]}")
         migrt_spark.create_state_table(self.spark, request["state_table"])
         self.entry = getattr(importlib.import_module(request["module"]), request["function"])
+        try:
+            self.described = importlib.import_module("generated.table_descriptions").TABLES
+        except ModuleNotFoundError as missing:        # a project without descriptions: any write fails loudly
+            if missing.name != "generated.table_descriptions":
+                raise
+            self.described = []
 
     def load(self, test_input: dict) -> None:
         from pyspark.sql import functions as F
@@ -116,6 +124,24 @@ class Verification:
             schema = ", ".join(f"{quoted([n])} {d}{'' if nullable else ' NOT NULL'}" for n, d, nullable in t["columns"])
             frame = self.spark.createDataFrame(rows, schema).repartition(FILES_PER_TABLE)
             frame.writeTo(quoted(t["name"])).overwrite(F.lit(True))
+        self.identity_state()
+
+    def identity_state(self) -> None:
+        """The identity counters the loaded rows give on SQL Server: a loaded table continues after its last value, an
+        empty one starts at its seed. Nothing is carried over from an earlier input."""
+        from pyspark.sql import functions as F
+
+        from migrt_spark.state import StateTable
+
+        state = StateTable(self.spark, self.request["state_table"], time.time)
+        state.delete("true")
+        for spec in self.described:
+            column = spec.identity_column
+            if column is not None:
+                pick = F.max if column.identity[1] > 0 else F.min
+                last = self.spark.table(spec.target).agg(pick(F.col(quoted([column.name])))).collect()[0][0]
+                if last is not None:
+                    state.put("identity", spec.target, value=int(last))
 
     def result_set(self, frame) -> dict:
         fields = frame.schema.fields
@@ -134,6 +160,7 @@ class Verification:
                              "output_parameters": {}, "return_value": None, "after_state": {}}
         ss = migrt_spark.SessionState.open(self.spark.newSession(), job=f"reconcile-{self.request['label']}",
                                            run=f"input-{self.count}", state_table=self.request["state_table"],
+                                           tables=self.described,
                                            settings=self.request["settings"], errors=self.request["errors"])
         unobservable, procedure = None, False
         try:

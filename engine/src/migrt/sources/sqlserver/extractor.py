@@ -749,6 +749,12 @@ class _Database:
                                                    "(ADR 0023, amended)")))
             facts += self.constraint_facts(oid)
             facts.append(self.secrets_in_expressions(columns, oid))
+            versioned = any(t["object_id"] == oid and t["temporal_type"] == 2 for t in rows["sys.tables"])
+            ignoring = any(i["object_id"] == oid and i["ignore_dup_key"] for i in rows["sys.indexes"])
+            behaviour = (["system_versioned"] if versioned else []) + (["ignore_duplicate_keys"] if ignoring else [])
+            if behaviour:
+                facts.append(Fact("skeleton", "table_behaviour", behaviour,
+                                  Provenance("server", "sys.tables, sys.indexes")))
         else:
             facts += [f for f in self.constraint_facts(oid) if f.name == "unique_indexes"]
         return facts

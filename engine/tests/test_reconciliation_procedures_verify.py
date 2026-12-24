@@ -128,3 +128,104 @@ def test_the_errors_after_the_first_and_an_errors_state_are_named_as_not_checked
     v = run(SourceSets([FIRST]), TargetSets([FIRST]), procedure=True)
     assert "errors after the first" in v.reason[v.reason.index("Not checked"):], v.reason
     assert any("errors after the first" in text and "state" in text for text in notes_of(v)), notes_of(v)
+
+
+class FailingOnEmpty:
+    """A side that raises error `number` on empty tables only, and gives its result sets on every other input."""
+
+    def __init__(self, wrapped, number):
+        self.wrapped, self.number = wrapped, number
+        self.where, self.environment, self.accept = wrapped.where, wrapped.environment, getattr(wrapped, "accept", None)
+
+    def observe(self, test_input):
+        if rows_of(test_input):
+            return self.wrapped.observe(test_input)
+        return Observation(error=Failure(self.number, 16, 1, f"raised on empty tables: {self.number}"))
+
+    def close(self):
+        self.wrapped.close()
+
+
+@pytest.mark.parametrize("number", [515, 2627])
+def test_c5_an_error_on_empty_tables_that_the_original_raises_too_passes_the_static_check(number):
+    v = run(FailingOnEmpty(SourceSets([FIRST]), number), FailingOnEmpty(TargetSets([FIRST]), number), procedure=True)
+    assert statuses(v) == PASSING, v.to_json()
+
+
+@pytest.mark.parametrize("original, generated", [
+    (None, 515),                    # the original raises nothing
+    (2627, 515),
+    (2627, None),                   # the generated code's error has no number in the mapping
+], ids=["only-the-generated-code", "another-number", "no-number"])
+def test_c5_an_error_on_empty_tables_that_the_original_does_not_raise_fails_the_static_check(original, generated):
+    source = SourceSets([FIRST]) if original is None else FailingOnEmpty(SourceSets([FIRST]), original)
+    v = run(source, FailingOnEmpty(TargetSets([FIRST]), generated), procedure=True)
+    assert statuses(v)[:2] == ["passed", "failed"] and v.outcome == verdict.FAILED, v.to_json()
+    assert v.evidence is not None and v.evidence["layer"] == 2
+
+
+CARRIED_ON = "after an error the original carried on from"
+WRITTEN = "Db.s.T"
+
+
+class Writing:
+    """A side that writes `value` to the table, and raises error `number` on the inputs of `seeds` (None: on all)."""
+
+    def __init__(self, wrapped, type_, value, number, seeds=None):
+        self.wrapped, self.type_, self.value, self.number, self.seeds = wrapped, type_, value, number, seeds
+        self.where, self.environment, self.accept = wrapped.where, wrapped.environment, getattr(wrapped, "accept", None)
+
+    def observe(self, test_input):
+        if not rows_of(test_input):
+            return Observation()
+        raises = self.number is not None and (self.seeds is None or test_input.seed in self.seeds)
+        value = self.value if raises or self.number is None else "0"
+        state = ResultSet(tuple(Column(c, self.type_) for c in FIRST), (("1", value),))
+        error = Failure(self.number, 16, 1, f"error {self.number}") if raises else None
+        return Observation(error=error, after_state={WRITTEN: state})
+
+    def close(self):
+        self.wrapped.close()
+
+
+def run_writing(carries_on, original, generated, seeds=None):
+    """`original` and `generated` are each (the value written, the error raised); the two sides write different values."""
+    return run(Writing(SourceSets([FIRST]), SOURCE_TYPE, original[0], original[1], seeds),
+               Writing(TargetSets([FIRST]), TARGET_TYPE, generated[0], generated[1], seeds),
+               procedure=True, carries_on=frozenset(carries_on))
+
+
+def test_c5_only_the_error_is_compared_where_the_original_carried_on_and_the_reason_says_so():
+    v = run_writing({547, 2627}, ("7", 2627), ("8", 2627))
+    assert statuses(v) == PASSING, v.to_json()
+    assert any("only the error was compared" in text for text in notes_of(v)), notes_of(v)
+    assert CARRIED_ON in v.reason[v.reason.index("Not checked"):], v.reason
+
+
+def test_c5_one_hold_out_input_compared_by_its_error_alone_is_enough_for_the_reason_to_say_so():
+    v = run_writing({8134}, ("7", 8134), ("8", 8134), seeds={layers.seeds_for("procedure").holdout[1]})
+    assert statuses(v) == PASSING, v.to_json()
+    assert CARRIED_ON in v.reason[v.reason.index("Not checked"):], v.reason
+
+
+@pytest.mark.parametrize("carries_on, original, generated, differs", [
+    ({547, 2627}, ("7", 245), ("8", 245), [WRITTEN]),       # an error that ended the original
+    ((), ("7", 2627), ("8", 2627), [WRITTEN]),              # a procedure that handles errors
+    ({2627}, ("7", None), ("8", None), [WRITTEN]),          # no error at all
+], ids=["another-error", "none", "no-error"])
+def test_c5_every_other_error_has_the_after_state_compared(carries_on, original, generated, differs):
+    v = run_writing(carries_on, original, generated)
+    assert statuses(v)[:4] == ["passed", "passed", "not built", "failed"], v.to_json()
+    assert v.evidence is not None and sorted({d["where"] for d in v.evidence["differences"]}) == differs
+
+
+def test_c5_where_the_original_carried_on_another_error_still_fails():
+    v = run_writing({547, 2627}, ("7", 2627), ("8", 547))
+    assert statuses(v)[3] == "failed" and v.evidence is not None, v.to_json()
+    assert [d["what"] for d in v.evidence["differences"]] == ["error"]
+
+
+def test_c5_the_reason_names_no_error_carried_on_from_when_every_input_was_compared_whole():
+    v = run_writing({2627}, ("7", 245), ("7", 245))
+    assert statuses(v) == PASSING, v.to_json()
+    assert "Not checked" in v.reason and CARRIED_ON not in v.reason

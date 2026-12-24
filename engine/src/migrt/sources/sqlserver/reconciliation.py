@@ -2,7 +2,8 @@
 source supplies runners that execute the original in the sandbox and return an observation, and compare nothing).
 
 **The catalog slice.** The tables an artefact reads or writes, worked out by the parser's references (through the views
-and functions it reads and the procedures it calls), closed over foreign keys, each column with its vocabulary type from the source half of the type
+and functions it reads and the procedures it calls), with the parents its writes' checks read and the tables referencing
+one it updates or deletes from, closed over foreign keys, each column with its vocabulary type from the source half of the type
 mapping, and its keys, foreign keys and enabled check constraints. Nothing in it comes from generated code.
 
 **Its own scratch database** for each verification, on the sandbox SQL Server, with the client database's collation and
@@ -29,12 +30,13 @@ import time
 import uuid
 import xml.etree.ElementTree as ElementTree
 
-from ...core.catalog import CatalogObject, Snapshot
+from ...core import writes
+from ...core.catalog import CatalogObject, CatalogReader, Snapshot
 from ...core.ir import VType
 from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, TableSpec, TestInput
 from ...core.testing.layers import ClientDisagrees, NotBuilt, NotReconcilableLocally
 from ...core.testing.observation import Column, Failure, Observation, ResultSet
-from . import parser, shape_export, shapes, types
+from . import lowering, names, parser, shape_export, shapes, types
 from .connection import Connection, SqlServerError
 
 SCRATCH_PREFIX = "migrt_reconcile_"
@@ -62,6 +64,10 @@ class _Closure:
     used: set[str] = dataclasses.field(default_factory=set)     # tables read or written, not only reached by a foreign key
 
 
+def _references(obj: CatalogObject) -> list[dict]:
+    return obj.fact("references").value if obj.has_fact("references") else []
+
+
 def _closure(snapshot: Snapshot, identity: str) -> _Closure:
     found = _Closure()
     pending, seen = [identity], set()
@@ -79,7 +85,7 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
             if obj.has_fact("references_unavailable") and obj.fact("references_unavailable").value:
                 found.problems.append(f"what {current} reads and writes is not known: "
                                       f"{obj.fact('references_unavailable').value}")
-            for ref in obj.fact("references").value if obj.has_fact("references") else []:
+            for ref in _references(obj):
                 if ref.get("namespace") not in (None, "object"):
                     continue
                 target = ref.get("resolved")
@@ -95,6 +101,12 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                 elif snapshot.get(target).kind != "sequence":           # every sequence is recreated
                     found.unbuilt.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
                                          "reconciliation does not recreate yet")
+            if obj.kind == "procedure" and any(r.get("write") for r in _references(obj)):
+                made = writes.writes(lowering.lower_source(CatalogReader(snapshot, names.resolve), current))
+                reached = writes.referencing(snapshot, made)
+                reached |= {t for t in writes.needed(snapshot, made)[0] if snapshot.has(t)}    # parents its checks read
+                pending += sorted(reached)
+                found.used |= reached
         elif obj.kind == "table":
             found.tables.append(current)
             if obj.has_fact("recreatable") and not obj.fact("recreatable").value:
@@ -146,8 +158,14 @@ def slice_of(snapshot: Snapshot, identity: str) -> CatalogSlice:
     return CatalogSlice(tuple(_table_spec(snapshot.get(t), snapshot) for t in _closure(snapshot, identity).tables))
 
 
+def table_of(snapshot: Snapshot, identity: str) -> TableSpec:
+    """One table, its columns in vocabulary types."""
+    return _table_spec(snapshot.get(identity), snapshot)
+
+
 def tables_used(snapshot: Snapshot, identity: str) -> set[str]:
-    """The tables `identity` reads or writes itself or through what it uses, without those only a foreign key reaches."""
+    """The tables `identity` reads or writes itself or through what it uses, those its writes' checks and actions read, and
+    those referencing a table it updates or deletes from, without those only a foreign key reaches otherwise."""
     return _closure(snapshot, identity).used
 
 

@@ -93,28 +93,32 @@ def test_c3_a_procedure_of_other_tables_and_two_result_sets_passes_the_same_way(
     assert [t.identity for t in own.target_tables] == [helpers.name("Item")]
 
 
-def verify_broken(found, engagement, tmp_path, identity, generated, old, new):
+def verify_broken(found, engagement, tmp_path, identity, generated, old, new, subject=None):
     """Run the testing module on a copy of the delivered project with `old` replaced by `new` in the generated file."""
-    from migrt import engine
-    from migrt.core.testing import layers
-    from migrt.sources.sqlserver import reconciliation as source_runner
-    from migrt.targets.pyspark import reconciliation as target_runner
-
     project = tmp_path / "project"
     shutil.copytree(found.project, project)
     path = project / generated
     text = path.read_text(encoding="utf-8")
     assert text.count(old) == 1, text
     path.write_text(text.replace(old, new), encoding="utf-8")
+    return verify_project(found, engagement, project, identity, subject)
+
+
+def verify_project(found, engagement, project, identity, subject=None, wrap=lambda runner: runner):
+    """Run the testing module on `project`, each runner wrapped by `wrap`."""
+    from migrt import engine
+    from migrt.core.testing import layers
+    from migrt.sources.sqlserver import reconciliation as source_runner
+    from migrt.targets.pyspark import reconciliation as target_runner
 
     snapshot = engine.read_snapshot(engagement, found.snapshot_id)
-    subject = layers.Subject(identity, snapshot.id, True, (), (), source_runner.shape_of(snapshot, identity),
+    subject = subject or layers.Subject(identity, snapshot.id, True, (), (), source_runner.shape_of(snapshot, identity),
                              source_runner.slice_of(snapshot, identity), procedure=True)
     return layers.verify(
-        subject, open_source=lambda: source_runner.Runner(helpers.address(), snapshot, identity),
-        open_target=lambda: target_runner.Runner(project, found.module, found.function, found.target_tables,
-                                                 settings=project / "settings.json",
-                                                 errors=project / "error-mapping.json", label=RUN),
+        subject, open_source=lambda: wrap(source_runner.Runner(helpers.address(), snapshot, identity)),
+        open_target=lambda: wrap(target_runner.Runner(project, found.module, found.function, found.target_tables,
+                                                      settings=project / "settings.json",
+                                                      errors=project / "error-mapping.json", label=RUN)),
         same_type=target_runner.same_type, seeds=found.seeds,
         catalogue_versions=found.verdict.definition["tolerance_catalogue"])
 
@@ -180,9 +184,6 @@ def reconciled_early(engagement, tmp_path, artefact, folders=()):
 
 
 @pytest.mark.parametrize("procedure, waits_for", [
-    ("uspUpdates", "#52"),
-    ("uspDeletes", "#52"),           # reads first, then deletes
-    ("uspInserts", "#52"),
     ("uspCaller", "#52"),
     ("uspParameter", "#52"),
     ("uspOutput", "#52"),

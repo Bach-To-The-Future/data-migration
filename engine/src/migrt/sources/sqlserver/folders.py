@@ -311,6 +311,19 @@ def _statements(statements) -> list:
     return out
 
 
+def _ignores_duplicates(options) -> bool | None:
+    """What an index's options say of IGNORE_DUP_KEY; None where they say nothing."""
+    found = [str(o.OptionState) == "On" for o in (options or []) if str(o.OptionKind) == "IgnoreDupKey"]
+    return found[-1] if found else None
+
+
+def _sets_behaviour(fragment) -> bool:
+    """Whether an ALTER that changes no table shape still changes how a table behaves."""
+    if _kind(fragment) == "AlterTableSetStatement":
+        return any(_kind(o) == "SystemVersioningTableOption" for o in fragment.Options)
+    return _kind(fragment) == "AlterIndexStatement" and _ignores_duplicates(fragment.IndexOptions) is not None
+
+
 def _procedure(statement) -> str | None:
     if _kind(statement) != "ExecuteStatement":
         return None
@@ -632,7 +645,7 @@ class _Replay:
                 indexes.append(s)
             elif s.kind in CREATES or s.kind in CREATE_OR_ALTER:
                 creates.append(s)
-            elif s.kind in ALTERS or _procedure(s.fragment) == TRIGGER_ORDER:
+            elif s.kind in ALTERS or _procedure(s.fragment) == TRIGGER_ORDER or _sets_behaviour(s.fragment):
                 alters.append(s)
             elif s.kind.startswith("Drop"):
                 self.skip(s, DROP_REASON)
@@ -737,6 +750,33 @@ class _Replay:
         table = self.create(f"{database}.{schema}.{name}", "table", database, schema, name, s, assumed)
         self.new_table(table)
         self.add_elements(table, s.fragment.Definition, s)
+        self.versioning(table, s.fragment.Options)
+
+    def versioning(self, table: _Object, options) -> None:
+        for option in options or []:
+            if _kind(option) == "SystemVersioningTableOption":
+                table.data["system_versioned"] = str(option.OptionState) == "On"
+
+    def alter_AlterTableSetStatement(self, s: _Statement) -> None:
+        table = self.find(s.fragment.SchemaObjectName, s, {"table"})
+        if table is not None:
+            self.versioning(table, s.fragment.Options)
+            table.touched(s)
+
+    def alter_AlterIndexStatement(self, s: _Statement) -> None:
+        f = s.fragment
+        table = self.find(f.OnName, s, {"table", "view"})
+        if table is None:
+            return
+        fold = (lambda x: x) if self.databases[table.database].case_sensitive else str.casefold
+        named = [i for i in table.data.get("unique_indexes", [])
+                 if f.Name is None or fold(i["name"]) == fold(_id(f.Name) or "")]     # no name: ALL
+        if f.Name is not None and not named:
+            self.skip(s, NOT_UNIQUE)
+            return
+        for index in named:
+            index["ignore_dup_key"] = _ignores_duplicates(f.IndexOptions)
+        table.touched(s)
 
     def create_CreateTypeTableStatement(self, s: _Statement) -> None:
         found = self.target(s.fragment.Name, s)
@@ -790,7 +830,8 @@ class _Replay:
                                                                   (index.IncludeColumns or [])],
                                                      "filter": (_text(s.text, index.FilterPredicate)
                                                                 if index.FilterPredicate is not None else None),
-                                                     "index_type": clustered, "enabled": True})
+                                                     "index_type": clustered, "enabled": True,
+                                                     "ignore_dup_key": _ignores_duplicates(index.IndexOptions)})
         self.check_foreign_keys(table, table.data["foreign_keys"][before:], s)
         table.touched(s)
 
@@ -892,7 +933,8 @@ class _Replay:
             else:   # a primary key is clustered unless the table already has a clustered index
                 clustered = bool(c.IsPrimaryKey) and not table.data["clustered"]
             table.data["clustered"] = table.data["clustered"] or clustered
-            entry = {"name": name, "columns": columns, "index_type": "CLUSTERED" if clustered else "NONCLUSTERED"}
+            entry = {"name": name, "columns": columns, "index_type": "CLUSTERED" if clustered else "NONCLUSTERED",
+                     "ignore_dup_key": _ignores_duplicates(c.IndexOptions)}
             if c.IsPrimaryKey:
                 if table.data["primary_key"] is not None:
                     raise FolderExtractionError(f"{s.where}: {table.identity} already has a primary key")
@@ -968,7 +1010,8 @@ class _Replay:
             "name": _id(f.Name), "columns": columns,
             "included": [self.index_include(table, c) for c in (f.IncludeColumns or [])],
             "filter": _text(s.text, f.FilterPredicate) if f.FilterPredicate is not None else None,
-            "index_type": "CLUSTERED" if clustered else "NONCLUSTERED", "enabled": True})
+            "index_type": "CLUSTERED" if clustered else "NONCLUSTERED", "enabled": True,
+            "ignore_dup_key": _ignores_duplicates(f.IndexOptions)})
         table.touched(s)
 
     def index_named(self, table: _Object, name: str | None, s: _Statement) -> None:
@@ -1335,11 +1378,14 @@ class _Replay:
         by_name = lambda c: (c["name"] is None, c["name"] or "")  # noqa: E731
         fks = [{k: fk[k] for k in ("name", "columns", "references", "referenced_columns", "on_delete", "on_update",
                                    "enabled", "trusted")} for fk in sorted(d["foreign_keys"], key=by_name)]
-        return [Fact("skeleton", "primary_key", d["primary_key"], p),
-                Fact("skeleton", "unique_constraints", sorted(d["unique"], key=by_name), p),
+        def key(entry):
+            return entry and {k: v for k, v in entry.items() if k != "ignore_dup_key"}
+
+        return [Fact("skeleton", "primary_key", key(d["primary_key"]), p),
+                Fact("skeleton", "unique_constraints", [key(u) for u in sorted(d["unique"], key=by_name)], p),
                 Fact("skeleton", "check_constraints", sorted(d["checks"], key=by_name), p),
                 Fact("skeleton", "foreign_keys", fks, p),
-                Fact("skeleton", "unique_indexes", d["unique_indexes"], p)]
+                Fact("skeleton", "unique_indexes", [key(i) for i in d["unique_indexes"]], p)]
 
     def table_object(self, obj: _Object) -> CatalogObject:
         p = obj.provenance
@@ -1357,6 +1403,11 @@ class _Replay:
                  Fact("skeleton", "columns", columns, p),
                  Fact("skeleton", "not_null", [c["name"] for c in columns if not c["nullable"]], p),
                  *constraints, Fact("skeleton", "secrets", marked, p)]
+        keys = [obj.data["primary_key"], *obj.data["unique"], *obj.data["unique_indexes"]]
+        behaviour = ((["system_versioned"] if obj.data.get("system_versioned") else [])
+                     + (["ignore_duplicate_keys"] if any(k and k.get("ignore_dup_key") for k in keys) else []))
+        if behaviour:
+            facts.append(Fact("skeleton", "table_behaviour", behaviour, p))
         if obj.data.get("unresolved"):
             # The table cannot be recreated as the client has it: artefacts that write it are
             # "Not reconcilable locally" downstream (decided by the owner on #40).
