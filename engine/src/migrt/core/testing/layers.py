@@ -1,8 +1,8 @@
 """The order of layers (spec "The testing module"): cheapest first, stopping at the first failure.
 
 1. Code checks: the target's, already run on the generated file; the verdict records their result.
-2. Static check: the generated code runs on empty tables built from the catalog; an error there shows the code is broken,
-   and its result's columns are compared with the original's described shape (names exactly, types through the mapping).
+2. Static check: the generated code runs on empty tables built from the catalog; an error there, unless the original
+   raises the same one, shows the code is broken. Its result's columns are compared with the original's described shape (names exactly, types through the mapping).
 3. Expression checks: not built.
 4. End-to-end reconciliation on the visible seeds: each input generated blind, run on both sides, compared.
 5. The same on the hold-out seeds.
@@ -38,9 +38,8 @@ NOT_BUILT_NOTES = (
      "waits_for": ["#67"]},
 )
 GENERATOR_WAITS_FOR = ("#53",)
-ERROR_ONLY = {"text": "The original raised an error in a procedure with no TRY, no SET XACT_ABORT ON and no read of "
-                      "@@ERROR: the original carries on where the generated code stops, so only the error was compared, "
-                      "not the result sets or the tables after it."}
+ERROR_ONLY = {"text": "The original raised an error that it carries on after, where the generated code stops: only the "
+                      "error was compared, not the result sets or the tables after it."}
 UNCOUNTED = {"text": "The original raised an error. The server counts no rows for a failed statement, so what the client "
                      "read for it was not checked against the server."}
 
@@ -95,6 +94,7 @@ class Subject:
     tables: CatalogSlice
     procedure: bool = False                          # only its first result set has a described shape
     carries_on: frozenset[int] = frozenset()         # errors the original carries on after and the conversion stops at
+    unchecked: tuple[dict, ...] = ()                 # notes on what no layer checks about this artefact
 
 
 @dataclasses.dataclass(frozen=True)
@@ -134,7 +134,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
 
     def build(outcome: str, reason: str, evidence: dict | None = None) -> verdict.Verdict:
         if opened:                                   # something ran: say what the layers that ran do not cover yet
-            notes.extend(n for n in NOT_BUILT_NOTES if n not in notes)
+            notes.extend(n for n in (*NOT_BUILT_NOTES, *subject.unchecked) if n not in notes)
         layers = tuple(verdict.Layer(n, name, statuses[n], tuple(layer_notes[n]), NOT_BUILT.get(n, ()))
                        for n, name in LAYER_NAMES.items())
         environment = {k: v for made in opened for k, v in sorted(made.environment.items())}
@@ -196,7 +196,7 @@ def _static_check(subject: Subject, target: TargetRunner, original: Callable[[],
     if seen.error is not None:
         # An error the original procedure raises on the same empty tables is not the generated code being broken.
         expected = _observe_original(original(), empty).error if subject.procedure else None
-        if expected is None or expected.number != seen.error.number:
+        if expected is None or (expected.number, expected.severity) != (seen.error.number, seen.error.severity):
             statuses[2] = verdict.LAYER_FAILED
             raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
                                         "tables.", {"layer": 2, "text": seen.error.text})

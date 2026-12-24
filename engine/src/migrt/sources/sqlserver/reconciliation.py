@@ -14,7 +14,8 @@ input; both are dropped when the runner is closed. An artefact that reads anythi
 tables cannot all be recreated, is not reconcilable locally: nothing is stubbed (ADR 0014).
 
 **A procedure** is run by `EXEC`, and observed with every result set, its return value, its messages and errors, and the
-after-state of the tables it reads or writes.
+after-state of the tables it reads or writes, those a write's checks read and those referencing one it updates or
+deletes from.
 
 **The client** is SqlClient with errors delivered as messages, so an error ends nothing SQL Server would not end. Every
 observed statement is counted again by Extended Events (`sql_statement_completed`, and `sp_statement_completed` for the
@@ -61,7 +62,7 @@ class _Closure:
     modules: list[str] = dataclasses.field(default_factory=list)
     problems: list[str] = dataclasses.field(default_factory=list)       # outside the extraction: never stubbed
     unbuilt: list[str] = dataclasses.field(default_factory=list)        # what reconciliation does not recreate yet
-    used: set[str] = dataclasses.field(default_factory=set)     # tables read or written, not only reached by a foreign key
+    used: set[str] = dataclasses.field(default_factory=set)     # read or written, or read or acted on by a write's foreign keys
 
 
 def _references(obj: CatalogObject) -> list[dict]:
@@ -156,6 +157,23 @@ def _columns_read(definition: str, known: set[str]) -> tuple[str, ...]:
 def slice_of(snapshot: Snapshot, identity: str) -> CatalogSlice:
     """The tables `identity` reads or writes, closed over foreign keys, as the blind generator sees them."""
     return CatalogSlice(tuple(_table_spec(snapshot.get(t), snapshot) for t in _closure(snapshot, identity).tables))
+
+
+# The catalog's `table_behaviour` values, in words.
+BEHAVIOURS = {"system_versioned": "system versioning",
+              "ignore_duplicate_keys": "a key or unique index that ignores duplicate keys (IGNORE_DUP_KEY)"}
+
+
+def behaviours_of(table: CatalogObject) -> list[str]:
+    """What SQL Server does with a table that neither sandbox reproduces."""
+    found = table.fact("table_behaviour").value if table.has_fact("table_behaviour") else []
+    return [BEHAVIOURS[b] for b in found]
+
+
+def columns_not_described(table: CatalogObject) -> list[str]:
+    """The kinds of column, of this source alone, that a table description does not carry yet."""
+    columns = table.fact("columns").value if table.has_fact("columns") else []
+    return ["a rowversion column"] if any(c.get("system_type") in ("timestamp", "rowversion") for c in columns) else []
 
 
 def table_of(snapshot: Snapshot, identity: str) -> TableSpec:

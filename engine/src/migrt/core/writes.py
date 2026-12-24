@@ -89,6 +89,8 @@ def referencing(snapshot: Snapshot, made: list[Write]) -> set[str]:
         seen.add(item)
         table, event = item
         for child, fk in incoming.get(table, []):
+            if not fk["enabled"]:
+                continue
             found.add(child)
             action = fk["on_delete" if event == "delete" else "on_update"]
             if action != "NO_ACTION":

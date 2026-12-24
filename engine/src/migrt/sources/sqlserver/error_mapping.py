@@ -10,6 +10,8 @@ import hashlib
 import json
 import pathlib
 
+from ...core.ir import Artefact, Node
+
 PATH = pathlib.Path(__file__).with_name("error-mapping.json")
 
 # The numbers a program may raise itself (THROW takes 50000 and above; RAISERROR of a text is 50000). A comparison against
@@ -46,6 +48,26 @@ def statement_numbers() -> set[int]:
     """The numbers of the errors that end only their statement, in any variant: the next statement runs."""
     return {part["number"] for entry in load()["classes"].values() for part in entry.get("variants", [entry])
             if isinstance(part["number"], int) and part.get("ends", entry.get("ends")) == "statement"}
+
+
+def carries_on(artefact: Artefact) -> frozenset[int]:
+    """The errors after which a procedure carries on where its conversion stops (ADR 0004): none where it handles errors,
+    else those that end only their statement, and its own RAISERROR's."""
+    nodes = list(artefact.nodes())
+    if any(n.kind in ("try_catch", "last_statement_error")
+           or (n.kind == "set_abort_on_error" and n.attrs["value"]) for n in nodes):
+        return frozenset()
+    # A RAISERROR of a text message gives 50000 and ends its statement. A THROW may give 50000 too and ends the batch:
+    # where one might, the number says neither, and what the run left is compared.
+    raisers = [n for n in nodes if n.kind == "raise_error"]
+    own = {USER_NUMBERS_FROM}
+    counts = (any(n.attrs["form"] == "raiserror" for n in raisers)
+              and not any(n.attrs["form"] == "throw" and _may_give(n.child("number"), USER_NUMBERS_FROM) for n in raisers))
+    return frozenset(statement_numbers() - own | (own if counts else set()))
+
+
+def _may_give(number: Node, value: int) -> bool:
+    return number.kind != "literal" or str(number.attrs.get("value")) == str(value)
 
 
 def reserved_number() -> int:
