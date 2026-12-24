@@ -251,9 +251,9 @@ class CatalogReader:
         return found
 
     def triggers_on(self, table: str) -> list[str]:
-        """The triggers on a table. Every trigger's table is read to answer."""
+        """The triggers on a table, CLR ones too. Every trigger's table is read to answer."""
         return [o.identity for o in self.snapshot.objects
-                if o.kind == "trigger" and self.value(o.identity, "table") == table]
+                if o.kind in ("trigger", "clr_trigger") and self.value(o.identity, "table") == table]
 
     def reads_hash(self) -> str:
         return hashlib.sha256(_canonical(sorted(dataclasses.astuple(r) for r in self.reads)).encode()).hexdigest()
