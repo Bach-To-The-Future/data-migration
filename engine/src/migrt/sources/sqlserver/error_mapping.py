@@ -42,6 +42,12 @@ def mapped_numbers() -> set[int]:
     return found
 
 
+def statement_numbers() -> set[int]:
+    """The numbers of the errors that end only their statement, in any variant: the next statement runs."""
+    return {part["number"] for entry in load()["classes"].values() for part in entry.get("variants", [entry])
+            if isinstance(part["number"], int) and part.get("ends", entry.get("ends")) == "statement"}
+
+
 def reserved_number() -> int:
     return int(load()["reserved"]["number"])
 

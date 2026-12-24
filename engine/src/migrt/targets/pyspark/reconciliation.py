@@ -32,6 +32,8 @@ MARK = "MIGRT-RESPONSE "
 STATE_TABLE = "migrt_state.state"
 WIDER_RECONCILIATION = ("#52",)            # what builds the target tables this runner cannot build yet
 COMPANION_COLUMNS = ("#87",)               # and what builds a type that needs a companion column
+TABLE_DESCRIPTIONS = ("#122",)             # and what describes a table's checks, defaults and triggers
+TABLE_BEHAVIOURS = ("#272",)               # and what reproduces system versioning and IGNORE_DUP_KEY
 START_TIMEOUT_SECONDS = 600
 
 

@@ -8,7 +8,8 @@
   written the same way only where that loses nothing, so a digit it has beyond the original's precision is a
   difference, never cut off. Strings exactly, case and trailing spaces included.
 - **Errors**: one side only is a difference; on both, the number and severity must match (the text is not deciding).
-  Messages are not compared yet.
+  Messages are not compared yet. Where the original raised an error it carries on after and the conversion stops at
+  (ADR 0004), the testing module's layers compare the error alone.
 
 Every difference has its data-quality dimension. A row that differs in one value shows as one missing and one extra
 row, classed under completeness: pairing rows by key to class a value under accuracy, tolerances, exclusions,
@@ -26,7 +27,7 @@ from .inputs import fraction_digits
 from .observation import Observation, ResultSet
 
 # Part of the test definition's fingerprint: change it whenever a rule here changes.
-VERSION = "tracer-1"
+VERSION = "tracer-2"
 DIMENSIONS = ("Completeness", "Uniqueness", "Validity", "Accuracy", "Consistency", "Conformity", "Timeliness")
 
 SameType = Callable[[dict, dict], bool]

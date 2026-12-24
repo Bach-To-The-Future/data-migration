@@ -7,6 +7,46 @@ from conftest import RUN, sa_connection, sandbox_server
 
 DATABASE = f"MigrtProcTest_{RUN}"
 
+# Tables SQL Server treats in a way neither sandbox reproduces (temporal, IGNORE_DUP_KEY), and ordinary ones beside them.
+# The scratch database holds them, and a folder of files of data definition can (they need only the schema).
+PRICE_PERIOD = """ValidFrom datetime2(7) GENERATED ALWAYS AS ROW START NOT NULL,
+        ValidTo datetime2(7) GENERATED ALWAYS AS ROW END NOT NULL,
+        PERIOD FOR SYSTEM_TIME (ValidFrom, ValidTo)"""
+UNREPRODUCED = [
+    f"""CREATE TABLE s.Price (
+        Id int NOT NULL CONSTRAINT PK_Price PRIMARY KEY,
+        Qty int NOT NULL,
+        {PRICE_PERIOD}) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = s.PriceHistory))""",
+    "CREATE PROCEDURE s.uspPrice AS UPDATE s.Price SET Qty = 8 WHERE Qty > 0",
+    f"CREATE TABLE s.Rate (Id int NOT NULL CONSTRAINT PK_Rate PRIMARY KEY, Qty int NOT NULL, {PRICE_PERIOD})",
+    "ALTER TABLE s.Rate SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = s.RateHistory))",
+    "CREATE PROCEDURE s.uspRate AS DELETE FROM s.Rate WHERE Qty > 0",
+    """CREATE TABLE s.Quote (
+        Id int NOT NULL CONSTRAINT PK_Quote PRIMARY KEY,
+        PriceId int NULL CONSTRAINT FK_Quote_Price REFERENCES s.Price (Id))""",
+    "CREATE PROCEDURE s.uspQuote AS INSERT INTO s.Quote (Id, PriceId) VALUES (-700001, NULL)",
+    "CREATE TABLE s.DupKey (Id int NOT NULL CONSTRAINT PK_DupKey PRIMARY KEY WITH (IGNORE_DUP_KEY = ON), Qty int NOT NULL)",
+    "CREATE PROCEDURE s.uspDupKey AS INSERT INTO s.DupKey (Id, Qty) VALUES (-700001, 1), (-700001, 2)",
+    "CREATE TABLE s.DupUnique (Id int NOT NULL CONSTRAINT PK_DupUnique PRIMARY KEY, Code int NOT NULL)",
+    "ALTER TABLE s.DupUnique ADD CONSTRAINT UQ_DupUnique UNIQUE (Code) WITH (IGNORE_DUP_KEY = ON)",
+    "CREATE PROCEDURE s.uspDupUnique AS INSERT INTO s.DupUnique (Id, Code) VALUES (-700001, 5)",
+    "CREATE TABLE s.Ticket (Id int NOT NULL CONSTRAINT PK_Ticket PRIMARY KEY, Qty int NOT NULL)",
+    """CREATE TABLE s.Stub (
+        Id int NOT NULL CONSTRAINT PK_Stub PRIMARY KEY,
+        TicketId int NOT NULL CONSTRAINT FK_Stub_Ticket REFERENCES s.Ticket (Id) ON DELETE CASCADE)""",
+    "CREATE UNIQUE INDEX UX_Stub ON s.Stub (Id, TicketId) WITH (IGNORE_DUP_KEY = ON)",
+    "CREATE PROCEDURE s.uspStub AS DELETE FROM s.Ticket WHERE Qty > 0",
+    """CREATE TABLE s.Plain (
+        Id int NOT NULL CONSTRAINT PK_Plain PRIMARY KEY WITH (IGNORE_DUP_KEY = OFF),
+        Code int NOT NULL)""",
+    "CREATE UNIQUE INDEX UX_Plain ON s.Plain (Code, Id) WITH (IGNORE_DUP_KEY = OFF)",
+    """CREATE PROCEDURE s.uspPlain AS
+    BEGIN
+        INSERT INTO s.Plain (Id, Code) VALUES (-700001, 6);
+        DELETE FROM s.Plain WHERE Code < -3;
+    END""",
+]
+
 BATCHES = [
     "CREATE SCHEMA s",
     "CREATE SEQUENCE s.Seq AS int START WITH 5000 INCREMENT BY 7",
@@ -118,6 +158,132 @@ BATCHES = [
     "CREATE PROCEDURE s.uspOutput @total int OUTPUT AS BEGIN SELECT Id FROM s.Item; SET @total = 7; END",
     "CREATE PROCEDURE s.uspStamps AS SELECT Id FROM s.Stamp ORDER BY Id",
     "CREATE PROCEDURE s.uspManual AS SELECT Id, Name FROM s.Item ORDER BY Id FOR XML PATH('item')",
+    # ------------------------------------------------------------ for engine.reconcile on procedures that write
+    """CREATE TABLE s.Shelf (
+        ShelfNo int IDENTITY(100, 5) NOT NULL CONSTRAINT PK_Shelf PRIMARY KEY,
+        Label nvarchar(20) NOT NULL,
+        Room int NOT NULL)""",
+    """CREATE TABLE s.Box (
+        BoxId int IDENTITY(1, 1) NOT NULL CONSTRAINT PK_Box PRIMARY KEY,
+        ShelfNo int NULL CONSTRAINT FK_Box_Shelf REFERENCES s.Shelf (ShelfNo),
+        Title nvarchar(30) COLLATE Latin1_General_CS_AS NULL,
+        Amount int NOT NULL)""",
+    """CREATE PROCEDURE s.uspStock AS
+    BEGIN
+        INSERT INTO s.Shelf (Label, Room) VALUES (N'north', -31), (N'south', -47);
+        INSERT INTO s.Box (ShelfNo, Title, Amount)
+            SELECT f.ShelfNo, f.Label, f.Room FROM s.Shelf AS f WHERE f.Room > 0 ORDER BY f.ShelfNo;
+        UPDATE s.Box SET Amount = 777 WHERE Amount > 555;
+        DELETE FROM s.Box WHERE Amount < -222;
+    END""",
+    # Referential actions: Plant is deleted from; Leaf is reached through Branch. Grade's key is updated.
+    "CREATE TABLE s.Plant (PlantId int NOT NULL PRIMARY KEY, Size int NOT NULL)",
+    """CREATE TABLE s.Branch (
+        BranchId int NOT NULL PRIMARY KEY,
+        PlantId int NOT NULL CONSTRAINT FK_Branch_Plant REFERENCES s.Plant (PlantId) ON DELETE CASCADE)""",
+    """CREATE TABLE s.Leaf (
+        LeafId int NOT NULL PRIMARY KEY,
+        BranchId int NULL CONSTRAINT FK_Leaf_Branch REFERENCES s.Branch (BranchId) ON DELETE SET NULL)""",
+    """CREATE TABLE s.Sign (
+        SignId int NOT NULL PRIMARY KEY,
+        PlantId int NULL CONSTRAINT FK_Sign_Plant REFERENCES s.Plant (PlantId) ON DELETE SET NULL)""",
+    "CREATE PROCEDURE s.uspPrune AS DELETE FROM s.Plant WHERE Size > 0",
+    "CREATE TABLE s.Grade (Code int NOT NULL PRIMARY KEY)",
+    """CREATE TABLE s.Pupil (
+        PupilId int NOT NULL PRIMARY KEY,
+        Code int NOT NULL CONSTRAINT FK_Pupil_Grade REFERENCES s.Grade (Code) ON UPDATE CASCADE)""",
+    "CREATE PROCEDURE s.uspRegrade AS UPDATE s.Grade SET Code = Code - 2147483647 WHERE Code > 0",
+    # Tables a description cannot carry faithfully, written or needed by a write; s.Quiet's check and trigger are disabled.
+    "CREATE TABLE s.Checked (Id int NOT NULL PRIMARY KEY, Qty int NOT NULL CONSTRAINT CK_Checked CHECK (Qty > -5))",
+    "CREATE PROCEDURE s.uspChecked AS UPDATE s.Checked SET Qty = 8",
+    "CREATE TABLE s.Versioned (Id int NOT NULL PRIMARY KEY, Qty int NOT NULL, Version rowversion NOT NULL)",
+    "CREATE PROCEDURE s.uspVersioned AS UPDATE s.Versioned SET Qty = 8",
+    "CREATE TABLE s.Filtered (Id int NOT NULL PRIMARY KEY, Qty int NOT NULL)",
+    "CREATE UNIQUE INDEX UX_Filtered ON s.Filtered (Qty) WHERE Qty > 100",
+    "CREATE PROCEDURE s.uspFiltered AS DELETE FROM s.Filtered WHERE Qty > 0",
+    "CREATE PROCEDURE s.uspComputed AS DELETE FROM s.Calc WHERE Qty > 0",
+    "CREATE TABLE s.Owner (Id int NOT NULL PRIMARY KEY, Qty int NOT NULL)",
+    """CREATE TABLE s.Owned (
+        Id int NOT NULL PRIMARY KEY,
+        OwnerId int NOT NULL REFERENCES s.Owner (Id) ON DELETE CASCADE,
+        Qty int NOT NULL CONSTRAINT CK_Owned CHECK (Qty > -5))""",
+    "CREATE PROCEDURE s.uspDropOwners AS DELETE FROM s.Owner WHERE Qty > 0",
+    "CREATE TABLE s.Root (Id int NOT NULL PRIMARY KEY, Qty int NOT NULL)",
+    "CREATE TABLE s.Middle (Id int NOT NULL PRIMARY KEY, RootId int NOT NULL REFERENCES s.Root (Id) ON DELETE CASCADE)",
+    """CREATE TABLE s.Tip (
+        Id int NOT NULL PRIMARY KEY,
+        MiddleId int NOT NULL REFERENCES s.Middle (Id) ON DELETE CASCADE,
+        Qty int NOT NULL CONSTRAINT CK_Tip CHECK (Qty > -5))""",
+    "CREATE PROCEDURE s.uspUproot AS DELETE FROM s.Root WHERE Qty > 0",
+    "CREATE TABLE s.Part (Id int NOT NULL PRIMARY KEY, CalcId int NOT NULL REFERENCES s.Calc (Id))",
+    "CREATE PROCEDURE s.uspAddPart AS INSERT INTO s.Part (Id, CalcId) SELECT -700001, MAX(c.Id) FROM s.Calc AS c",
+    """CREATE TABLE s.Quiet (
+        Id int NOT NULL PRIMARY KEY,
+        Code int NOT NULL CONSTRAINT UQ_Quiet UNIQUE,
+        Qty int NOT NULL CONSTRAINT CK_Quiet CHECK (Qty > -5))""",
+    "ALTER TABLE s.Quiet NOCHECK CONSTRAINT CK_Quiet",
+    "CREATE TRIGGER s.trQuiet ON s.Quiet AFTER INSERT, UPDATE AS SET NOCOUNT ON",
+    "DISABLE TRIGGER s.trQuiet ON s.Quiet",
+    """CREATE PROCEDURE s.uspQuiet AS
+    BEGIN
+        INSERT INTO s.Owner (Id, Qty) VALUES (-700001, 12);
+        UPDATE s.Quiet SET Qty = -9 WHERE Qty > 0;
+    END""",
+    # Errors: the original goes on after one unless XACT_ABORT is on or a TRY catches it.
+    "CREATE TABLE s.Tag (Id int NOT NULL PRIMARY KEY, Weight int NOT NULL)",
+    """CREATE PROCEDURE s.uspTwice AS
+    BEGIN
+        INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 1);
+        INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 2);
+        UPDATE s.Tag SET Weight = 44;
+        SELECT t.Id FROM s.Tag AS t;
+    END""",
+    """CREATE PROCEDURE s.uspOrphan AS
+    BEGIN
+        INSERT INTO s.Box (ShelfNo, Title, Amount) SELECT -700001, f.Label, 1 FROM s.Shelf AS f;
+        UPDATE s.Box SET Amount = 44;
+    END""",
+    """CREATE PROCEDURE s.uspTwiceAborts AS
+    BEGIN
+        SET XACT_ABORT ON;
+        UPDATE s.Tag SET Weight = 333 WHERE Weight > 0;
+        INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 1);
+        INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 2);
+        UPDATE s.Tag SET Weight = 44;
+    END""",
+    """CREATE PROCEDURE s.uspTwiceTried AS
+    BEGIN
+        BEGIN TRY
+            INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 1);
+            INSERT INTO s.Tag (Id, Weight) VALUES (-700001, 2);
+            UPDATE s.Tag SET Weight = 44;
+        END TRY
+        BEGIN CATCH
+            UPDATE s.Tag SET Weight = 333 WHERE Weight > 0;
+            THROW;
+        END CATCH
+    END""",
+    # Errors the original does not carry on from, and one it does; the generator leaves each of these as manual work.
+    """CREATE PROCEDURE s.uspThrows AS
+    BEGIN
+        UPDATE s.Tag SET Weight = 44 WHERE Weight > 0;
+        THROW 50000, N'stop', 1;
+    END""",
+    """CREATE PROCEDURE s.uspConverts AS
+    BEGIN
+        DECLARE @n int;
+        UPDATE s.Tag SET Weight = 44 WHERE Weight > 0;
+        SET @n = N'abc';
+    END""",
+    """CREATE PROCEDURE s.uspRaises AS
+    BEGIN
+        UPDATE s.Tag SET Weight = 44 WHERE Weight > 0;
+        RAISERROR(N'go on', 16, 1);
+        UPDATE s.Tag SET Weight = 55 WHERE Weight < 0;
+    END""",
+    # s.Shelf is only read, by the foreign key check of this write.
+    "CREATE PROCEDURE s.uspLoose AS INSERT INTO s.Box (ShelfNo, Title, Amount) VALUES (NULL, N'loose', 4)",
+    *UNREPRODUCED,
     # The extractor's read-only grants, as conftest's scratch database gives them.
     "CREATE USER [migration_extractor] FOR LOGIN [migration_extractor]",
     "GRANT VIEW DEFINITION TO [migration_extractor]",

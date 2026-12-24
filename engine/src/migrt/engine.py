@@ -22,7 +22,7 @@ import pathlib
 import uuid
 from typing import Sequence
 
-from .core import callgraph, checker, control_db, report, secrets
+from .core import callgraph, checker, control_db, report, secrets, writes
 from .core.differences import Catalogue
 from .core.catalog import CatalogReader, Snapshot, origin
 from .core.ir import FORMAT_VERSION, Artefact
@@ -39,7 +39,7 @@ from .sources.sqlserver.extractor import (ExtractorPermissionError, SettingsRequ
                                           UnknownLanguage, UnsupportedServer)
 from .sources.sqlserver.folders import DuplicateCreate, FolderExtractionError
 from .sources.sqlserver.shapes import SandboxUnavailable
-from .targets.pyspark import differences as target_differences, generator, global_temp, project
+from .targets.pyspark import descriptions, differences as target_differences, generator, global_temp, project
 from .targets.pyspark import types as target_types
 from .targets.pyspark.layer1 import Layer1Result
 from .targets.pyspark import names as target_names
@@ -293,9 +293,10 @@ def preview_run(engagement: Engagement, source: SqlServerSource | None, artefact
             "links": json.dumps(built.file.links), "layer1": json.dumps(built.layer1.to_json()),
             "status": report.NOT_RECONCILED,
         })
+    described = _descriptions(snapshot, [u.artefact for u in units], target_names.Names(adjusted, parts))
     written = project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
                             semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY, units=units,
-                            error_mapping=source_errors.load())
+                            error_mapping=source_errors.load(), table_descriptions=described.text)
 
     server = next(o for o in snapshot.objects if o.kind == "server")
     findings = extraction_findings(snapshot)
@@ -304,6 +305,9 @@ def preview_run(engagement: Engagement, source: SqlServerSource | None, artefact
                     for name, check in sorted(findings["dependency_cross_check"]["databases"].items())
                     if check["status"] == "skipped"]
     degradations += _extraction_degradations(findings)
+    degradations += [{"kind": "reduced coverage", "where": table,
+                      "text": f"Not described in {descriptions.PATH}, so a write that needs it fails: {why}."}
+                     for table, why in sorted(described.left_out.items())]
     degradations.append({"kind": "assumption", "where": "settings.json", "text": findings["login_language"]["assumption"]})
     finished = _now()
     data = report.preview_report(
@@ -366,7 +370,7 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
     blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those without parameters
-    that write no table and call no procedure: the others are "Not reconciled"."""
+    that call no procedure and write only tables the delivered project can describe: the others are "Not reconciled"."""
     dsn = _control(engagement)
     snapshot = extract(engagement, source, folders, settings, sandbox)
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
@@ -420,26 +424,36 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     if built.ir.artefact_type not in ("view", "procedure"):
         raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
     procedure = built.ir.artefact_type == "procedure"
+    described = _descriptions(snapshot, [built.ir], adjusted)
     project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
                   semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
-                  units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load())
+                  units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load(),
+                  table_descriptions=described.text)
 
     tables = source_reconciliation.slice_of(snapshot, identity)
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
-                             source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure)
+                             source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
+                             carries_on=_carries_on(built.ir) if procedure else frozenset())
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
     if procedure:           # the generator fills what foreign keys reach; the target runs over what is read or written
-        used = source_reconciliation.tables_used(snapshot, identity)
+        used = source_reconciliation.tables_used(snapshot, identity)        # or what a write's checks read
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     try:
         if procedure and (snapshot.get(identity).fact("parameters").value or any(
-                n.kind == "call_procedure" or (n.kind in checker.WRITE_KINDS and n.attrs.get("target_kind") == "table")
-                for n in built.ir.nodes())):
-            raise NotBuilt("Reconciliation of a procedure that writes a table, calls a procedure or has parameters is "
-                           "not built yet.", source_reconciliation.WIDER_RECONCILIATION)
+                n.kind == "call_procedure" for n in built.ir.nodes())):
+            raise NotBuilt("Reconciliation of a procedure that calls a procedure or has parameters is not built yet.",
+                           source_reconciliation.WIDER_RECONCILIATION)
+        if procedure and described.not_reproduced:
+            raise NotBuilt("Neither sandbox reproduces what SQL Server does with a table this procedure's writes need: "
+                           + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_reproduced.items())) + ".",
+                           target_reconciliation.TABLE_BEHAVIOURS)
+        if procedure and described.not_carried:
+            raise NotBuilt("The delivered project cannot describe a table this procedure's writes need: "
+                           + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_carried.items())) + ".",
+                           target_reconciliation.TABLE_DESCRIPTIONS)
         target_tables, cannot = target_reconciliation.target_tables(ran_over, adjusted), None
     except NotBuilt as refused:
         target_tables, cannot = [], refused
@@ -460,6 +474,27 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(verdict.to_json() + "\n", encoding="utf-8", newline="\n")
     return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds, snapshot.id)
+
+
+def _descriptions(snapshot: Snapshot, artefacts: list[Artefact], adjusted: target_names.Names
+                  ) -> descriptions.Described:
+    """The descriptions of the tables these artefacts' writes need."""
+    made = [w for artefact in artefacts for w in writes.writes(artefact)]
+    return descriptions.describe(snapshot, made, lambda t: source_reconciliation.table_of(snapshot, t), adjusted)
+
+
+def _carries_on(artefact: Artefact) -> frozenset[int]:
+    """The errors after which a procedure carries on where its conversion stops (ADR 0004): none where it handles errors,
+    else those that end only their statement, and its own RAISERROR's."""
+    nodes = list(artefact.nodes())
+    if any(n.kind in ("try_catch", "last_statement_error")
+           or (n.kind == "set_abort_on_error" and n.attrs["value"]) for n in nodes):
+        return frozenset()
+    # 50000 is RAISERROR's, which ends its statement, and also what a THROW may give, which ends the batch: the number
+    # alone cannot tell them apart, so only the procedure's own RAISERROR counts it.
+    own = {source_errors.USER_NUMBERS_FROM}
+    raises = any(n.kind == "raise_error" and n.attrs["form"] == "raiserror" for n in nodes)
+    return frozenset(source_errors.statement_numbers() - own | (own if raises else set()))
 
 
 def _extraction_degradations(findings: dict) -> list[dict]:
