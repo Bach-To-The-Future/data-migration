@@ -710,3 +710,40 @@ def test_criterion_5_everything_run_follows_cycles_and_holds_itself_only_through
     from migrt.core import run_plan
 
     assert run_plan.everything_run(start, lambda identity: graph[identity]) == frozenset(expected)
+
+
+def runs(folder, *statements):
+    """`run_plan.runs_directly` on a tiny catalog, with the dependencies given as lowering would give them."""
+    from migrt.core import run_plan
+    from migrt.core.catalog import CatalogReader
+    from migrt.sources.sqlserver import names
+
+    snapshot, _ = tiny(folder, *statements)
+    reader = CatalogReader(snapshot, names.resolve)
+    return lambda identity, *dependencies: run_plan.runs_directly(
+        reader, f"Db.dbo.{identity}", [f"Db.dbo.{d}" for d in dependencies])
+
+
+def test_an_alias_a_later_statement_reuses_does_not_move_the_write(tmp_path):
+    found = runs(
+        tmp_path, TABLE.format("written"), TABLE.format("read_only"), TABLE.format("aimed"),
+        TRIGGER.format("tr_written", "written", "AFTER UPDATE", "RETURN;"),
+        TRIGGER.format("tr_read_only", "read_only", "AFTER UPDATE", "RETURN;"),
+        TRIGGER.format("tr_aimed", "aimed", "AFTER DELETE", "RETURN;"),
+        PROCEDURE.format("p", "UPDATE w SET a = 1 FROM dbo.written AS w "
+                              "WHERE EXISTS (SELECT 1 FROM dbo.read_only AS w WHERE w.a = 1); "
+                              "SELECT w.id FROM dbo.read_only AS w; "
+                              "DELETE w FROM dbo.read_only AS r INNER JOIN dbo.aimed AS w ON w.id = r.id;"))
+
+    assert found("p") == {"Db.dbo.tr_written", "Db.dbo.tr_aimed"}
+
+
+def test_a_triggers_own_table_is_not_read_unless_its_text_reads_it(tmp_path):
+    found = runs(
+        tmp_path, TABLE.format("t"), "CREATE VIEW dbo.unread AS SELECT id, a AS b FROM dbo.t",
+        "CREATE VIEW dbo.read_back AS SELECT id, a AS b FROM dbo.t",
+        TRIGGER.format("tr_unread", "unread", "INSTEAD OF INSERT", "RETURN;"),
+        TRIGGER.format("tr_read_back", "read_back", "INSTEAD OF INSERT", "SELECT id FROM dbo.read_back;"))
+
+    assert found("tr_unread", "unread") == set()
+    assert found("tr_read_back", "read_back") == {"Db.dbo.read_back"}

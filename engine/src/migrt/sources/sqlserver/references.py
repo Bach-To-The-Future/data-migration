@@ -64,6 +64,22 @@ def _key(fragment) -> tuple[int, int]:
     return int(fragment.StartOffset), int(fragment.FragmentLength)
 
 
+def _aliases(from_clause) -> dict[str, tuple[int, int]]:
+    """The table names a statement's FROM clause gives an alias, by the alias folded: not those of its subqueries."""
+    found = {}
+    pending = [] if from_clause is None else list(from_clause.TableReferences)
+    while pending:
+        ref = pending.pop()
+        kind = _name(ref)
+        if kind in ("QualifiedJoin", "UnqualifiedJoin"):
+            pending += [ref.FirstTableReference, ref.SecondTableReference]
+        elif kind == "JoinParenthesisTableReference":
+            pending.append(ref.Join)
+        elif kind == "NamedTableReference" and ref.Alias is not None and ref.SchemaObject is not None:
+            found[str(ref.Alias.Value).casefold()] = _key(ref.SchemaObject)
+    return found
+
+
 def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Found]:
     """The references in one parsed module. `system_types` are the server's built-in type
     names and `schemas` the database's schema names, both folded to lower case."""
@@ -75,8 +91,7 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
     in_from: set[tuple[int, int]] = set()     # names of table-valued function calls in FROM
     external: list[Found] = []
     in_trigger = False
-    targets: list = []                        # what each data-modification statement changes, as written
-    aliased: dict[str, tuple[int, int]] = {}  # alias, folded -> the table name it stands for
+    targets: list = []                        # what each data-modification statement changes, and its FROM clause
 
     def visit(f) -> None:
         nonlocal in_trigger
@@ -107,13 +122,11 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
             alias = getattr(f, "Alias", None)
             if alias is not None:
                 local.add(str(alias.Value).casefold())
-                if kind == "NamedTableReference" and f.SchemaObject is not None:
-                    aliased[str(alias.Value).casefold()] = _key(f.SchemaObject)
         if kind in ("InsertSpecification", "UpdateSpecification", "DeleteSpecification", "MergeSpecification"):
             if f.Target is not None and _name(f.Target) == "NamedTableReference":
-                targets.append(f.Target.SchemaObject)
+                targets.append((f.Target.SchemaObject, getattr(f, "FromClause", None)))
         if kind == "TruncateTableStatement" and f.TableName is not None:
-            targets.append(f.TableName)
+            targets.append((f.TableName, None))
         if kind == "FunctionCall" and f.CallTarget is not None and _name(f.CallTarget) == "MultiPartIdentifierCallTarget":
             calls.append(f)
         if kind == "OpenQueryTableReference":
@@ -126,11 +139,9 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
 
     walk(parsed.tree, visit)
     writes = set()
-    for target in targets:
-        if target.SchemaIdentifier is None and str(target.BaseIdentifier.Value).casefold() in aliased:
-            writes.add(aliased[str(target.BaseIdentifier.Value).casefold()])
-        else:
-            writes.add(_key(target))
+    for target, from_clause in targets:
+        alias = "" if target.SchemaIdentifier is not None else str(target.BaseIdentifier.Value).casefold()
+        writes.add(_aliases(from_clause).get(alias, _key(target)))
 
     found: list[Found] = []
     for f in names:
