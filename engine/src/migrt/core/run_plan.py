@@ -14,10 +14,14 @@ CALLED_KINDS = frozenset({"view", "scalar_function", "inline_function", "table_f
 
 def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[str]) -> frozenset[str]:
     """What `identity` itself runs. `dependencies` is its `Artefact.dependencies`."""
-    found = {d for d in dependencies if reader.snapshot.has(d) and reader.kind_of(d) in CALLED_KINDS}
-    written = set()
-    if reader.has_fact(identity, "references"):
-        written = {r["resolved"] for r in reader.value(identity, "references") if r["write"] and r["resolved"]}
+    references = reader.value(identity, "references") if reader.has_fact(identity, "references") else []
+    called = set(dependencies)
+    if reader.kind_of(identity) == "trigger":       # lowering lists a trigger's own table, which its text may never read
+        table = reader.value(identity, "table")
+        if not any(r["resolved"] == table for r in references):
+            called.discard(table)
+    found = {d for d in called if reader.snapshot.has(d) and reader.kind_of(d) in CALLED_KINDS}
+    written = {r["resolved"] for r in references if r["write"] and r["resolved"]}
     if written:
         also: dict[str, set[str]] = {}          # table -> the tables a foreign key action writes when it is written
         for obj in reader.snapshot.objects:
