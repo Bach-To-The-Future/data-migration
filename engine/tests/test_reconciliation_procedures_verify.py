@@ -133,14 +133,14 @@ def test_the_errors_after_the_first_and_an_errors_state_are_named_as_not_checked
 class FailingOnEmpty:
     """A side that raises error `number` on empty tables only, and gives its result sets on every other input."""
 
-    def __init__(self, wrapped, number):
-        self.wrapped, self.number = wrapped, number
+    def __init__(self, wrapped, number, severity=16):
+        self.wrapped, self.number, self.severity = wrapped, number, severity
         self.where, self.environment, self.accept = wrapped.where, wrapped.environment, getattr(wrapped, "accept", None)
 
     def observe(self, test_input):
         if rows_of(test_input):
             return self.wrapped.observe(test_input)
-        return Observation(error=Failure(self.number, 16, 1, f"raised on empty tables: {self.number}"))
+        return Observation(error=Failure(self.number, self.severity, 1, f"raised on empty tables: {self.number}"))
 
     def close(self):
         self.wrapped.close()
@@ -162,6 +162,12 @@ def test_c5_an_error_on_empty_tables_that_the_original_does_not_raise_fails_the_
     v = run(source, FailingOnEmpty(TargetSets([FIRST]), generated), procedure=True)
     assert statuses(v)[:2] == ["passed", "failed"] and v.outcome == verdict.FAILED, v.to_json()
     assert v.evidence is not None and v.evidence["layer"] == 2
+
+
+def test_c5_an_error_on_empty_tables_of_another_severity_fails_the_static_check():
+    v = run(FailingOnEmpty(SourceSets([FIRST]), 515), FailingOnEmpty(TargetSets([FIRST]), 515, severity=14),
+            procedure=True)
+    assert statuses(v)[:2] == ["passed", "failed"] and v.outcome == verdict.FAILED, v.to_json()
 
 
 CARRIED_ON = "after an error the original carried on from"

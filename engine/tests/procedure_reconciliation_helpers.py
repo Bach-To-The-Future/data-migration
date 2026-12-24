@@ -281,6 +281,23 @@ BATCHES = [
         RAISERROR(N'go on', 16, 1);
         UPDATE s.Tag SET Weight = 55 WHERE Weight < 0;
     END""",
+    # A RAISERROR beside a THROW: the number 50000 says which raised the error only where the THROW gives another one.
+    """CREATE PROCEDURE s.uspRaisesThrows AS
+    BEGIN
+        UPDATE s.Tag SET Weight = 44 WHERE Weight > 0;
+        RAISERROR(N'go on', 16, 1);
+        THROW 50000, N'stop', 1;
+    END""",
+    """CREATE PROCEDURE s.uspRaisesThrowsOwn AS
+    BEGIN
+        RAISERROR(N'go on', 16, 1);
+        THROW 51000, N'stop', 1;
+    END""",
+    # A disabled foreign key is not enforced, so no write of s.Grade reaches this table.
+    """CREATE TABLE s.Former (
+        FormerId int NOT NULL PRIMARY KEY,
+        Code int NOT NULL CONSTRAINT FK_Former_Grade REFERENCES s.Grade (Code) ON UPDATE CASCADE)""",
+    "ALTER TABLE s.Former NOCHECK CONSTRAINT FK_Former_Grade",
     # s.Shelf is only read, by the foreign key check of this write.
     "CREATE PROCEDURE s.uspLoose AS INSERT INTO s.Box (ShelfNo, Title, Amount) VALUES (NULL, N'loose', 4)",
     *UNREPRODUCED,

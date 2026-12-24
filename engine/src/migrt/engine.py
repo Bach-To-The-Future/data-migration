@@ -434,7 +434,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
-                             carries_on=_carries_on(built.ir) if procedure else frozenset())
+                             carries_on=source_errors.carries_on(built.ir) if procedure else frozenset(),
+                             unchecked=_unchecked_of_writes(built.ir) if procedure else ())
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
@@ -447,7 +448,7 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
             raise NotBuilt("Reconciliation of a procedure that calls a procedure or has parameters is not built yet.",
                            source_reconciliation.WIDER_RECONCILIATION)
         if procedure and described.not_reproduced:
-            raise NotBuilt("Neither sandbox reproduces what SQL Server does with a table this procedure's writes need: "
+            raise NotBuilt("Neither sandbox reproduces what the source does with a table this procedure's writes need: "
                            + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_reproduced.items())) + ".",
                            target_reconciliation.TABLE_BEHAVIOURS)
         if procedure and described.not_carried:
@@ -480,21 +481,19 @@ def _descriptions(snapshot: Snapshot, artefacts: list[Artefact], adjusted: targe
                   ) -> descriptions.Described:
     """The descriptions of the tables these artefacts' writes need."""
     made = [w for artefact in artefacts for w in writes.writes(artefact)]
-    return descriptions.describe(snapshot, made, lambda t: source_reconciliation.table_of(snapshot, t), adjusted)
+    return descriptions.describe(snapshot, made, lambda t: source_reconciliation.table_of(snapshot, t), adjusted,
+                                 descriptions.SourceTables(source_reconciliation.behaviours_of,
+                                                           source_reconciliation.columns_not_described))
 
 
-def _carries_on(artefact: Artefact) -> frozenset[int]:
-    """The errors after which a procedure carries on where its conversion stops (ADR 0004): none where it handles errors,
-    else those that end only their statement, and its own RAISERROR's."""
-    nodes = list(artefact.nodes())
-    if any(n.kind in ("try_catch", "last_statement_error")
-           or (n.kind == "set_abort_on_error" and n.attrs["value"]) for n in nodes):
-        return frozenset()
-    # 50000 is RAISERROR's, which ends its statement, and also what a THROW may give, which ends the batch: the number
-    # alone cannot tell them apart, so only the procedure's own RAISERROR counts it.
-    own = {source_errors.USER_NUMBERS_FROM}
-    raises = any(n.kind == "raise_error" and n.attrs["form"] == "raiserror" for n in nodes)
-    return frozenset(source_errors.statement_numbers() - own | (own if raises else set()))
+def _unchecked_of_writes(artefact: Artefact) -> tuple[dict, ...]:
+    """What no layer checks yet about a procedure that writes a table."""
+    if not writes.writes(artefact):
+        return ()
+    return ({"text": "No input is generated to make a write break a constraint, so the errors the original raises for one "
+                     "are reached only by chance.", "waits_for": list(layers.GENERATOR_WAITS_FOR)},
+            {"text": "The identity counters a run leaves are not compared, only the values in the rows it leaves.",
+             "waits_for": ["#54"]})
 
 
 def _extraction_degradations(findings: dict) -> list[dict]:

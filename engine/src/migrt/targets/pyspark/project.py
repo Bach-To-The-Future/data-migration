@@ -4,7 +4,8 @@ need to run the generated code, laid out as `generated/<Database>/<schema>/<kind
 package in every folder so that a callee is imported as a module.
 
 Carried with the code:
-- `generated/table_descriptions.py`: the descriptions of the written tables, for session state (`descriptions`);
+- `generated/table_descriptions.py`: the descriptions of the tables written and of those the writes read, for session
+  state (`descriptions`);
 - `manifest.json`: one entry point per artefact, saying how to invoke it and read its results;
 - `settings.json`: the semantic settings, fixed and fingerprinted because they are part of what was verified; the
   runtime identity values; and the named settings that stand for marked secrets, to be filled in at deployment,

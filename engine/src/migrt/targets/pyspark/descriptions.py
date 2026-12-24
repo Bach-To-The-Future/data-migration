@@ -19,9 +19,6 @@ from . import types
 from .names import Names
 
 PATH = "generated/table_descriptions.py"
-# The catalog's `table_behaviour` values, in words.
-BEHAVIOURS = {"system_versioned": "system versioning", "ignore_duplicate_keys": "a key or unique index that ignores "
-                                                                                "duplicate keys (IGNORE_DUP_KEY)"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -29,12 +26,19 @@ class Described:
     specs: tuple[migrt_spark.TableSpec, ...]
     left_out: dict[str, str]        # identity -> why a table the writes need is not described
     not_carried: dict[str, str]     # identity -> what of it a description does not carry yet
-    not_reproduced: dict[str, str]  # identity -> what SQL Server does with it that neither sandbox does
+    not_reproduced: dict[str, str]  # identity -> what the source does with it that neither sandbox does
     text: str                       # the module's source
 
 
 def _fact(obj: CatalogObject, name: str):
     return obj.fact(name).value if obj.has_fact(name) else None
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceTables:
+    """What the source's half says of a table, in its own words."""
+    behaviours: Callable[[CatalogObject], list[str]]        # what it does with the table that neither sandbox does
+    columns_not_described: Callable[[CatalogObject], list[str]]     # kinds of column of its own
 
 
 def _not_carried(obj: CatalogObject, triggered: set[str]) -> list[str]:
@@ -43,7 +47,6 @@ def _not_carried(obj: CatalogObject, triggered: set[str]) -> list[str]:
              (obj.identity in triggered, "an enabled trigger"),
              (any(c.get("default") for c in columns), "a column default"),
              (any(c.get("computed") for c in columns), "a computed column"),
-             (any(c.get("system_type") in ("timestamp", "rowversion") for c in columns), "a rowversion column"),
              (any(i["enabled"] and i["filter"] for i in _fact(obj, "unique_indexes") or []), "a filtered unique index")]
     return [what for there, what in found if there]
 
@@ -89,7 +92,7 @@ def _render(specs: list[migrt_spark.TableSpec], left_out: dict[str, str]) -> str
 
 
 def describe(snapshot: Snapshot, made: list[writes.Write], table_of: Callable[[str], inputs.TableSpec],
-             names: Names) -> Described:
+             names: Names, source: SourceTables) -> Described:
     """`table_of` gives a table's columns in vocabulary types, as the source's half reads them."""
     needs, children = writes.needed(snapshot, made)
     triggered = {o.fact("table").value for o in snapshot.objects
@@ -103,13 +106,13 @@ def describe(snapshot: Snapshot, made: list[writes.Write], table_of: Callable[[s
             left_out[identity] = "it is not a table of the extraction"
             continue
         obj = snapshot.get(identity)
-        found = _not_carried(obj, triggered)
+        found = _not_carried(obj, triggered) + source.columns_not_described(obj)
         if found:
             not_carried[identity] = ", ".join(found)
         tables[identity] = table_of(identity)
-        behaviour = _fact(obj, "table_behaviour")
+        behaviour = source.behaviours(obj)
         if behaviour:
-            not_reproduced[identity] = " and ".join(BEHAVIOURS[b] for b in behaviour)
+            not_reproduced[identity] = " and ".join(behaviour)
         why = [f"a description does not carry {not_carried[identity]} yet"] if found else []
         if behaviour:
             why.append(f"neither sandbox reproduces {not_reproduced[identity]}")

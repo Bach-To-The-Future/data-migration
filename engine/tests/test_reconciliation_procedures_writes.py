@@ -98,6 +98,14 @@ def test_c1_a_procedure_that_inserts_updates_and_deletes_passes_every_layer_that
     assert {t.identity for t in result.target_tables} == names("Shelf", "Box")
 
 
+def test_c1_a_verdict_of_writes_names_what_is_not_checked_about_them(reconciled):
+    notes = {tuple(n.get("waits_for", ())): [] for n in reconciled("uspStock")[0].verdict.notes}
+    for n in reconciled("uspStock")[0].verdict.notes:
+        notes[tuple(n.get("waits_for", ()))].append(n["text"])
+    assert any("break a constraint" in text for text in notes.get(("#53",), [])), notes
+    assert any("identity counters" in text for text in notes.get(("#54",), [])), notes
+
+
 def test_c1_the_verdict_run_again_is_identical(reconciled, engagement, tmp_path):
     from migrt import engine
 
@@ -359,6 +367,8 @@ def test_c5_in_the_other_procedures_the_after_state_is_compared_after_an_error_t
     ("uspTwice", {515, 547, 2601, 2627, 8115, 8134}, {207, 208, 241, 245, 8102, 8114}),
     ("uspRaises", {2627, 50000}, {208, 245}),
     ("uspThrows", {2627}, {208, 245, 50000}),       # 50000 comes from its THROW, which ends the batch
+    ("uspRaisesThrows", {2627}, {50000}),           # either may give 50000, so what the run left is compared
+    ("uspRaisesThrowsOwn", {50000}, {245}),         # the THROW gives 51000: 50000 is the RAISERROR's
 ])
 def test_c5_the_engine_works_out_the_errors_the_original_carries_on_from(reconciled, procedure, carried_on, ended):
     _, subject = reconciled(procedure)
