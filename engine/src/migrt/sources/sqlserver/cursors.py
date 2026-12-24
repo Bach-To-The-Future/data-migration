@@ -57,7 +57,8 @@ class Cursors(Transactions):
             plan, found = self.select_statement(definition.Select)
             outputs = list(found)
         except Opaque as opaque:           # the cursor is still a cursor; its query is manual work
-            plan, outputs = self.opaque(definition.Select, opaque.reason), self.written_columns(definition.Select)
+            plan = self.opaque(definition.Select, opaque.reason, unlowered=opaque.unlowered)
+            outputs = self.written_columns(definition.Select)
         if scope == "database_default":
             self.assumptions.add(DEFAULT_ASSUMPTION)
         columns = None if outputs is None else [{"name": n, "type": t.to_json() if t is not None else None}

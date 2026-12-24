@@ -123,7 +123,7 @@ class Procedural(Queries):
                 return [self.schema_change(s)]
             raise Opaque(s, f"{kind} is not lowered yet: it is kept as written")
         except Opaque as opaque:
-            return [self.opaque_statement(s, opaque.reason)]
+            return [self.opaque_statement(s, opaque.reason, opaque.unlowered)]
 
     def schema_change(self, s) -> Node:
         """A statement that creates, alters or drops a permanent object: recorded, and manual work."""
@@ -140,10 +140,10 @@ class Procedural(Queries):
         walk(statement, visit)
         return bool(found)
 
-    def opaque_statement(self, s, reason: str) -> Node:
+    def opaque_statement(self, s, reason: str, unlowered: str | None = None) -> Node:
         """A statement kept as written: a scope barrier unless it can change nothing but what it names."""
         barrier = type_name(s) not in NAMED_ONLY
-        node = self.opaque(s, reason, barrier=barrier)
+        node = self.opaque(s, reason, barrier=barrier, unlowered=unlowered)
         node.attrs["touches"] = self.touches(s)
         return node
 
@@ -181,7 +181,7 @@ class Procedural(Queries):
         try:
             return as_role(self.predicate(predicate), "condition")
         except Opaque as opaque:
-            return self.opaque(predicate, opaque.reason, "condition")
+            return self.opaque(predicate, opaque.reason, "condition", unlowered=opaque.unlowered)
 
     def s_IfStatement(self, s) -> list[Node]:
         condition = self.condition(s.Predicate)
@@ -232,7 +232,7 @@ class Procedural(Queries):
         try:
             return self.expression(fragment)
         except Opaque as opaque:
-            return self.opaque(fragment, opaque.reason)
+            return self.opaque(fragment, opaque.reason, unlowered=opaque.unlowered)
 
     def store(self, node: Node, target: VType) -> Node:
         """The value as it is once stored in something of type `target` (a variable, a column, a returned value):
@@ -293,7 +293,7 @@ class Procedural(Queries):
                 value = self.arithmetic(s, BINARY_NAMES[op], current, value)
             value = self.store(value, t)
         except Opaque as opaque:
-            value = self.opaque(s.Expression, opaque.reason)
+            value = self.opaque(s.Expression, opaque.reason, unlowered=opaque.unlowered)
         return [Node("assign", self.span(s), None, {"variable": declared}, [as_role(value, "argument")])]
 
     def s_DeclareTableVariableStatement(self, s) -> list[Node]:
@@ -942,7 +942,7 @@ class Procedural(Queries):
                 text = self.concatenate(entity, text, piece)
             return text
         except Opaque as opaque:
-            return self.opaque(entity, opaque.reason)
+            return self.opaque(entity, opaque.reason, unlowered=opaque.unlowered)
 
     def s_PredicateSetStatement(self, s) -> list[Node]:
         options = str(s.Options).split(",")

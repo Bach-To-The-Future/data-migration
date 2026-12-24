@@ -96,6 +96,8 @@ def _family_of(t) -> tuple:
 def plan_columns(node: Node) -> list[str] | None:
     """The names of the columns a query plan returns, from its select block (the left query of a set operation)."""
     while node.kind not in ("project", "aggregate"):
+        if node.kind == "to_json":
+            return [node.attrs["output_name"]]
         if node.kind in ("union", "intersect", "except"):
             node = node.child("left")
         elif node.children_with("input"):
@@ -403,8 +405,9 @@ def check(artefact: Artefact, columns_of: Callable[[str], set[str]]) -> list[Fin
     # repeats names) may repeat a column name; a view, a derived table or a named query may not.
     repeating = set()
     for node in artefact.nodes():
-        if node.kind in ("emit_result_set", "assign_from_rows", "exists", "insert_rows"):
-            found = node.children_with("source" if node.kind == "insert_rows" else "query")
+        if node.kind in ("emit_result_set", "assign_from_rows", "exists", "insert_rows", "to_json"):
+            # (FOR JSON writes a repeated name as a repeated key, or under its own table)
+            found = node.children_with({"insert_rows": "source", "to_json": "input"}.get(node.kind, "query"))
             if not found:
                 continue
             plan = found[0]
