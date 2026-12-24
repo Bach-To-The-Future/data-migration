@@ -28,6 +28,7 @@ from .core.catalog import CatalogReader, Snapshot, origin
 from .core.ir import FORMAT_VERSION, Artefact
 from .core import vocabulary
 from .core.testing import layers
+from .core.testing.inputs import CatalogSlice
 from .core.testing.layers import NotBuilt
 from .core.testing import verdict as verdict_definition
 from .core.testing.verdict import Verdict
@@ -364,7 +365,8 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
-    blind, from the catalog alone. Views are reconciled so far."""
+    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those without parameters
+    that write no table and call no procedure: the others are "Not reconciled"."""
     dsn = _control(engagement)
     snapshot = extract(engagement, source, folders, settings, sandbox)
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
@@ -409,12 +411,15 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     differences = _differences()
     parts = {identity: value[:3] for identity, value in _name_parts(snapshot).items()}
     adjusted = target_names.Names(control_db.name_adjustments(dsn), parts)
-    project_kinds = _project_kinds(snapshot, [artefact])
+    [resolved] = _project_kinds(snapshot, [artefact])
+    # A callee belongs to the project, so that a call to it is generated and not manual work.
+    project_kinds = _project_kinds(snapshot, [resolved, *source_reconciliation.callees_of(snapshot, resolved)])
     built = _generate_artefact(snapshot, artefact, differences, adjusted, project_kinds,
                                closing_calls(snapshot, project_kinds))
     identity = built.ir.identity
-    if built.ir.artefact_type != "view":
-        raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views are reconciled so far")
+    if built.ir.artefact_type not in ("view", "procedure"):
+        raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
+    procedure = built.ir.artefact_type == "procedure"
     project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
                   semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
                   units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load())
@@ -422,11 +427,20 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     tables = source_reconciliation.slice_of(snapshot, identity)
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
-                             source_reconciliation.shape_of(snapshot, identity), tables)
+                             source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure)
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
+    ran_over = tables
+    if procedure:           # the generator fills what foreign keys reach; the target runs over what is read or written
+        used = source_reconciliation.tables_used(snapshot, identity)
+        ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     try:
-        target_tables, cannot = target_reconciliation.target_tables(tables, adjusted), None
+        if procedure and (snapshot.get(identity).fact("parameters").value or any(
+                n.kind == "call_procedure" or (n.kind in ("insert_rows", "update_rows", "delete_rows")
+                                               and n.attrs.get("target_kind") == "table") for n in built.ir.nodes())):
+            raise NotBuilt("Reconciliation of a procedure that writes a table, calls a procedure or has parameters is "
+                           "not built yet.", source_reconciliation.WIDER_RECONCILIATION)
+        target_tables, cannot = target_reconciliation.target_tables(ran_over, adjusted), None
     except NotBuilt as refused:
         target_tables, cannot = [], refused
 

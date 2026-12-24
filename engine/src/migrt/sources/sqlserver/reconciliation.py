@@ -1,20 +1,25 @@
 """The SQL Server source's runner for reconciliation (spec "Reconciliation", Running both sides; "The testing module": each
 source supplies runners that execute the original in the sandbox and return an observation, and compare nothing).
 
-**The catalog slice.** The tables an artefact reads, worked out by the parser's references (through the views and
-functions it reads), closed over foreign keys, each column with its vocabulary type from the source half of the type
+**The catalog slice.** The tables an artefact reads or writes, worked out by the parser's references (through the views
+and functions it reads and the procedures it calls), closed over foreign keys, each column with its vocabulary type from the source half of the type
 mapping, and its keys, foreign keys and enabled check constraints. Nothing in it comes from generated code.
 
 **Its own scratch database** for each verification, on the sandbox SQL Server, with the client database's collation and
 compatibility level, built from the catalog alone: schemas, the user types the tables use, the tables with their primary
-keys, unique constraints and indexes, check constraints and foreign keys, and the originals of the artefact and of every
-view and function it reads. A database snapshot is taken once it is built, and the database is reverted to it before each
+keys, unique constraints and indexes, check constraints and foreign keys, the database's sequences, and the originals of
+the artefact and of every view, function, synonym and procedure it uses. Triggers are not recreated yet. A database snapshot is taken once it is built, and the database is reverted to it before each
 input; both are dropped when the runner is closed. An artefact that reads anything outside the extraction, or whose
 tables cannot all be recreated, is not reconcilable locally: nothing is stubbed (ADR 0014).
 
+**A procedure** is run by `EXEC`, and observed with every result set, its return value, its messages and errors, and the
+after-state of the tables it reads or writes.
+
 **The client** is SqlClient with errors delivered as messages, so an error ends nothing SQL Server would not end. Every
-observed statement is counted again by Extended Events (`sql_statement_completed`, filtered to the runner's session): the
-client must have read as many rows as the server says each statement returned, or the testing module has a defect.
+observed statement is counted again by Extended Events (`sql_statement_completed`, and `sp_statement_completed` for the
+statements inside a module, filtered to the runner's session): the client must have read as many rows as the server says
+each statement returned, or the testing module has a defect. A procedure's statements that send the client no rows are
+told from their text and take no part; a statement that failed is not counted, so each error excuses one result set.
 """
 from __future__ import annotations
 
@@ -29,12 +34,14 @@ from ...core.ir import VType
 from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, TableSpec, TestInput
 from ...core.testing.layers import ClientDisagrees, NotBuilt, NotReconcilableLocally
 from ...core.testing.observation import Column, Failure, Observation, ResultSet
-from . import shape_export, shapes, types
+from . import parser, shape_export, shapes, types
 from .connection import Connection, SqlServerError
 
 SCRATCH_PREFIX = "migrt_reconcile_"
 SOURCE = "sqlserver"
-MODULE_KINDS = ("view", "scalar_function", "inline_function", "table_function")
+MODULE_KINDS = ("view", "scalar_function", "inline_function", "table_function", "procedure")
+# The statements of the runner's own batches, which Extended Events also counts: each names one of these.
+OWN, RETURNED, END = "__migrt_", "__migrt_return", "SELECT 0 AS [__migrt_end]"
 # What builds reconciliation of objects other than tables, views and functions.
 WIDER_RECONCILIATION = ("#52",)
 EVENTS_TIMEOUT_SECONDS = 15.0
@@ -51,6 +58,7 @@ class _Closure:
     modules: list[str] = dataclasses.field(default_factory=list)
     problems: list[str] = dataclasses.field(default_factory=list)       # outside the extraction: never stubbed
     unbuilt: list[str] = dataclasses.field(default_factory=list)        # what reconciliation does not recreate yet
+    used: set[str] = dataclasses.field(default_factory=set)     # tables read or written, not only reached by a foreign key
 
 
 def _closure(snapshot: Snapshot, identity: str) -> _Closure:
@@ -67,16 +75,23 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
             if not (obj.has_fact("extractable") and obj.fact("extractable").value):
                 found.problems.append(f"{current} has no readable source text, so it cannot be recreated")
                 continue
+            if obj.has_fact("references_unavailable") and obj.fact("references_unavailable").value:
+                found.problems.append(f"what {current} reads and writes is not known: "
+                                      f"{obj.fact('references_unavailable').value}")
             for ref in obj.fact("references").value if obj.has_fact("references") else []:
                 if ref.get("namespace") not in (None, "object"):
                     continue
                 target = ref.get("resolved")
+                if ref.get("via") and snapshot.has(ref["via"]):
+                    found.modules.append(ref["via"])                    # the synonym the name goes through
                 if target is None or not snapshot.has(target):
                     found.problems.append(f"{current} reads {'.'.join(ref['name'])}, which is outside the extraction: "
                                           "extract it to reconcile this artefact")
                 elif snapshot.get(target).kind in ("table",) + MODULE_KINDS:
                     pending.append(target)
-                else:
+                    if snapshot.get(target).kind == "table":
+                        found.used.add(target)
+                elif snapshot.get(target).kind != "sequence":           # every sequence is recreated
                     found.unbuilt.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
                                          "reconciliation does not recreate yet")
         elif obj.kind == "table":
@@ -126,8 +141,18 @@ def _columns_read(definition: str, known: set[str]) -> tuple[str, ...]:
 
 
 def slice_of(snapshot: Snapshot, identity: str) -> CatalogSlice:
-    """The tables `identity` reads, closed over foreign keys, as the blind generator sees them."""
+    """The tables `identity` reads or writes, closed over foreign keys, as the blind generator sees them."""
     return CatalogSlice(tuple(_table_spec(snapshot.get(t), snapshot) for t in _closure(snapshot, identity).tables))
+
+
+def tables_used(snapshot: Snapshot, identity: str) -> set[str]:
+    """The tables `identity` reads or writes itself or through what it uses, without those only a foreign key reaches."""
+    return _closure(snapshot, identity).used
+
+
+def callees_of(snapshot: Snapshot, identity: str) -> list[str]:
+    """The procedures `identity` calls, directly or through others."""
+    return [m for m in _closure(snapshot, identity).modules if m != identity and snapshot.get(m).kind == "procedure"]
 
 
 def _vocabulary(column: dict) -> dict:
@@ -179,13 +204,80 @@ def canonical(t: VType, value) -> str | None:
         return text[:10]
     if t.name == "guid":
         return text.lower()
+    if t.name == "time_of_day":                 # SqlClient writes seven digits, or none
+        whole, _, fraction = text.partition(".")
+        digits = t.int_param("digits")
+        return whole + (f".{fraction[:digits].ljust(digits, '0')}" if digits else "")
     return text
+
+
+def _described(column: dict) -> VType:
+    """A result column's type, from what the client is told of it."""
+    name, size = column["system_type"], column["size"] or 0
+    length = -1 if size >= 2**30 - 1 else size * (2 if name.startswith("n") else 1)
+    return types.from_column({"system_type": name, "max_length": length, "precision": column["precision"],
+                              "scale": column["scale"], "collation": None})
+
+
+def _result_set(names_: list[str], kinds: list[VType], rows: list[tuple]) -> ResultSet:
+    return ResultSet(tuple(Column(n, {"vocabulary": t.to_json()}) for n, t in zip(names_, kinds)),
+                     tuple(tuple(canonical(t, v) for t, v in zip(kinds, row)) for row in rows))
 
 
 def check_row_counts(client: list[int], server: list[int]) -> None:
     """The rows the client read for each statement against the rows Extended Events says each returned."""
     if client != server:
         raise ClientDisagrees(f"the client read {client} rows for its statements, and Extended Events counted {server}")
+
+
+def check_module_row_counts(client: list[int], server: list[int], errors: int) -> None:
+    """A module's result sets against the server's counts of the statements that send rows: the same, in order, but for
+    at most one result set for each error, since a failed statement is not counted."""
+    reached = {(0, 0)}                                  # (the next server count, errors used)
+    for rows in client:
+        reached = ({(at + 1, used) for at, used in reached if server[at:at + 1] == [rows]}
+                   | {(at, used + 1) for at, used in reached if used < errors})
+    if not any(at == len(server) for at, _ in reached):
+        raise ClientDisagrees(f"the client read {client} rows for its result sets, and Extended Events counted {server} "
+                              f"for the statements that send rows ({errors} errors)")
+
+
+def _statement(text: str, level: int):
+    """The parsed statement an event names, or None where its text is not a whole statement (a condition, say), which
+    sends no rows."""
+    for quoted_identifier in (True, False):
+        try:
+            tree = parser.parse("a statement", text, level, quoted_identifier).tree
+        except parser.ParseFailed:
+            continue
+        return next((s for batch in tree.Batches for s in batch.Statements), None)
+    return None
+
+
+def _sends_rows(statement) -> bool:
+    if statement is None:
+        return False
+    kind = str(statement.GetType().Name)
+    if kind == "SelectStatement":
+        elements = getattr(statement.QueryExpression, "SelectElements", None) or []
+        return statement.Into is None and not any(e.GetType().Name == "SelectSetVariable" for e in elements)
+    if kind in ("InsertStatement", "UpdateStatement", "DeleteStatement", "MergeStatement"):
+        specification = getattr(statement, kind.replace("Statement", "Specification"))
+        return specification.OutputClause is not None               # OUTPUT ... INTO is another clause
+    return kind == "FetchCursorStatement" and not (statement.IntoVariables and statement.IntoVariables.Count)
+
+
+def sent_row_counts(events: list[tuple[str, str, int, int]], level: int) -> list[int]:
+    """Of a module's statements, as (event, text, rows, nest level), the counts of those that sent the client rows."""
+    seen: list[tuple[int, int | None]] = []             # (nest level, rows sent to the client or None)
+    for _, text, rows, nest in events:
+        statement = _statement(text, level)
+        if (statement is not None and str(statement.GetType().Name) == "InsertStatement"
+                and str(statement.InsertSpecification.InsertSource.GetType().Name) == "ExecuteInsertSource"):
+            while seen and seen[-1][0] > nest:          # INSERT ... EXEC keeps what its callee selected
+                seen.pop()
+        seen.append((nest, rows if _sends_rows(statement) else None))
+    return [rows for _, rows in seen if rows is not None]
 
 
 # ---------------------------------------------------------------------------- the runner
@@ -222,6 +314,7 @@ class Runner:
                                          "accepts (ADR 0015)")
         self.tables = slice_of(snapshot, identity)
         self._columns = {t: {c["name"]: c for c in snapshot.get(t).fact("columns").value} for t in closure.tables}
+        self._level = level
         self._scratch = shapes._Scratch(address, None, prefix=SCRATCH_PREFIX)
         self.database = self._scratch.name
         described = f"collation {database.fact('collation').value}, compatibility level {level}"
@@ -236,8 +329,15 @@ class Runner:
             # No per-run name: the same inputs give the same verdict.
             self.where = (f"sandbox SQL Server {self.environment['sql_server_version']}, a scratch database of its own: "
                           f"{described}")
-            self.query = f"SELECT * FROM {_q(tuple(snapshot.get(identity).fact('name_parts').value[1:]))}"
-            self._result_types = self._describe()
+            name = _q(tuple(snapshot.get(identity).fact('name_parts').value[1:]))
+            self.procedure = snapshot.get(identity).kind == "procedure"
+            self._used = sorted(closure.used)
+            if self.procedure:
+                self.query = (f"DECLARE @{RETURNED} int;\nEXEC @{RETURNED} = {name};\n"
+                              f"SELECT @{RETURNED} AS [{RETURNED}];")
+            else:
+                self.query = f"SELECT * FROM {name}"
+                self._result_types = self._describe()
         except BaseException:
             self.close()
             raise
@@ -247,7 +347,8 @@ class Runner:
     def _build(self, database: str, closure: _Closure) -> None:
         wanted = closure.tables + closure.modules
         used_types = {c["user_type"] for t in closure.tables for c in self._columns[t].values() if c.get("user_type")}
-        objects = [o for o in self.snapshot.objects if o.identity in set(wanted) | used_types]
+        objects = [o for o in self.snapshot.objects if o.identity in set(wanted) | used_types
+                   or (o.kind == "sequence" and o.identity.startswith(database + "."))]     # column defaults use them
         with self._scratch.connect() as conn:
             made = shapes._recreate(conn, database, objects, faithful=True)
             missing = [f"{i}: {made.not_recreated.get(i, 'not created')}" for i in wanted if i not in made.created]
@@ -397,17 +498,44 @@ class Runner:
             spid = int(conn.query("SELECT @@SPID AS spid")[0]["spid"])
             events = _Events(self._master, spid)
             try:
+                if self.procedure:
+                    return self._observe_procedure(conn, events)
                 found = conn.execute(self.query)
                 counted = events.row_counts(self.query)
             finally:
                 events.close()
         check_row_counts([len(rows) for _, rows in found.result_sets], counted)
-        result_sets = tuple(ResultSet(tuple(Column(n, {"vocabulary": t.to_json()}) for n, t in zip(names_, self._result_types)),
-                                      tuple(tuple(canonical(t, v) for t, v in zip(self._result_types, row)) for row in rows))
-                            for names_, rows in found.result_sets)
+        result_sets = tuple(_result_set(names_, self._result_types, rows) for names_, rows in found.result_sets)
         errors = [Failure(e.number, e.severity, e.state, e.text) for e in found.errors]
         return Observation(result_sets=result_sets, error=errors[0] if errors else None,
                            later_errors=tuple(errors[1:]), messages=tuple(found.messages), row_counts=tuple(counted))
+
+    def _observe_procedure(self, conn: Connection, events: "_Events") -> Observation:
+        found = conn.execute(self.query, describe=True)
+        conn.query(END)
+        statements = events.module_statements()
+        counted = [rows for _, _, rows, _ in statements]
+        sets, columns, return_value = found.result_sets, found.columns, None
+        if sets and sets[-1][0] == [RETURNED]:      # not there where an error ended the batch
+            return_value = sets[-1][1][0][0]
+            sets, columns = sets[:-1], columns[:-1]
+        check_module_row_counts([len(rows) for _, rows in sets], sent_row_counts(statements, self._level),
+                                len(found.errors))
+        errors = [Failure(e.number, e.severity, e.state, e.text) for e in found.errors]
+        return Observation(
+            result_sets=tuple(_result_set(n, [_described(c) for c in of], rows)
+                              for (n, rows), of in zip(sets, columns)),
+            error=errors[0] if errors else None, later_errors=tuple(errors[1:]), messages=tuple(found.messages),
+            row_counts=tuple(counted), return_value=return_value,
+            after_state={table: self._table_state(conn, table) for table in self._used})
+
+    def _table_state(self, conn: Connection, table: str) -> ResultSet:
+        columns = [c for c in self._columns[table].values() if not c.get("computed")]
+        selected = ", ".join(shapes.quote(c["name"]) for c in columns)
+        found = conn.query(f"SELECT {selected} FROM {self._name(self.snapshot.get(table))}")
+        state = _result_set([c["name"] for c in columns], [types.from_column(c) for c in columns],
+                            [tuple(row[c["name"]] for c in columns) for row in found])
+        return ResultSet(state.columns, tuple(sorted(state.rows, key=repr)))     # a table has no order
 
     def close(self) -> None:
         if not self._made:
@@ -429,28 +557,42 @@ class _Events:
     def __init__(self, master, spid: int):
         self.master, self.name = master, f"migrt_reconcile_xe_{uuid.uuid4().hex[:12]}"
         with master() as conn:
+            counted = f"ACTION(sqlserver.session_id) WHERE (sqlserver.session_id = {int(spid)})"
             conn.query(f"CREATE EVENT SESSION {shapes.quote(self.name)} ON SERVER "
-                       f"ADD EVENT sqlserver.sql_statement_completed(ACTION(sqlserver.session_id) "
-                       f"WHERE (sqlserver.session_id = {int(spid)})) ADD TARGET package0.ring_buffer "
+                       f"ADD EVENT sqlserver.sql_statement_completed({counted}), "
+                       f"ADD EVENT sqlserver.sp_statement_completed(SET collect_statement = (1) {counted}) "
+                       f"ADD TARGET package0.ring_buffer "
                        f"WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, EVENT_RETENTION_MODE = NO_EVENT_LOSS)")
             conn.query(f"ALTER EVENT SESSION {shapes.quote(self.name)} ON SERVER STATE = START")
 
     def row_counts(self, statement: str) -> list[int]:
         """The row counts of the events for `statement`, once the server has dispatched them."""
+        return [rows for _, text, rows, _ in self._until(statement) if text == statement.strip()]
+
+    def module_statements(self) -> list[tuple[str, str, int, int]]:
+        """The events of every statement before the runner's `END` batch, without the runner's own and without the
+        automatic creation of statistics."""
+        found = self._until(END)
+        last = next(i for i, (_, text, _, _) in enumerate(found) if text == END)
+        return [(event, text, rows, nest) for event, text, rows, nest in found[:last]
+                if not text.startswith("SELECT StatMan(") and not (event == "sql_statement_completed" and OWN in text)]
+
+    def _until(self, statement: str) -> list[tuple[str, str, int, int]]:
+        """Every event so far, as (event, statement, rows, nest level), once one for `statement` has been dispatched."""
         deadline = time.monotonic() + EVENTS_TIMEOUT_SECONDS
         while True:
             with self.master() as conn:
                 rows = conn.query("SELECT CAST(t.target_data AS nvarchar(max)) AS data FROM sys.dm_xe_session_targets t "
                                   "JOIN sys.dm_xe_sessions s ON s.address = t.event_session_address "
                                   "WHERE s.name = @name AND t.target_name = 'ring_buffer'", {"name": self.name})
-            counts = []
+            events = []
             if rows and rows[0]["data"]:
                 for event in ElementTree.fromstring(rows[0]["data"]).iter("event"):
                     data = {d.get("name"): d.findtext("value") for d in event.iter("data")}
-                    if (data.get("statement") or "").strip() == statement.strip():
-                        counts.append(int(data["row_count"] or 0))
-            if counts:
-                return counts
+                    events.append((event.get("name"), (data.get("statement") or "").strip(),
+                                   int(data.get("row_count") or 0), int(data.get("nest_level") or 0)))
+            if any(text == statement.strip() for _, text, _, _ in events):
+                return events
             if time.monotonic() > deadline:
                 raise EventsUnavailable(f"Extended Events reported no event for the observed statement within "
                                         f"{EVENTS_TIMEOUT_SECONDS:.0f} seconds")

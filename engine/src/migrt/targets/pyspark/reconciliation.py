@@ -5,8 +5,8 @@ Each verification has its own Spark session and warehouse directory, in a proces
 two verifications share a session, a table or an imported module of the delivered project. The process registers the
 catalog plugin for every Unity Catalog catalog the tables live in (ADR 0028), creates the tables with the Spark types the
 type mapping gives, reloads them for each input with the rows shuffled across several files by the seed, opens the
-support library's session state as a job would, calls the delivered entry point and observes its result. Everything is
-dropped with the runner.
+support library's session state as a job would, calls the delivered entry point and observes its result, and for a
+procedure the after-state of the tables. Everything is dropped with the runner.
 """
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ from . import names as target_names, types
 MARK = "MIGRT-RESPONSE "
 STATE_TABLE = "migrt_state.state"
 WIDER_RECONCILIATION = ("#52",)            # what builds the target tables this runner cannot build yet
+COMPANION_COLUMNS = ("#87",)               # and what builds a type that needs a companion column
 START_TIMEOUT_SECONDS = 600
 
 
@@ -54,7 +55,8 @@ def target_tables(tables: CatalogSlice, adjusted: target_names.Names) -> list[Ta
             mapped = types.mapping(c.type)
             if mapped is None or mapped.companion_column:
                 raise NotBuilt(f"{table.identity}.{c.name} is of type {c.type.name}, which has no plain Spark column "
-                               "type for the sandbox's tables yet", WIDER_RECONCILIATION)
+                               "type for the sandbox's tables yet",
+                               COMPANION_COLUMNS if mapped else WIDER_RECONCILIATION)
             columns.append((c.name, mapped.ddl, c.nullable))
         out.append(TargetTable(table.identity, adjusted.table_parts(table.identity), tuple(columns)))
     return out
