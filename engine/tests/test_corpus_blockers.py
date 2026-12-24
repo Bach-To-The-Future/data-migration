@@ -747,3 +747,217 @@ def test_a_triggers_own_table_is_not_read_unless_its_text_reads_it(tmp_path):
 
     assert found("tr_unread", "unread") == set()
     assert found("tr_read_back", "read_back") == {"Db.dbo.read_back"}
+
+
+# ---------------------------------------------------------------- what finishing tickets would make runnable
+
+WAITING_HEADER = "| ticket | procedures it stops | only remaining ticket for | would make runnable |"
+LOWER_BOUNDS = ("the blocker lists are lower bounds (clearing one blocker can reveal another behind it), so each count of "
+                "procedures gained is the most that finishing can give")
+NO_PAIR = "best pair: none, no two tickets would make a procedure runnable"
+PAIR_UNRECORDED = "best pair: not recorded"
+
+
+def waiting_rows(text):
+    """The rows of the report's table by waiting ticket."""
+    lines = text.splitlines()
+    at = lines.index(WAITING_HEADER)
+    assert lines[at + 1] == "|---|---|---|---|"
+    rows = []
+    for line in lines[at + 2:]:
+        if not line.startswith("|"):
+            break
+        rows.append(line)
+    return rows
+
+
+def pair_line(text):
+    lines = text.splitlines()
+    found = [i for i, line in enumerate(lines) if line.startswith("best pair:")]
+    assert len(found) == 1 and found[0] > lines.index(WAITING_HEADER)
+    return lines[found[0]]
+
+
+def waiting(blockers: dict, tickets: dict, runs: dict = {}, held: tuple = ()):
+    """A hand-built measurement: `runs` gives the kinds left in what a procedure runs, `held` who runs a held-out artefact."""
+    behind = {p: tool.Behind(frozenset(runs.get(p, ())), p in held) for p in {*runs, *held}}
+    return tool.Measurement({p: frozenset(k) for p, k in blockers.items()}, tickets, behind=behind)
+
+
+def test_criterion_1_a_ticket_alone_gains_the_procedures_that_need_nothing_else():
+    m = waiting({"one": {"x"}, "same_behind": {"x"}, "two": {"x", "y"}, "split": {"x"}, "whole_runs": set(),
+                 "both": {"w"}, "done": set()},
+                {"x": ("#1",), "y": ("#2",), "w": ("#3", "#4"), "z": ("#5",)},
+                runs={"same_behind": {"x"}, "split": {"y"}, "whole_runs": {"z"}})
+
+    assert {r.ticket: r.gains for r in tool.summarise(m).by_ticket} == {"#1": 2, "#2": 0, "#3": 0, "#4": 0, "#5": 1}
+    assert waiting_rows(tool.report(m)) == [
+        "| #1 | 4 | 3 | 2 |", "| #5 | 0 | 0 | 1 |", "| #2 | 1 | 0 | 0 |", "| #3 | 1 | 0 | 0 |", "| #4 | 1 | 0 | 0 |"]
+
+    pair = tool.report(waiting({"two": {"x", "y"}}, {"x": ("#1",), "y": ("#2",)}))
+
+    assert waiting_rows(pair) == ["| #1 | 1 | 0 | 0 |", "| #2 | 1 | 0 | 0 |"]
+    assert pair_line(pair) == "best pair: #1 and #2 would make 1 procedures runnable, 1 of them needing both (1 pairs make 1)"
+
+
+@pytest.mark.parametrize("own, behind, held", [
+    (set(), set(), True),                               # whole, and it only runs a held-out artefact
+    ({"a"}, set(), True),
+    ({"a", "n"}, set(), False),                         # a kind no ticket has taken, in it and then in what it runs
+    ({"a"}, {"n"}, False),
+    (set(), {"a", "unlisted"}, False),
+    ({"a", "dynamic_sql_execution"}, set(), False),     # manual work for good, even where a ticket is named for the kind
+    ({"a"}, {"schema_change"}, False),
+])
+def test_criterion_2_a_procedure_that_is_never_gained_counts_for_no_ticket_and_no_pair(own, behind, held):
+    m = waiting({"stopped": own, "free": {"a"}, "other": {"b"}},
+                {"a": ("#1",), "b": ("#2",), "n": ("none",), "dynamic_sql_execution": ("#7",), "schema_change": ("#7",)},
+                runs={"stopped": behind}, held=("stopped",) if held else ())
+
+    gains = {r.ticket: r.gains for r in tool.summarise(m).by_ticket}
+
+    assert gains == {**dict.fromkeys(gains, 0), "#1": 1, "#2": 1}
+    assert pair_line(tool.report(m)) == (
+        "best pair: #1 and #2 would make 2 procedures runnable, 0 of them needing both (1 pairs make 2)")
+
+
+@pytest.mark.parametrize("none_alone, expected", [
+    (False, ["#300", "#8", "#50", "#70", "#60", "#9", "#47", "none"]),
+    (True, ["#300", "#8", "#50", "none", "#70", "#60", "#9", "#47"]),      # `none` is last only among equals
+])
+def test_criterion_3_rows_sort_by_gained_then_only_then_stopped_then_ticket_number(none_alone, expected):
+    blockers = {"r1": set(), "r2": set(),                   # #300 gains two and stops nothing
+                "p3": {"b"},                                # #8 gains one
+                "p4": {"c"}, "p5": {"c"},                   # never gained: #50 is the only ticket for two
+                "p9": {"g"},                                # never gained: #70 is the only ticket for one
+                "p6": {"c", "d"}, "p7": {"d", "e", "f", "n"}}
+    if none_alone:
+        blockers["p10"] = {"n"}
+    m = waiting(blockers,
+                {"a": ("#300",), "b": ("#8",), "c": ("#50",), "d": ("#60",), "e": ("#9",), "f": ("#47",), "g": ("#70",),
+                 "n": ("none",)},
+                runs={"r1": {"a"}, "r2": {"a"}}, held=("p4", "p5", "p9"))
+
+    assert [r.ticket for r in tool.summarise(m).by_ticket] == expected
+    assert [line.split("|")[1].strip() for line in waiting_rows(tool.report(m))] == expected
+
+
+@pytest.mark.parametrize("blockers, tickets, runs, expected", [
+    pytest.param(                               # what each gains alone counts for the pair, and beats three needing both
+        {"a": {"c"}, "b": {"c"}, "c": {"d"}, "d": {"d"}, "e": {"e", "f"}, "f": {"e", "f"}, "g": {"e", "f"}},
+        {"c": ("#3",), "d": ("#4",), "e": ("#5",), "f": ("#6",)}, {},
+        "#3 and #4 would make 4 procedures runnable, 0 of them needing both (1 pairs make 4)", id="most-gained"),
+    pytest.param(
+        {"a": {"a"}, "b": {"b"}, "c": {"h", "i"}, "d": {"h", "i"}},
+        {"a": ("#1",), "b": ("#2",), "h": ("#8",), "i": ("#9",)}, {},
+        "#8 and #9 would make 2 procedures runnable, 2 of them needing both (2 pairs make 2)", id="tie-needing-both"),
+    pytest.param(
+        {"a": {"a"}, "b": {"b"}, "c": {"c"}}, {"a": ("#100",), "b": ("#47",), "c": ("#9",)}, {},
+        "#9 and #47 would make 2 procedures runnable, 0 of them needing both (3 pairs make 2)", id="tie-lower-numbers"),
+    pytest.param(
+        {"a": {"a"}}, {"a": ("#87", "#47")}, {},
+        "#47 and #87 would make 1 procedures runnable, 1 of them needing both (1 pairs make 1)", id="kind-waits-for-two"),
+    pytest.param(
+        {"a": {"a"}, "b": set()}, {"a": ("#12",), "b": ("#11",)}, {"a": {"b"}, "b": {"b"}},
+        "#11 and #12 would make 2 procedures runnable, 1 of them needing both (1 pairs make 2)", id="only-in-what-is-run"),
+    pytest.param({"a": {"a", "b", "c"}}, {"a": ("#1",), "b": ("#2",), "c": ("#3",)}, {}, None, id="three-needed"),
+    pytest.param({"a": {"a"}, "b": {"a"}}, {"a": ("#1",)}, {}, None, id="one-ticket-open"),
+    pytest.param({"a": {"a"}, "b": {"n"}}, {"a": ("#1",), "n": ("none",)}, {}, None, id="none-is-not-a-ticket"),
+    pytest.param({"a": {"a"}}, {"a": ("#1",), "gone": ("#2",)}, {}, None, id="a-ticket-nothing-waits-for-is-not-open"),
+    pytest.param({"a": set()}, {}, {}, None, id="nothing-left"),
+])
+def test_criterion_4_the_best_pair_of_open_tickets_is_named_below_the_table(blockers, tickets, runs, expected):
+    text = tool.report(waiting(blockers, tickets, runs=runs))
+
+    assert pair_line(text) == (NO_PAIR if expected is None else f"best pair: {expected}")
+
+
+def test_criterion_5_the_report_says_the_blocker_lists_are_lower_bounds():
+    assert LOWER_BOUNDS in tool.report(waiting({"a": {"x"}}, {"x": ("#1",)})).splitlines()
+
+
+def test_criterion_6_a_reloaded_measurement_prints_the_same_table_and_pair():
+    m = waiting({"a": set(), "b": {"x"}, "c": {"x"}}, {"x": ("#1",), "y": ("#2",)}, runs={"a": {"y"}}, held=("c",))
+    rows = ["| #1 | 2 | 2 | 1 |", "| #2 | 0 | 0 | 1 |"]
+    pair = "best pair: #1 and #2 would make 2 procedures runnable, 0 of them needing both (1 pairs make 2)"
+
+    saved = json.loads(tool.to_json(m))
+    again = tool.from_json(json.dumps(saved))
+
+    assert saved["behind"] == {"a": {"kinds": ["y"], "held_out": False}, "c": {"kinds": [], "held_out": True}}
+    assert again == m
+    for text in (tool.report(m), tool.report(again), tool.report(tool.on_the_basis_of(again, m.scope, made_up_members()))):
+        assert waiting_rows(text) == rows and pair_line(text) == pair
+
+
+def test_criterion_6_a_file_without_what_is_run_says_not_recorded():
+    saved = json.loads(tool.to_json(waiting({"a": {"x"}, "b": {"y"}}, {"x": ("#1",), "y": ("#2",)})))
+    del saved["behind"]
+
+    older = tool.from_json(json.dumps(saved))
+
+    for unrecorded in (older, tool.from_json(tool.to_json(older))):
+        assert unrecorded.behind is None
+        assert [r.gains for r in tool.summarise(unrecorded).by_ticket] == [None, None]
+        text = tool.report(unrecorded)
+        assert waiting_rows(text) == ["| #1 | 1 | 1 | not recorded |", "| #2 | 1 | 1 | not recorded |"]
+        assert pair_line(text) == PAIR_UNRECORDED
+
+
+def test_criterion_6_a_measurement_cut_from_the_whole_corpus_says_not_recorded(tmp_path):
+    snapshot, members = one_runnable_of_three(tmp_path)
+
+    cut = tool.on_the_basis_of(tool.measure(snapshot, scope="all", members=members), "development", members)
+
+    rows = waiting_rows(tool.report(cut))
+    assert rows and all(line.endswith("| not recorded |") for line in rows)
+    assert pair_line(tool.report(cut)) == PAIR_UNRECORDED
+
+
+def test_criterion_1_measure_fills_what_each_procedure_runs_without_naming_it(tmp_path):
+    snapshot, members = tiny(
+        tmp_path, TABLE.format("t"), LOOPING.format("looping"),
+        PROCEDURE.format("calls", "SELECT dbo.looping(a) AS x FROM dbo.t"),                  # whole
+        PROCEDURE.format("mixed", "SELECT dbo.looping(a) AS x FROM dbo.t; " + JUMPS),       # not whole
+        PROCEDURE.format("alone", "SELECT id FROM dbo.t"))
+
+    found = tool.measure(snapshot, members=members)
+
+    left = frozenset(LOOPING_LEFT.split(", "))
+    assert found.behind["Db.dbo.calls"] == found.behind["Db.dbo.mixed"] == tool.Behind(left)
+    assert found.behind.get("Db.dbo.alone", tool.Behind()) == tool.Behind()
+    assert left <= set(found.tickets) and all(found.tickets[kind] for kind in left)
+    saved = tool.to_json(found)
+    assert all(set(entry) == {"kinds", "held_out"} for entry in json.loads(saved)["behind"].values())
+    assert "looping" not in saved
+
+
+def test_criterion_1_measure_gives_a_ticket_that_stops_only_what_is_run_a_row(tmp_path):
+    (tmp_path / "own").mkdir()
+    (tmp_path / "behind").mkdir()
+    snapshot, members = tiny(tmp_path / "own", TABLE.format("t"),
+                             PROCEDURE.format("p", "SELECT id, SOUNDEX('x') AS b FROM dbo.t"))
+    own = tool.measure(snapshot, members=members)
+    snapshot, members = tiny(tmp_path / "behind", TABLE.format("t"),
+                             "CREATE VIEW dbo.sounds AS SELECT id, SOUNDEX('x') AS b FROM dbo.t",
+                             PROCEDURE.format("p", "SELECT id, b FROM dbo.sounds"))
+
+    found = tool.measure(snapshot, members=members)
+
+    assert whole(found) == {"p"}
+    waits = found.tickets["opaque_fragment"]
+    assert waits == own.tickets["opaque_fragment"] and len(waits) == 1 and waits != ("none",)
+    assert waiting_rows(tool.report(found)) == [f"| {waits[0]} | 0 | 0 | 1 |"]
+
+
+def test_criterion_2_measure_marks_who_runs_a_held_out_artefact_and_gains_none_of_them(tmp_path):
+    snapshot, members = held_out_catalog(tmp_path)
+
+    found = tool.measure(snapshot, members=members)
+
+    assert found.behind["Db.dbo.both"] == tool.Behind(frozenset({"opaque_fragment"}), True)
+    assert found.behind["Db.dbo.fires"] == tool.Behind(held_out=True)
+    assert found.behind["Db.dbo.far"].held_out and not {"declare_label", "jump"} & found.behind["Db.dbo.far"].kinds
+    rows = tool.summarise(found).by_ticket
+    assert rows and [r.gains for r in rows] == [0] * len(rows)
+    assert pair_line(tool.report(found)) == NO_PAIR
