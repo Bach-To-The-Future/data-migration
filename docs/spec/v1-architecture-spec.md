@@ -737,7 +737,7 @@ Lowering everything first is cheap and deterministic, and gives the plan what it
 
 **The run plan** is a partial order with phase boundaries, computed by code before any conversion. Both orchestrators must keep it; within it, the orchestrator chooses which ready item to take next, and the report records the order actually taken.
 
-**Dependencies.** An artefact's *verification* waits for every artefact whose generated code that verification runs: a procedure or function it calls; a view or function it reads; an enabled trigger on a table it writes. External references are ignored. *Conversion* of a caller does not wait: callees' signatures, effect summaries and result shapes come from lowering and the sandbox. When a callee's conversion changes later (a lesson, a revocation, repair), the artefacts depending on it are verified again in the consistency pass.
+**Dependencies.** An artefact's *verification* waits for every artefact whose generated code that verification runs: a procedure or function it calls; a view or function it reads; an enabled trigger on a table it writes, whatever the trigger's event (a write through a view, or by a foreign-key action, is a write too). External references are ignored. *Conversion* of a caller does not wait: callees' signatures, effect summaries and result shapes come from lowering and the sandbox. When a callee's conversion changes later (a lesson, a revocation, repair), the artefacts depending on it are verified again in the consistency pass.
 
 **When a dependency hasn't converted.**
 
