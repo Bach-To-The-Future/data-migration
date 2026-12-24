@@ -40,22 +40,37 @@ RAISING = "#64"                # raising a construct to an expression or a set-b
 VALUE_TYPES = "#134"           # bit, string conversions, table-valued parameters, the other non-number types
 LOWERING_ASSIST = "#63"        # lowering assist
 JSON_OUTPUT = "#48"            # the support library's JSON-output helper
-# What a fragment lowering kept as written waits for, by the operation it names as not lowered (`unlowered`).
-TICKET_BY_UNLOWERED = {
-    "opaque_fragment(to_json)": "#273",                  # lowering the forms of to_json left over
-    "opaque_fragment(recursive_named_query)": "#245",    # recursive named queries
-}
 NUMBER_HELPERS = "#87"         # the support library's number, date and time helpers
 DOOMED_TRANSACTIONS = "#113"   # the library modelling doomed transactions, which reading XACT_STATE() depends on
 STRING_HELPERS = "#47"         # the support library's comparison, collation and string helpers
 COLLATION_MATRIX = "#89"       # comparing and ordering strings under more collations
+LATIN1_COLLATIONS = "#278"       # comparing and ordering under Latin1_General_CI_AS and Latin1_General_100_CI_AS
 VIETNAMESE_COLLATIONS = "#264"   # comparing and ordering under the collations clients with Vietnamese text use
+COVERED_BY_LATIN1_COLLATIONS = re.compile(r"latin1_general(_100)?_ci_as", re.IGNORECASE)
 COVERED_BY_VIETNAMESE_COLLATIONS = re.compile(
-    r"vietnamese(_100)?_ci_as(_sc)?(_utf8)?|latin1_general(_100)?_ci_as|sql_latin1_general_cp1_ci_as", re.IGNORECASE)
+    r"vietnamese(_100)?_ci_as(_sc)?(_utf8)?|sql_latin1_general_cp1_ci_as", re.IGNORECASE)
+LOWERING_GAPS = "#145"           # lowering SCHEMA_NAME, QUOTENAME, DATEFROMPARTS, IF UPDATE and some catalog views
+POINT_IN_TIME = "#48"            # point-in-time reads
+# What a fragment lowering kept as written waits for, by the operation it names as not lowered (`unlowered`).
+TICKET_BY_UNLOWERED = {
+    "opaque_fragment(to_json)": "#273",                  # lowering the forms of to_json left over
+    "opaque_fragment(recursive_named_query)": "#245",    # recursive named queries
+    "opaque_fragment(quote_identifier)": LOWERING_GAPS,
+    "opaque_fragment(catalog_lookup)": LOWERING_GAPS,    # SCHEMA_NAME
+    "opaque_fragment(date_from_parts)": LOWERING_GAPS,
+    "opaque_fragment(updated_column_test)": LOWERING_GAPS,
+    "opaque_fragment(external_reference)": LOWERING_GAPS,     # the columns of the catalog views named there
+    "opaque_fragment(session_value)": SERVER_PROPERTIES,
+    "opaque_fragment(temp_table_index)": TEMP_TABLES_AND_GUARDS,
+    "opaque_fragment(next_sequence_value)": NUMBER_HELPERS,
+    "opaque_fragment(read_as_of)": POINT_IN_TIME,
+}
 
 
 def collation_waits(collation: str) -> tuple[str, ...]:
     """The ticket that comparing or ordering strings under a collation the library cannot reproduce waits for."""
+    if COVERED_BY_LATIN1_COLLATIONS.fullmatch(collation):
+        return (LATIN1_COLLATIONS,)
     return (VIETNAMESE_COLLATIONS if COVERED_BY_VIETNAMESE_COLLATIONS.fullmatch(collation) else COLLATION_MATRIX,)
 # The ticket that builds the generation of each statement kind not generated yet: a construct of that kind is manual work for want
 # of it. A kind not here waits for nothing: no ticket has taken it, which a manual item says by an empty `waits_for`.

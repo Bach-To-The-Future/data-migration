@@ -536,6 +536,7 @@ def test_insert_reported_on_a_history_table_is_refused_by_sql_server_and_recorde
     assert all(e["object"].endswith("_Archive]") and e["permission"] == "INSERT" for e in entries)
 
 
+@pytest.mark.slow
 def test_row_derived_counters_stay_in_the_raw_capture_only(engagement, scratch):
     """Like row counts, an identity's last value and a sequence's current value are metadata
     (decided on issue #39, ADR 0024): captured wholesale, never in a fact conversion reads."""

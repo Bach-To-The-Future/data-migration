@@ -47,7 +47,7 @@ from ...core.ir import Node, VType
 from ...core.scopes import is_global_temp_table
 from . import collations, names
 from . import types as T
-from .expressions import Opaque, Relation, as_role, type_name
+from .expressions import UNLOWERED, Opaque, Relation, as_role, type_name
 from .parser import walk
 from .queries import GLOBAL_NOT_CREATED, Queries
 
@@ -119,7 +119,7 @@ class Procedural(Queries):
                              None, {"text": self.text_of(s), "manual": True, "scope_barrier": False})]
             if kind in SCHEMA_CHANGES:
                 if self.temp_target(s):
-                    raise Opaque(s, f"{kind} on a temp table is not lowered yet")
+                    raise Opaque(s, f"{kind} on a temp table is not lowered yet", unlowered=UNLOWERED.get(kind))
                 return [self.schema_change(s)]
             raise Opaque(s, f"{kind} is not lowered yet: it is kept as written")
         except Opaque as opaque:

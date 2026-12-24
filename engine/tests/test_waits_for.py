@@ -49,13 +49,14 @@ def test_money_arithmetic_waits_for_the_number_helpers():
 
 
 @pytest.mark.parametrize("collation, operator, ticket", [
-    # the collations the Vietnamese collations ticket covers, comparing and ordering
-    ("Latin1_General_100_CI_AS", "=", "#264"),
+    # the Latin1 collations, comparing and ordering
+    ("Latin1_General_100_CI_AS", "=", "#278"),
+    ("Latin1_General_CI_AS", "<", "#278"),
+    # the collations the Vietnamese collations ticket covers
     ("Vietnamese_CI_AS", "=", "#264"),
     ("Vietnamese_100_CI_AS", "<", "#264"),
     ("Vietnamese_100_CI_AS_SC", "=", "#264"),
     ("Vietnamese_100_CI_AS_SC_UTF8", "=", "#264"),
-    ("Latin1_General_CI_AS", "<", "#264"),
     # any other collation stays with the test matrix
     ("Latin1_General_CS_AS", "<", "#89"),
     ("Latin1_General_100_CI_AS_SC_UTF8", "=", "#89"),
