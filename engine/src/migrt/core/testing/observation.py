@@ -49,7 +49,7 @@ class Observation:
     row_counts: tuple[int, ...] = ()
     output_parameters: dict = dataclasses.field(default_factory=dict)
     return_value: int | None = None
-    after_state: dict[str, ResultSet] = dataclasses.field(default_factory=dict)   # every table written, by identity
+    after_state: dict[str, ResultSet] = dataclasses.field(default_factory=dict)   # by identity: every table written, and for a procedure read
     later_errors: tuple[Failure, ...] = ()           # errors after the first, kept; the first is the one compared
 
     def to_json(self) -> str:

@@ -436,8 +436,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     try:
         if procedure and (snapshot.get(identity).fact("parameters").value or any(
-                n.kind == "call_procedure" or (n.kind in ("insert_rows", "update_rows", "delete_rows")
-                                               and n.attrs.get("target_kind") == "table") for n in built.ir.nodes())):
+                n.kind == "call_procedure" or (n.kind in checker.WRITE_KINDS and n.attrs.get("target_kind") == "table")
+                for n in built.ir.nodes())):
             raise NotBuilt("Reconciliation of a procedure that writes a table, calls a procedure or has parameters is "
                            "not built yet.", source_reconciliation.WIDER_RECONCILIATION)
         target_tables, cannot = target_reconciliation.target_tables(ran_over, adjusted), None

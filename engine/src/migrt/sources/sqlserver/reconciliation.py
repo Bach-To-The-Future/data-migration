@@ -42,9 +42,10 @@ SOURCE = "sqlserver"
 MODULE_KINDS = ("view", "scalar_function", "inline_function", "table_function", "procedure")
 # The statements of the runner's own batches, which Extended Events also counts: each names one of these.
 OWN, RETURNED, END = "__migrt_", "__migrt_return", "SELECT 0 AS [__migrt_end]"
-# What builds reconciliation of objects other than tables, views and functions.
+# What builds reconciliation of what the runners do not do yet.
 WIDER_RECONCILIATION = ("#52",)
 EVENTS_TIMEOUT_SECONDS = 15.0
+EVENTS_MEMORY_KB = 8192              # how much of a session's events the ring buffer holds; the server hands back 4 MB
 BRACKETED = re.compile(r"\[((?:[^\]]|\]\])+)\]")
 DESCRIBE = """SELECT name, system_type_name, max_length, precision, scale, collation_name, is_nullable
 FROM sys.dm_exec_describe_first_result_set(@query, NULL, 0) ORDER BY column_ordinal"""
@@ -551,17 +552,22 @@ class EventsUnavailable(RuntimeError):
     nothing is decided."""
 
 
+def _too_many_statements() -> NotBuilt:
+    return NotBuilt("The procedure runs more statements than the testing module can count the rows of, so its result sets "
+                    "cannot be checked against the server.", WIDER_RECONCILIATION)
+
+
 class _Events:
     """An Extended Events session counting the rows of each statement one session runs."""
 
     def __init__(self, master, spid: int):
         self.master, self.name = master, f"migrt_reconcile_xe_{uuid.uuid4().hex[:12]}"
         with master() as conn:
-            counted = f"ACTION(sqlserver.session_id) WHERE (sqlserver.session_id = {int(spid)})"
+            counted = f"WHERE (sqlserver.session_id = {int(spid)})"
             conn.query(f"CREATE EVENT SESSION {shapes.quote(self.name)} ON SERVER "
                        f"ADD EVENT sqlserver.sql_statement_completed({counted}), "
                        f"ADD EVENT sqlserver.sp_statement_completed(SET collect_statement = (1) {counted}) "
-                       f"ADD TARGET package0.ring_buffer "
+                       f"ADD TARGET package0.ring_buffer (SET max_events_limit = (0), max_memory = ({EVENTS_MEMORY_KB})) "
                        f"WITH (MAX_DISPATCH_LATENCY = 1 SECONDS, EVENT_RETENTION_MODE = NO_EVENT_LOSS)")
             conn.query(f"ALTER EVENT SESSION {shapes.quote(self.name)} ON SERVER STATE = START")
 
@@ -587,7 +593,15 @@ class _Events:
                                   "WHERE s.name = @name AND t.target_name = 'ring_buffer'", {"name": self.name})
             events = []
             if rows and rows[0]["data"]:
-                for event in ElementTree.fromstring(rows[0]["data"]).iter("event"):
+                try:
+                    buffer = ElementTree.fromstring(rows[0]["data"])
+                except ElementTree.ParseError:
+                    raise _too_many_statements() from None
+                # More than the buffer, or what the server hands back of it, can hold: the counts would be incomplete.
+                if (buffer.get("truncated", "0") != "0"
+                        or int(buffer.get("totalEventsProcessed", "0")) > len(buffer.findall("event"))):
+                    raise _too_many_statements()
+                for event in buffer.iter("event"):
                     data = {d.get("name"): d.findtext("value") for d in event.iter("data")}
                     events.append((event.get("name"), (data.get("statement") or "").strip(),
                                    int(data.get("row_count") or 0), int(data.get("nest_level") or 0)))
