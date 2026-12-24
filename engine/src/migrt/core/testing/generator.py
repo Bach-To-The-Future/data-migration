@@ -8,6 +8,9 @@ with `ROWS` rows, parents before children:
 - **Keys distinct**, compared as the most lenient collation would (ignoring case and trailing spaces), so no key value
   collides under any collation. A NULL counts as a value, as SQL Server's unique constraints count it.
 - **Foreign keys** take the referenced columns of an existing parent row; a nullable one is sometimes NULL.
+- **A table's foreign key to itself** is NULL where it can be. Where it is NOT NULL, each row refers to a row at or before
+  it in load order, so the first refers to itself; a row for which no such reference keeps the keys distinct and the
+  checks met is left out, and the notes say so. Tables referencing one another in a cycle cannot be filled.
 - **Identity columns** hold what the engine gives an empty table: seed, seed + increment, and so on. Computed columns
   are left to the engine and are not part of the input.
 - **Check constraints** are met by rejection sampling: `accept` (the source, evaluating its own constraints on the
@@ -29,7 +32,7 @@ from ..ir import VType
 from .inputs import CatalogSlice, ColumnSpec, TableRows, TableSpec, TestInput, fraction_digits
 
 # Part of the test definition's fingerprint: change it whenever the inputs a seed gives change.
-VERSION = "minimal-1"
+VERSION = "minimal-2"
 ROWS = 50
 NULL_SHARE = 0.1
 CHECK_ROUNDS = 25
@@ -83,7 +86,8 @@ def load_order(tables: CatalogSlice) -> list[TableSpec]:
     while needs:
         ready = sorted(name for name, parents in needs.items() if not parents)
         if not ready:
-            raise CannotGenerate("the tables " + ", ".join(sorted(needs)) + " reference one another in a cycle, which "
+            cyclic = sorted(name for name in needs if name in _reached(needs, name))     # not what only depends on them
+            raise CannotGenerate("the tables " + ", ".join(cyclic) + " reference one another in a cycle, which "
                                  "the generator cannot fill yet")
         for name in ready:
             order.append(by_name[name])
@@ -91,6 +95,17 @@ def load_order(tables: CatalogSlice) -> list[TableSpec]:
         for parents in needs.values():
             parents.difference_update(ready)
     return order
+
+
+def _reached(needs: dict[str, set[str]], start: str) -> set[str]:
+    found: set[str] = set()
+    pending = list(needs[start])
+    while pending:
+        name = pending.pop()
+        if name not in found:
+            found.add(name)
+            pending += needs[name]
+    return found
 
 
 def _columns(table: TableSpec) -> tuple[str, ...]:
@@ -105,6 +120,10 @@ class _Table:
     def __init__(self, table: TableSpec, rng: random.Random, made: dict[str, list[Row]], notes: list[dict]):
         self.table, self.rng, self.made, self.notes = table, rng, made, notes
         self.fk_columns = {c for fk in table.foreign_keys for c in fk.columns}
+        self.self_keys = [fk for fk in table.foreign_keys if fk.references == table.identity
+                          and not all(table.column(c).nullable for c in fk.columns)]
+        # Columns another table's foreign key decides: a reference to the table itself has to agree with them.
+        self.parent_columns = {c for fk in table.foreign_keys if fk.references != table.identity for c in fk.columns}
         self.key_columns = {c for key in table.keys for c in key}
         self.identity = next((c for c in table.columns if c.identity), None)
         self.noted: set[str] = set()
@@ -128,11 +147,43 @@ class _Table:
             rows.append(row)
         if self.table.checks:
             rows = self.meet_checks(rows, accept)
-        if self.identity is not None:          # rows left out: number the rest as the engine would
-            seed, step = self.identity.identity or (1, 1)
-            for i, row in enumerate(rows):
-                row[self.identity.name] = str(seed + i * step)
+        if self.self_keys:
+            return self.refer(rows, accept)
+        for i, row in enumerate(rows):         # rows left out: number the rest as the engine would
+            self.number(row, i)
         return rows
+
+    def number(self, row: Row, index: int) -> None:
+        if self.identity is not None:
+            seed, step = self.identity.identity or (1, 1)
+            row[self.identity.name] = str(seed + index * step)
+
+    def refer(self, rows: list[Row], accept: Accept) -> list[Row]:
+        """Points each NOT NULL reference of the table to itself at a row at or before the referring one, keeping the
+        keys distinct and the check constraints met."""
+        kept: list[Row] = []
+        self.used = [set() for _ in self.table.keys]
+        for row in rows:
+            self.number(row, len(kept))
+            # For each reference, the rows it may point at; the row itself, where it may, is the last.
+            choices = [[p for p in [*kept, row] if all(
+                p[r] is not None and ((c != r and c not in self.parent_columns) or p[r] == row[c])
+                for c, r in zip(fk.columns, fk.referenced_columns))] for fk in self.self_keys]
+            if not all(choices):
+                continue
+            picks = [[self.rng.choice(c) for c in choices] for _ in range(CHECK_ROUNDS)] + [[c[-1] for c in choices]]
+            tried = [{**row, **{c: p[r] for fk, p in zip(self.self_keys, pick)
+                                for c, r in zip(fk.columns, fk.referenced_columns)
+                                if c != r and c not in self.parent_columns}} for pick in picks]
+            failing = accept(self.table.identity, tried) if self.table.checks else [set()] * len(tried)
+            found = next((t for t, failed in zip(tried, failing) if not failed and self.take(t)), None)
+            if found is not None:
+                kept.append(found)
+        if len(kept) < len(rows):
+            self.note(f"{self.table.identity}: {len(rows) - len(kept)} rows were left out, since no row at or before them "
+                      "satisfies their reference to the table itself with distinct keys and the check constraints met, so "
+                      f"the table has {len(kept)} rows")
+        return kept
 
     def keys_of(self, row: Row) -> list[tuple]:
         return [tuple(_key_text(row[c]) for c in key) for key in self.table.keys]
@@ -165,6 +216,8 @@ class _Table:
         row: Row = {}
         for fk in self.table.foreign_keys:
             nullable = all(self.table.column(c).nullable for c in fk.columns)
+            if fk.references == self.table.identity and not nullable:
+                continue                        # the row refers to itself until `refer` chooses
             parents = self.made.get(fk.references, [])
             if fk.references == self.table.identity or not parents or (nullable and self.rng.random() < NULL_SHARE):
                 if not nullable:
@@ -185,13 +238,17 @@ class _Table:
                 row[column.name] = str(seed + index * step)
             else:
                 row[column.name] = self.value(column)
+        for fk in self.self_keys:
+            row.update({c: row[r] for c, r in zip(fk.columns, fk.referenced_columns) if c not in self.parent_columns})
         return row
 
     def meet_checks(self, rows: list[Row], accept: Accept) -> list[Row]:
         checks = {c.name: c for c in self.table.checks}
+        pointed = {c for fk in self.self_keys for c in fk.columns}
+        later = {c.name for c in self.table.checks if pointed & set(c.columns)}      # `refer` meets these
         failing: list[set[str]] = []
         for _ in range(CHECK_ROUNDS):
-            failing = accept(self.table.identity, rows)
+            failing = [failed - later for failed in accept(self.table.identity, rows)]
             if not any(failing):
                 return rows
             for i, failed in enumerate(failing):

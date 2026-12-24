@@ -24,6 +24,7 @@ class Execution:
     result_sets: list[tuple[list[str], list[tuple]]]
     errors: list[ServerMessage]
     messages: list[str]
+    columns: list[list[dict]] = dataclasses.field(default_factory=list)   # each result set's, where `describe` asked
 
 
 class SqlServerError(Exception):
@@ -125,10 +126,11 @@ class Connection:
             raise SqlServerError(errors)
         return names, rows
 
-    def execute(self, sql: str) -> "Execution":
+    def execute(self, sql: str, *, describe: bool = False) -> "Execution":
         """Run one batch as an observed execution: every result set, with its column names and its rows by position,
         and every error and message, in order. Errors are delivered as messages, so a statement after a failing one
-        still runs where SQL Server runs it, and nothing is raised for them."""
+        still runs where SQL Server runs it, and nothing is raised for them. `describe` also gives each result set's
+        column types, as the client is told them (which is without collations)."""
         from Microsoft.Data.SqlClient import SqlCommand  # pyright: ignore[reportMissingImports]  (a .NET namespace, loaded by pythonnet at run time)
 
         self.statements.append(sql)
@@ -136,6 +138,7 @@ class Connection:
         command = SqlCommand(sql, self._conn)
         command.CommandTimeout = 120
         result_sets: list[tuple[list[str], list[tuple]]] = []
+        columns: list[list[dict]] = []
         try:
             reader = command.ExecuteReader()
         except Exception as exc:
@@ -148,11 +151,15 @@ class Connection:
                     while reader.Read():
                         rows.append(tuple(_to_python(reader.GetValue(i)) for i in range(reader.FieldCount)))
                     result_sets.append((names, rows))
+                    if describe:
+                        columns.append([{"system_type": str(c.DataTypeName), "size": c.ColumnSize,
+                                         "precision": c.NumericPrecision, "scale": c.NumericScale}
+                                        for c in reader.GetColumnSchema()])
                 if not reader.NextResult():
                     break
         finally:
             reader.Close()
-        return Execution(result_sets, self._errors(), self._printed())
+        return Execution(result_sets, self._errors(), self._printed(), columns)
 
     def _printed(self) -> list[str]:
         return [m.text for m in self._messages if m.severity <= 10]

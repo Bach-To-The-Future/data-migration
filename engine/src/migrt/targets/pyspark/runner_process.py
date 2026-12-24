@@ -6,7 +6,8 @@ engine: only Spark, Delta, the support library the delivered project imports, an
 - `start`: the Spark session (Delta, the catalog plugin for each Unity Catalog catalog, ADR 0028), the tables, the state
   table, and the entry point imported from the project.
 - `observe`: reload every table from the input's canonical text, rows shuffled by the seed across several files; open the
-  session state as a job would; call the entry point; return the observation in canonical text.
+  session state as a job would; call the entry point; return the observation in canonical text: a DataFrame as one result
+  set, a procedure's result as its result sets and return code, with the messages and every table's after-state.
 - `stop`: stop Spark and end.
 """
 from __future__ import annotations
@@ -116,8 +117,15 @@ class Verification:
             frame = self.spark.createDataFrame(rows, schema).repartition(FILES_PER_TABLE)
             frame.writeTo(quoted(t["name"])).overwrite(F.lit(True))
 
+    def result_set(self, frame) -> dict:
+        fields = frame.schema.fields
+        rows = frame.collect()
+        return {"columns": [{"name": f.name, "type": {"spark": f.dataType.simpleString()}} for f in fields],
+                "rows": [[canonical(v) for v in row] for row in rows]}
+
     def observe(self, test_input: dict) -> dict:
         import migrt_spark
+        from migrt_spark.procedures import ProcedureResult
         from pyspark.sql import DataFrame
 
         self.load(test_input)
@@ -127,15 +135,15 @@ class Verification:
         ss = migrt_spark.SessionState.open(self.spark.newSession(), job=f"reconcile-{self.request['label']}",
                                            run=f"input-{self.count}", state_table=self.request["state_table"],
                                            settings=self.request["settings"], errors=self.request["errors"])
-        unobservable = None
+        unobservable, procedure = None, False
         try:
             result = self.entry(ss)
             if isinstance(result, DataFrame):
-                fields = result.schema.fields
-                rows = result.collect()
-                observation["result_sets"].append({
-                    "columns": [{"name": f.name, "type": {"spark": f.dataType.simpleString()}} for f in fields],
-                    "rows": [[canonical(v) for v in row] for row in rows]})
+                observation["result_sets"].append(self.result_set(result))
+            elif isinstance(result, ProcedureResult):
+                procedure = True
+                observation["result_sets"] = [self.result_set(r) for r in result.result_sets]
+                observation["return_value"] = result.return_code
             else:
                 unobservable = type(result).__name__
         except Exception as failure:          # an error of the generated code is part of what it did
@@ -144,10 +152,19 @@ class Verification:
                                     "state": getattr(failure, "state", None),
                                     "text": f"{type(failure).__name__}: {failure}"}
             observation["result_sets"] = []
+            # a procedure that raised may have written first; only a view or a table function says it returns a DataFrame
+            procedure = self.entry.__annotations__.get("return") not in ("DataFrame", DataFrame)
         finally:
+            observation["messages"] = list(ss.messages)
             ss.close()
         if unobservable is not None:          # the runner's limit, never the generated code's error
-            raise TypeError(f"the entry point returned a {unobservable}; the runner observes DataFrames only so far")
+            raise TypeError(f"the entry point returned a {unobservable}; the runner observes DataFrames only so far, "
+                            "and procedure results")
+        if procedure:
+            for t in self.tables:
+                state = self.result_set(self.spark.read.table(quoted(t["name"])))
+                state["rows"].sort(key=repr)    # a table has no order
+                observation["after_state"][t["identity"]] = state
         return {"observation": json.dumps(observation)}
 
 

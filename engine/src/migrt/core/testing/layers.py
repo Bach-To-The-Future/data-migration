@@ -27,8 +27,8 @@ NOT_BUILT = {3: ("#56",), 6: ("#57",)}       # the layers not built yet, and wha
 NOT_BUILT_NOTES = (
     {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only, and the static check does not "
              "record which statements were reached.", "waits_for": ["#55"]},
-    {"text": "Comparison does not compare messages, row counts, output parameters or the return value yet, applies no "
-             "tolerance or exclusion, and shows a row that differs in one value as one missing and one extra row.",
+    {"text": "Comparison does not compare messages, row counts, row order, output parameters or the return value yet, "
+             "applies no tolerance or exclusion, and shows a row that differs in one value as one missing and one extra row.",
      "waits_for": ["#54"]},
     {"text": "Expected observations are captured once per input within the verification; storing them in the run "
              "catalog is not built.", "waits_for": ["#67"]},
@@ -87,6 +87,7 @@ class Subject:
     manual_items: tuple[str, ...]
     shape: tuple[Column, ...] | None
     tables: CatalogSlice
+    procedure: bool = False                          # only its first result set has a described shape
 
 
 @dataclasses.dataclass(frozen=True)
@@ -167,7 +168,8 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         for made in opened:
             made.close()
     return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
-                                         "(mutation testing) are not built, and without them no verdict is Reconciled.")
+                                         "(mutation testing) are not built, and without them no verdict is Reconciled. "
+                                         "Not checked: return value, row counts, row order, output parameters, messages.")
 
 
 def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.SameType, statuses: dict,
@@ -180,9 +182,14 @@ def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.
     if subject.shape is None:
         layer_notes[2].append({"text": "The original's result shape could not be described, so the static check did "
                                        "not compare the output shape."})
+    elif subject.procedure and not (subject.shape and seen.result_sets):
+        layer_notes[2].append({"text": "The original has no described result columns, or the generated code gave no "
+                                       "result set on empty tables, so the static check did not compare the output "
+                                       "shape."})
     else:
+        first = seen.result_sets[:1] if subject.procedure else seen.result_sets
         described = Observation(result_sets=(ResultSet(subject.shape, ()),))
-        columns_only = Observation(result_sets=tuple(ResultSet(r.columns, ()) for r in seen.result_sets))
+        columns_only = Observation(result_sets=tuple(ResultSet(r.columns, ()) for r in first))
         differences = comparison.compare(described, columns_only, same_type=same_type)
         if differences:
             statuses[2] = verdict.LAYER_FAILED
