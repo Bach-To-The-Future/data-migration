@@ -44,10 +44,16 @@ def reconciled(engagement, tmp_path_factory):
 
     def reconcile(procedure):
         if procedure not in found:
+            # s.uspDeletes writes a table with an enabled trigger, which would block it: tell it the trigger is
+            # "Reconciled" (a trigger gets no verdict of its own, so it is made from another on the same snapshot).
+            told = {}
+            if procedure == "uspDeletes":
+                told["dependencies"] = (dataclasses.replace(
+                    reconcile("uspUpdates")[0].verdict, artefact=helpers.name("trAudit"), outcome="Reconciled"),)
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(layers, "verify", recording)
                 result = engine.reconcile(engagement, helpers.source(), helpers.name(procedure),
-                                          tmp_path_factory.mktemp(procedure) / "out", helpers.sandbox())
+                                          tmp_path_factory.mktemp(procedure) / "out", helpers.sandbox(), **told)
             found[procedure] = result, subjects[-1]
         return found[procedure]
 

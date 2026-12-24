@@ -1,5 +1,6 @@
 """Reconciliation of a procedure that only reads: the corpus procedure and a small one of the tests' own run on both sides
 and get a verdict; broken copies fail; what is not built yet is said to be waited for."""
+import dataclasses
 import os
 import shutil
 
@@ -184,7 +185,6 @@ def reconciled_early(engagement, tmp_path, artefact, folders=()):
 
 
 @pytest.mark.parametrize("procedure, waits_for", [
-    ("uspCaller", "#52"),
     ("uspParameter", "#52"),
     ("uspOutput", "#52"),
     ("uspStamps", "#87"),            # reads a table with a datetimeoffset column
@@ -196,6 +196,18 @@ def test_c8_a_procedure_not_yet_reconcilable_says_what_it_waits_for(database, en
     assert [n for n in v.notes if n.get("waits_for") == [waits_for]], v.notes
     assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
     assert not any(layer.status == "failed" for layer in v.layers) and found.verdict_path.exists()
+
+
+def test_c8_a_caller_of_a_reconciled_procedure_says_what_it_waits_for(database, engagement, own, tmp_path):
+    """Blocked until what it calls is "Reconciled"; then calling a procedure is what is not built yet."""
+    from migrt import engine
+
+    told = dataclasses.replace(own.verdict, outcome="Reconciled")
+    v = engine.reconcile(engagement, helpers.source(), helpers.name("uspCaller"), tmp_path / "out", helpers.sandbox(),
+                         dependencies=(told,)).verdict
+    assert v.outcome == "Not reconciled", v.to_json()
+    assert [n for n in v.notes if n.get("waits_for") == ["#52"]], v.notes
+    assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
 
 
 def test_c8_a_procedure_with_manual_work_stays_not_testable(database, engagement, tmp_path):

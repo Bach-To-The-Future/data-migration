@@ -31,7 +31,7 @@ import time
 import uuid
 import xml.etree.ElementTree as ElementTree
 
-from ...core import writes
+from ...core import run_plan, writes
 from ...core.catalog import CatalogObject, CatalogReader, Snapshot
 from ...core.ir import VType
 from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, TableSpec, TestInput
@@ -187,9 +187,51 @@ def tables_used(snapshot: Snapshot, identity: str) -> set[str]:
     return _closure(snapshot, identity).used
 
 
-def callees_of(snapshot: Snapshot, identity: str) -> list[str]:
-    """The procedures `identity` calls, directly or through others."""
-    return [m for m in _closure(snapshot, identity).modules if m != identity and snapshot.get(m).kind == "procedure"]
+def modules_used(snapshot: Snapshot, identity: str) -> list[str]:
+    """The views, functions and procedures with readable text that `identity` reads or calls, directly or through
+    others."""
+    return [m for m in dict.fromkeys(_closure(snapshot, identity).modules)
+            if m != identity and (found := snapshot.get(m)).kind in MODULE_KINDS
+            and found.has_fact("extractable") and found.fact("extractable").value]
+
+
+# What builds the recreating of memory-optimized objects in the sandbox.
+MEMORY_OPTIMIZED_OBJECTS = ("#103",)
+
+
+def memory_optimized_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
+    """Why `identity` cannot run in the sandbox for its memory-optimized objects, or None: the memory-optimized tables it
+    reads or writes (also through views, enabled triggers and foreign-key actions), the memory-optimized table types it
+    takes or declares, and its own native compilation. What a procedure or function it calls uses is not its own.
+
+    Read from the catalog's references alone, so it holds whether or not the artefact generates without manual work."""
+    reader = CatalogReader(snapshot, names.resolve)
+
+    def named(current: str) -> list[str]:
+        return [r["resolved"] for r in _references(snapshot.get(current)) if r.get("resolved")]
+
+    def through(current: str) -> list[str]:
+        return [d for d in run_plan.runs_directly(reader, current, named(current))
+                if reader.kind_of(d) in ("view", "trigger")]
+
+    def optimized(found: str) -> bool:
+        return snapshot.has(found) and snapshot.get(found).has_fact("memory_optimized", SOURCE)
+
+    used: set[str] = set()
+    for current in {identity} | run_plan.everything_run(identity, through):
+        used |= {d for d in (*named(current), *run_plan.written_by(reader, current))
+                 if optimized(d) and snapshot.get(d).kind == "table"}
+    declared = {r["resolved"] for r in _references(snapshot.get(identity))
+                if r.get("namespace") == "type" and r["resolved"] and optimized(r["resolved"])}
+    found = [f"it reads or writes the memory-optimized table {t}" for t in sorted(used)]
+    found += [f"it takes or declares the memory-optimized table type {t.removeprefix(names.TYPE_PREFIX)}"
+              for t in sorted(declared)]
+    if snapshot.get(identity).has_fact("natively_compiled", SOURCE):
+        found.append(f"{identity} is natively compiled")
+    if not found:
+        return None
+    return NotReconcilableLocally("The sandbox does not recreate memory-optimized objects: " + "; ".join(found) + ".",
+                                  MEMORY_OPTIMIZED_OBJECTS)
 
 
 def _vocabulary(column: dict) -> dict:
