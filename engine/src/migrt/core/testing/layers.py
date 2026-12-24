@@ -1,5 +1,8 @@
 """The order of layers (spec "The testing module"): cheapest first, stopping at the first failure.
 
+Before them, an artefact without manual work that cannot run in the sandbox, or that runs something not "Reconciled",
+gets that outcome, and no runner is opened.
+
 1. Code checks: the target's, already run on the generated file; the verdict records their result.
 2. Static check: the generated code runs on empty tables built from the catalog; an error there, unless the original
    raises the same one, shows the code is broken. Its result's columns are compared with the original's described shape (names exactly, types through the mapping).
@@ -45,7 +48,11 @@ UNCOUNTED = {"text": "The original raised an error. The server counts no rows fo
 
 
 class NotReconcilableLocally(Exception):
-    """A runner cannot run its side in the sandbox, with the reason; no remote tier is given."""
+    """A side cannot run in the sandbox, with the reason; no remote tier is given. `waits_for` is what would build it."""
+
+    def __init__(self, reason: str, waits_for: tuple[str, ...] = ()):
+        super().__init__(reason)
+        self.waits_for = waits_for
 
 
 class ClientDisagrees(Exception):
@@ -95,6 +102,9 @@ class Subject:
     procedure: bool = False                          # only its first result set has a described shape
     carries_on: frozenset[int] = frozenset()         # errors the original carries on after and the conversion stops at
     unchecked: tuple[dict, ...] = ()                 # notes on what no layer checks about this artefact
+    cannot_run: NotReconcilableLocally | None = None    # known before anything runs
+    # What it runs and must wait for: identity -> the outcome told for it, None where there is no verdict.
+    dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -140,7 +150,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         environment = {k: v for made in opened for k, v in sorted(made.environment.items())}
         return verdict.Verdict(subject.artefact, subject.snapshot, outcome, reason, layers, verdict.fingerprint(defined),
                                defined, {"visible": seeds.visible, "holdout": seeds.holdout}, ran_on, evidence,
-                               tuple(notes), subject.manual_items, tuple(inputs), environment)
+                               tuple(notes), subject.manual_items, tuple(inputs), environment, subject.dependencies)
 
     def runner(open_it: Callable, side: str):
         made = open_it()
@@ -148,11 +158,20 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         ran_on[side] = made.where
         return made
 
+    statuses[1] = verdict.PASSED if subject.layer1_passed else verdict.LAYER_FAILED
+    failed_checks = None if subject.layer1_passed else {"layer": 1, "failures": list(subject.layer1_failures)}
+    if not subject.manual_items:     # what will not be run is decided before the code checks send it to repair
+        if subject.cannot_run is not None:
+            reason = str(subject.cannot_run)
+            notes.append({"text": reason, "waits_for": list(subject.cannot_run.waits_for)})
+            return build(verdict.NOT_RECONCILABLE_LOCALLY, reason, failed_checks)
+        blocking = [f"{d} has no verdict" if outcome is None else f'{d} has the verdict "{outcome}"'
+                    for d, outcome in sorted(subject.dependencies.items()) if outcome != verdict.RECONCILED]
+        if blocking:
+            return build(verdict.BLOCKED_BY_DEPENDENCY, "What it runs has not all reached \"Reconciled\": "
+                                                        + "; ".join(blocking) + ".", failed_checks)
     if not subject.layer1_passed:
-        statuses[1] = verdict.LAYER_FAILED
-        return build(verdict.FAILED, "Layer 1, the code checks, failed.",
-                     {"layer": 1, "failures": list(subject.layer1_failures)})
-    statuses[1] = verdict.PASSED
+        return build(verdict.FAILED, "Layer 1, the code checks, failed.", failed_checks)
     if subject.manual_items:
         return build(verdict.NOT_TESTABLE, "The generated code holds manual work, so it cannot be reconciled: there is "
                                            "no partial reconciliation.")

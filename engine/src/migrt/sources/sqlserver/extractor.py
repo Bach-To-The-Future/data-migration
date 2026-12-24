@@ -755,6 +755,8 @@ class _Database:
             if behaviour:
                 facts.append(Fact("skeleton", "table_behaviour", behaviour,
                                   Provenance("server", "sys.tables, sys.indexes")))
+            if any(t["object_id"] == oid and t.get("is_memory_optimized") for t in rows["sys.tables"]):
+                facts.append(Fact(SOURCE, "memory_optimized", True, Provenance("server", "sys.tables")))
         else:
             facts += [f for f in self.constraint_facts(oid) if f.name == "unique_indexes"]
         return facts
@@ -840,6 +842,8 @@ class _Database:
         facts = [Fact(SOURCE, "ansi_nulls", bool(module["uses_ansi_nulls"]), p),
                  Fact(SOURCE, "quoted_identifier", bool(module["uses_quoted_identifier"]), p),
                  Fact(SOURCE, "schema_bound", bool(module["is_schema_bound"]), p)]
+        if module.get("uses_native_compilation"):
+            facts.append(Fact(SOURCE, "natively_compiled", True, p))
         if text is None:
             # The self-check proved VIEW DEFINITION is held, so a NULL definition is encryption.
             facts += [Fact("skeleton", "source_text", None, p), Fact("skeleton", "extractable", False, p),
@@ -956,6 +960,8 @@ class _Database:
                                                       zip(self.shape(oid), self.columns.get(oid, []))],
                               Provenance("server", "sys.table_types, sys.columns"))]
                 facts += self.constraint_facts(oid)
+                if table_types[t["user_type_id"]].get("is_memory_optimized"):
+                    facts.append(Fact(SOURCE, "memory_optimized", True, Provenance("server", "sys.table_types")))
                 out.append(CatalogObject(identity, "table_type", tuple(facts)))
             elif t["is_assembly_type"]:
                 out.append(CatalogObject(identity, "user_type", (Fact("skeleton", "clr_type", True, p),)))

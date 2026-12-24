@@ -317,6 +317,17 @@ def _ignores_duplicates(options) -> bool | None:
     return found[-1] if found else None
 
 
+def _memory_optimization(table: _Object, options) -> None:
+    for option in options or []:
+        if _kind(option) == "MemoryOptimizedTableOption":
+            table.data["memory_optimized"] = str(option.OptionState) == "On"
+
+
+def _memory_facts(obj: _Object, p: Provenance) -> list[Fact]:
+    """Written only when it is ON."""
+    return [Fact(SOURCE, "memory_optimized", True, p)] if obj.data.get("memory_optimized") else []
+
+
 def _sets_behaviour(fragment) -> bool:
     """Whether an ALTER that changes no table shape still changes how a table behaves."""
     if _kind(fragment) == "AlterTableSetStatement":
@@ -751,6 +762,7 @@ class _Replay:
         self.new_table(table)
         self.add_elements(table, s.fragment.Definition, s)
         self.versioning(table, s.fragment.Options)
+        _memory_optimization(table, s.fragment.Options)
 
     def versioning(self, table: _Object, options) -> None:
         for option in options or []:
@@ -787,6 +799,7 @@ class _Replay:
                             assumed)
         self.new_table(table)
         self.add_elements(table, s.fragment.Definition, s)
+        _memory_optimization(table, s.fragment.Options)
 
     def create_CreateTypeUddtStatement(self, s: _Statement) -> None:
         found = self.target(s.fragment.Name, s)
@@ -1408,6 +1421,7 @@ class _Replay:
                      + (["ignore_duplicate_keys"] if any(k and k.get("ignore_dup_key") for k in keys) else []))
         if behaviour:
             facts.append(Fact("skeleton", "table_behaviour", behaviour, p))
+        facts += _memory_facts(obj, p)
         if obj.data.get("unresolved"):
             # The table cannot be recreated as the client has it: artefacts that write it are
             # "Not reconcilable locally" downstream (decided by the owner on #40).
@@ -1418,7 +1432,7 @@ class _Replay:
     def table_type_object(self, obj: _Object) -> CatalogObject:
         p = obj.provenance
         columns, assumed = self.columns(obj)
-        facts = [Fact("skeleton", "columns", columns, p), *self.constraint_facts(obj, p)]
+        facts = [Fact("skeleton", "columns", columns, p), *self.constraint_facts(obj, p), *_memory_facts(obj, p)]
         return CatalogObject(obj.identity, "table_type", tuple(facts + self.assumed_fact(obj, assumed)))
 
     def user_type_object(self, obj: _Object) -> CatalogObject:
@@ -1501,6 +1515,8 @@ class _Replay:
                       Fact("skeleton", "secrets", _marked("source_text", secrets.in_text(text)), p)]
             if _has_option(f, "Encryption"):
                 facts.append(Fact(SOURCE, "with_encryption", True, p))
+            if _has_option(f, "NativeCompilation") or _has_option(f, "NativeCompile"):   # a trigger's says the second
+                facts.append(Fact(SOURCE, "natively_compiled", True, p))
         if obj.kind in ("view", "inline_function"):
             facts.append(Fact("skeleton", "result_shape_unavailable",
                               "a view's or inline function's columns come from a server's metadata; from a file they "

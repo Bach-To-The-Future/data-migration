@@ -19,6 +19,7 @@ FAILED = "Failed"
 NOT_TESTABLE = "Not testable: contains manual work"
 NOT_RECONCILABLE_LOCALLY = "Not reconcilable locally"
 BLOCKED_BY_DEFECT = "Blocked by a testing-module defect"
+BLOCKED_BY_DEPENDENCY = "Blocked by a dependency"
 NOT_RECONCILED = "Not reconciled"
 
 PASSED, LAYER_FAILED, NOT_RUN, NOT_BUILT = "passed", "failed", "not run", "not built"
@@ -66,6 +67,8 @@ class Verdict:
     # The versions it ran on, by component, as each runner reports its own side; None where a version is not known.
     # Not part of the test definition: an environment is where a verification ran, not what it checked.
     environment: dict = dataclasses.field(default_factory=dict)
+    # What it was told about what the artefact runs: identity -> the supplied outcome that counted, else None.
+    dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
 
     def to_json(self) -> str:
         return json.dumps({"artefact": self.artefact, "snapshot": self.snapshot, "outcome": self.outcome,
@@ -74,7 +77,8 @@ class Verdict:
                            "definition": self.definition,
                            "seeds": {k: list(v) for k, v in self.seeds.items()}, "ran_on": self.ran_on,
                            "evidence": self.evidence, "notes": list(self.notes),
-                           "manual_items": list(self.manual_items), "environment": self.environment},
+                           "manual_items": list(self.manual_items), "environment": self.environment,
+                           "dependencies": self.dependencies},
                           sort_keys=True, ensure_ascii=False, indent=2)
 
     @staticmethod
@@ -84,7 +88,7 @@ class Verdict:
                        tuple(Layer.from_json(layer) for layer in data["layers"]), data["fingerprint"], data["definition"],
                        {role: tuple(values) for role, values in data["seeds"].items()}, data["ran_on"], data["evidence"],
                        tuple(data["notes"]), tuple(data["manual_items"]), tuple(data["inputs"]),
-                       data.get("environment", {}))
+                       data.get("environment", {}), data.get("dependencies", {}))
 
 
 def definition(catalogue_versions: dict) -> dict:

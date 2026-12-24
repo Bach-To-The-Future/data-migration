@@ -26,6 +26,14 @@ def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[s
         if not any(r["resolved"] == table for r in references):
             called.discard(table)
     found = {d for d in called if reader.snapshot.has(d) and reader.kind_of(d) in CALLED_KINDS}
+    for table in written_by(reader, identity, may_read):
+        found |= {t for t in reader.triggers_on(table) if reader.value(t, "enabled")}
+    return frozenset(found)
+
+
+def written_by(reader: CatalogReader, identity: str, may_read: Callable[[str], bool] = lambda view: True) -> set[str]:
+    """What `identity` writes: by its own statements, and from there through views and foreign key actions."""
+    references = reader.value(identity, "references") if reader.has_fact(identity, "references") else []
     written = {r["resolved"] for r in references if r["write"] and r["resolved"]}
     if written:
         also: dict[str, set[str]] = {}          # table -> the tables a foreign key action writes when it is written
@@ -44,9 +52,14 @@ def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[s
 
         for target in list(written):
             written |= everything_run(target, also_written)
-    for table in written:
-        found |= {t for t in reader.triggers_on(table) if reader.value(t, "enabled")}
-    return frozenset(found)
+    return written
+
+
+def run_outside_cycle(identity: str, directly: Callable[[str], Iterable[str]]) -> frozenset[str]:
+    """What must be "Reconciled" before `identity` is verified: all that it, or any member of its cycle, runs directly,
+    outside the cycle. The members of a cycle are one unit, so they do not wait for one another."""
+    cycle = {identity} | {m for m in everything_run(identity, directly) if identity in everything_run(m, directly)}
+    return frozenset(d for member in cycle for d in directly(member)) - cycle
 
 
 def everything_run(identity: str, directly: Callable[[str], Iterable[str]]) -> frozenset[str]:

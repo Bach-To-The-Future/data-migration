@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import functools
 import hashlib
 import json
 import os
@@ -22,7 +23,7 @@ import pathlib
 import uuid
 from typing import Sequence
 
-from .core import callgraph, checker, control_db, report, secrets, writes
+from .core import callgraph, checker, control_db, report, run_plan, secrets, writes
 from .core.differences import Catalogue
 from .core.catalog import CatalogReader, Snapshot, origin
 from .core.ir import FORMAT_VERSION, Artefact
@@ -363,18 +364,29 @@ class StaleVerdict(Exception):
 
 
 def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: str, out_dir: pathlib.Path,
-              sandbox: Sandbox, folders: Sequence[Folder] = (), settings: FolderSettings | None = None) -> ReconcileResult:
+              sandbox: Sandbox, folders: Sequence[Folder] = (), settings: FolderSettings | None = None,
+              dependencies: Sequence[Verdict] = ()) -> ReconcileResult:
     """Reconcile one artefact (database.schema.name): extract, generate its delivered project under out_dir, and run the
     testing module's layers on it, with the original in its own scratch database on the sandbox SQL Server and the
     generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
     blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those without parameters
-    that call no procedure and write only tables the delivered project can describe: the others are "Not reconciled"."""
+    that call no procedure and write only tables the delivered project can describe: the others are "Not reconciled".
+
+    `dependencies` are the verdicts already reached for what the artefact runs. One counts only if it is of that artefact,
+    on the same snapshot and under the current fingerprint; without a "Reconciled" one for everything it runs, the
+    artefact is "Blocked by a dependency"."""
     dsn = _control(engagement)
     snapshot = extract(engagement, source, folders, settings, sandbox)
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
-    return _reconcile_snapshot(engagement, dsn, snapshot, artefact, pathlib.Path(out_dir), sandbox, None)
+    versions = _differences().versions()
+    told: dict[str, str | None] = {}
+    for found in dependencies:
+        if found.snapshot == snapshot.id and verdict_definition.is_valid(found, versions):
+            if told.get(found.artefact, verdict_definition.RECONCILED) == verdict_definition.RECONCILED:
+                told[found.artefact] = found.outcome        # of several, one that is not "Reconciled" stands
+    return _reconcile_snapshot(engagement, dsn, snapshot, artefact, pathlib.Path(out_dir), sandbox, None, told)
 
 
 def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.Path, sandbox: Sandbox) -> ReconcileResult:
@@ -396,7 +408,7 @@ def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.P
     dsn = _control(engagement)
     snapshot = control_db.load_snapshot(dsn, record.snapshot)
     again = _reconcile_snapshot(engagement, dsn, snapshot, record.artefact, pathlib.Path(out_dir), sandbox,
-                                layers.Seeds.recorded(record))
+                                layers.Seeds.recorded(record), record.dependencies)
     ran_in = again.verdict.environment or current                 # what the re-run ran in, where a runner opened
     report = verdict_definition.compare_rerun(record, again.verdict, ran_in)   # raises RerunDefect, loudly
     again.verdict_path.with_suffix(".rerun.json").write_text(json.dumps(report.to_json(), indent=2, sort_keys=True) + "\n",
@@ -409,33 +421,54 @@ def _address(sandbox: Sandbox) -> shapes.SandboxAddress:
 
 
 def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, artefact: str, out_dir: pathlib.Path,
-                        sandbox: Sandbox, seeds: layers.Seeds | None) -> ReconcileResult:
+                        sandbox: Sandbox, seeds: layers.Seeds | None, told: dict[str, str | None]) -> ReconcileResult:
     """Generate one artefact's delivered project from a stored snapshot and run the testing module's layers on it, with
-    the given seeds, or with the ones drawn for this snapshot and artefact."""
+    the given seeds, or with the ones drawn for this snapshot and artefact. `told` holds the outcomes known of what it
+    runs."""
     differences = _differences()
     parts = {identity: value[:3] for identity, value in _name_parts(snapshot).items()}
     adjusted = target_names.Names(control_db.name_adjustments(dsn), parts)
     [resolved] = _project_kinds(snapshot, [artefact])
-    # A callee belongs to the project, so that a call to it is generated and not manual work.
-    project_kinds = _project_kinds(snapshot, [resolved, *source_reconciliation.callees_of(snapshot, resolved)])
-    built = _generate_artefact(snapshot, artefact, differences, adjusted, project_kinds,
-                               closing_calls(snapshot, project_kinds))
+    # What it reads or calls belongs to the project, so that the code reaching it is generated and not manual work.
+    used_modules = source_reconciliation.modules_used(snapshot, resolved)
+    project_kinds = _project_kinds(snapshot, [resolved, *used_modules])
+    closing = closing_calls(snapshot, project_kinds)
+    built = _generate_artefact(snapshot, artefact, differences, adjusted, project_kinds, closing)
     identity = built.ir.identity
     if built.ir.artefact_type not in ("view", "procedure"):
         raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
     procedure = built.ir.artefact_type == "procedure"
     described = _descriptions(snapshot, [built.ir], adjusted)
+    others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing) for m in used_modules]
     project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
                   semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
-                  units=[project.Unit(built.ir, built.file)], error_mapping=source_errors.load(),
+                  units=[project.Unit(made.ir, made.file) for made in (built, *others)],
+                  error_mapping=source_errors.load(),
                   table_descriptions=described.text)
 
+    reader = CatalogReader(snapshot, names.resolve)
+
+    @functools.cache
+    def dependencies_of(current: str) -> Sequence[str]:
+        if current == identity:
+            return built.ir.dependencies
+        if not reader.value(current, "extractable"):
+            return ()
+        return lowering.lower_source(reader, current).dependencies
+
+    @functools.cache
+    def runs(current: str) -> frozenset[str]:
+        return run_plan.runs_directly(reader, current, dependencies_of(current))
+
+    waits_on = {d: told.get(d) for d in sorted(run_plan.run_outside_cycle(identity, runs))}
     tables = source_reconciliation.slice_of(snapshot, identity)
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
                              carries_on=source_errors.carries_on(built.ir) if procedure else frozenset(),
-                             unchecked=_unchecked_of_writes(built.ir) if procedure else ())
+                             unchecked=_unchecked_of_writes(built.ir) if procedure else (),
+                             cannot_run=source_reconciliation.memory_optimized_use(snapshot, identity),
+                             dependencies=waits_on)
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
