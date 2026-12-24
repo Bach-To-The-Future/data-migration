@@ -76,6 +76,8 @@ SHOP = [
     table("Loop"),
     deletes("uspLoop", "Loop"),
     trigger("trLoop", "Loop", "EXEC s.uspLoop;"),
+    "CREATE PROCEDURE s.uspSelf AS BEGIN SELECT Id FROM s.Item; EXEC s.uspSelf; END",
+    "CREATE PROCEDURE s.uspCallsSelf AS EXEC s.uspSelf",
 ]
 
 NATIVE = ("WITH NATIVE_COMPILATION, SCHEMABINDING AS BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, "
@@ -340,6 +342,10 @@ def test_c2_members_of_a_cycle_through_a_trigger_do_not_block_one_another(shop_r
     v = shop_run("uspLoop").verdict
     assert v.outcome != BLOCKED and set(v.dependencies.values()) <= {None}, v.to_json()
     assert shop("uspLoop") not in v.dependencies
+
+
+def test_c2_a_caller_of_a_self_recursive_procedure_is_blocked_though_the_callee_cannot_be_generated(shop_run):
+    assert_blocked(shop_run("uspCallsSelf").verdict, {shop("uspSelf"): None})
 
 
 # ---------------------------------------------------------------- 3: memory-optimized objects

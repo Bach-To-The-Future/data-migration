@@ -226,3 +226,27 @@ def test_c8_a_trigger_and_a_batch_are_still_refused(database, engagement, tmp_pa
     with pytest.raises(ValueError, match="batch"):
         reconciled_early(engagement, tmp_path / "batch", f"batch:{helpers.DATABASE}/count.sql",
                          folders=[engine.Folder(files, helpers.DATABASE)])
+
+
+# Every kind of constraint a definition may leave unnamed; a server names each one, a folder cannot.
+UNNAMED = [
+    "CREATE SCHEMA s",
+    """CREATE TABLE s.Keeper (Id int NOT NULL PRIMARY KEY, Code int NOT NULL UNIQUE,
+        Qty int NOT NULL DEFAULT (0) CHECK (Qty > -2000000000))""",
+    "CREATE TABLE s.Pet (Id int NOT NULL, KeeperId int NOT NULL REFERENCES s.Keeper (Id), PRIMARY KEY (Id, KeeperId))",
+    "CREATE PROCEDURE s.uspPets AS SELECT p.Id, k.Code FROM s.Pet AS p JOIN s.Keeper AS k ON k.Id = p.KeeperId",
+]
+
+
+def test_constraints_a_folder_gives_no_name_are_recreated(engagement, tmp_path):
+    from migrt import engine
+
+    files = tmp_path / "files"
+    files.mkdir()
+    for i, batch in enumerate(UNNAMED):
+        (files / f"{i:02d}.sql").write_text(batch + "\n", encoding="utf-8")
+    settings = engine.FolderSettings({helpers.DATABASE: "SQL_Latin1_General_CP1_CI_AS"}, "UTC", "2022",
+                                     {helpers.DATABASE: 160}, "us_english")
+    v = engine.reconcile(engagement, None, helpers.name("uspPets"), tmp_path / "out", helpers.sandbox(),
+                         folders=[engine.Folder(files, helpers.DATABASE)], settings=settings).verdict
+    assert statuses(v) == PASSING, v.to_json()

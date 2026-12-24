@@ -459,10 +459,10 @@ class Runner:
 
         primary = table.fact("primary_key").value if table.has_fact("primary_key") else None
         if primary:
-            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.quote(primary['name'])} PRIMARY KEY "
+            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.constraint_name(primary['name'])} PRIMARY KEY "
                        f"{primary['index_type']} ({keyed(primary['columns'])})")
         for unique in table.fact("unique_constraints").value if table.has_fact("unique_constraints") else []:
-            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.quote(unique['name'])} UNIQUE "
+            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.constraint_name(unique['name'])} UNIQUE "
                        f"{unique['index_type']} ({keyed(unique['columns'])})")
         for index in table.fact("unique_indexes").value if table.has_fact("unique_indexes") else []:
             if index["enabled"]:
@@ -473,10 +473,11 @@ class Runner:
                            f"({keyed(index['columns'])}){include}{where}")
         for check in table.fact("check_constraints").value if table.has_fact("check_constraints") else []:
             trusted = "CHECK" if check["trusted"] else "NOCHECK"
-            out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {shapes.quote(check['name'])} CHECK "
-                       f"{check['definition']}")
+            named = shapes.constraint_name(check["name"])
+            # A server's definition is in parentheses, and a definition file's need not be.
+            out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {named} CHECK ({check['definition']})")
             if not check["enabled"]:
-                out.append(f"ALTER TABLE {name} NOCHECK CONSTRAINT {shapes.quote(check['name'])}")
+                out.append(f"ALTER TABLE {name} NOCHECK CONSTRAINT {named}")
         return out
 
     def _foreign_keys(self, table: CatalogObject) -> list[str]:
@@ -487,11 +488,12 @@ class Runner:
             columns = ", ".join(shapes.quote(c) for c in fk["columns"])
             referenced = ", ".join(shapes.quote(c) for c in fk["referenced_columns"])
             trusted = "CHECK" if fk["trusted"] else "NOCHECK"
-            out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {shapes.quote(fk['name'])} FOREIGN KEY "
+            named = shapes.constraint_name(fk["name"])
+            out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {named} FOREIGN KEY "
                        f"({columns}) REFERENCES {parent} ({referenced}) ON DELETE {fk['on_delete'].replace('_', ' ')} "
                        f"ON UPDATE {fk['on_update'].replace('_', ' ')}")
             if not fk["enabled"]:
-                out.append(f"ALTER TABLE {name} NOCHECK CONSTRAINT {shapes.quote(fk['name'])}")
+                out.append(f"ALTER TABLE {name} NOCHECK CONSTRAINT {named}")
         return out
 
     def _master(self) -> Connection:
