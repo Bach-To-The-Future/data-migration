@@ -12,6 +12,9 @@ prints:
   barrier is);
 - the procedures with at most 1 and at most 3 blockers left, and how many generate whole, against the ceiling (a
   procedure with dynamic SQL or a schema change is manual work for good, so it is never whole);
+- how many of the whole ones are runnable (everything each runs, directly or further down, is whole too: `core/run_plan.py`
+  says what runs), and for each that is not, what it runs and what is left in it; of a held-out dependency only that there is
+  one;
 - the table by waiting ticket: the procedures each ticket stops, and the ones it is the only remaining ticket for;
 - with `--full`, the table by kind of construct and the table by procedure;
 - for the benchmark half, how many artefacts of each converted type (views, functions, procedures, triggers and batch
@@ -39,6 +42,7 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+import functools
 import json
 import os
 import pathlib
@@ -70,6 +74,9 @@ class Measurement:
     tickets: dict[str, tuple[str, ...]]      # kind -> the tickets it waits for (`none` where no ticket has taken it)
     scope: str = "development"               # whose artefacts these are (membership.SCOPES)
     benchmark: dict[str, tuple[int, int]] | None = None    # converted type -> (whole, all) in the benchmark half
+    runnable: int | None = None              # how many of the whole ones are runnable; None where not recorded
+    # the rows of "Whole but not runnable": procedure, what it runs, its kind, what is left in it. They are not saved.
+    not_runnable: tuple[tuple[str, str, str, str], ...] = dataclasses.field(default=(), compare=False)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -89,6 +96,7 @@ class Summary:
     ceiling: int
     by_ticket: list[TicketRow]
     by_kind: list[tuple[str, tuple[str, ...], int, int]]       # kind, tickets, procedures it stops, procedures it alone stops
+    runnable: int | None
 
 
 def tickets_of(kind: str, tickets: dict[str, tuple[str, ...]]) -> tuple[str, ...]:
@@ -116,14 +124,16 @@ def summarise(m: Measurement) -> Summary:
         procedures=len(blockers), root_blockers=sum(len(k) for k in blockers.values()),
         at_most_1=sum(len(k) <= 1 for k in blockers.values()), at_most_3=sum(len(k) <= 3 for k in blockers.values()),
         whole=sum(not k for k in blockers.values()), ceiling=sum(not (k & FOR_GOOD) for k in blockers.values()),
-        by_ticket=rows, by_kind=kinds)
+        by_ticket=rows, by_kind=kinds, runnable=m.runnable)
 
 
 def headline(s: Summary) -> list[str]:
     return [f"procedures and triggers measured: {s.procedures}",
             f"root blockers remaining: {s.root_blockers}",
             f"procedures with at most 1 left: {s.at_most_1}; at most 3 left: {s.at_most_3}",
-            f"whole: {s.whole} of {s.procedures} (ceiling {s.ceiling}: the rest hold dynamic SQL or a schema change)"]
+            f"whole: {s.whole} of {s.procedures} (ceiling {s.ceiling}: the rest hold dynamic SQL or a schema change)",
+            "runnable: not recorded" if s.runnable is None else
+            f"runnable: {s.runnable} of the {s.whole} whole (everything it runs is whole too)"]
 
 
 def benchmark_whole(whole: dict[str, bool], members) -> dict[str, tuple[int, int]]:
@@ -152,6 +162,9 @@ def report(m: Measurement, *, full: bool = False) -> str:
     lines = [*banner, *headline(s), f"measured: {MEASURED[m.scope]}", *proxy, "", CAVEAT, "", "By waiting ticket", "",
              "| ticket | procedures it stops | only remaining ticket for |", "|---|---|---|"]
     lines += [f"| {r.ticket} | {r.procedures} | {r.only} |" for r in s.by_ticket]
+    if m.not_runnable:
+        lines += ["", "Whole but not runnable", "", "| procedure | it runs | kind | left in it |", "|---|---|---|---|"]
+        lines += [f"| {p} | {run} | {kind} | {left} |" for p, run, kind, left in m.not_runnable]
     if full:
         lines += ["", "By kind of construct", "",
                   "| blocker kind | waiting ticket | procedures it stops | procedures it alone stops |", "|---|---|---|---|"]
@@ -179,7 +192,8 @@ def compare(before: Measurement, after: Measurement) -> str:
     a, b = summarise(before), summarise(after)
     pairs = [("root blockers remaining", a.root_blockers, b.root_blockers),
              ("procedures with at most 1 left", a.at_most_1, b.at_most_1),
-             ("procedures with at most 3 left", a.at_most_3, b.at_most_3), ("whole", a.whole, b.whole)]
+             ("procedures with at most 3 left", a.at_most_3, b.at_most_3), ("whole", a.whole, b.whole),
+             ("runnable", *("not recorded" if n is None else n for n in (a.runnable, b.runnable)))]
     return "\n".join(f"{name}: {x} -> {y}" for name, x, y in pairs) + "\n"
 
 
@@ -218,12 +232,14 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
     With `project`, each one is generated with the others that a run generates, so a view or a function it reads or calls is an
     import: the project holds every artefact, but nothing outside `scope` is generated. A measurement of the development corpus
     also generates every converted artefact of its benchmark half, and counts the whole ones (the snapshot needs the batch
-    scripts: `extract_corpus`)."""
+    scripts: `extract_corpus`). Whatever a whole procedure or trigger runs is generated too, to say whether it is runnable;
+    in the development scope a held-out artefact is never generated, and what it runs is never followed."""
     members = members or membership.Membership.load()
     sys.path[:0] = [str(ROOT / "engine" / "src"), str(ROOT / "engine" / "tests")]
     from generation_helpers import names_for         # the recorded name rules for a snapshot, with no control database
 
     from migrt import engine
+    from migrt.core import run_plan
     from migrt.core.catalog import CatalogReader
     from migrt.core.differences import Catalogue
     from migrt.sources.sqlserver import differences as source_differences, lowering, names, statement_effects
@@ -233,16 +249,35 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
     catalogue = Catalogue(source_differences.half(), target_differences.half())
     in_project = {o.identity: o.kind for o in snapshot.objects if o.kind in engine.GENERATED_KINDS
                   and reader.value(o.identity, "extractable")} if project else {}
+    def withheld(identity: str) -> bool:
+        held = members.held_out(identity)       # one the manifest does not know raises, in every scope
+        return held and scope == "development"
+
     closing = engine.closing_calls(snapshot, in_project)
 
-    def build(o):
-        artefact = lowering.lower_source_with_tree(reader, o.identity)[0]
-        dependencies = generator.Dependencies(
-            kinds={dep: reader.kind_of(dep) for dep in artefact.dependencies if snapshot.has(dep)},
-            generated={i for i, k in in_project.items() if k in engine.CALLABLE_KINDS and i != o.identity},
-            closing=closing.get(o.identity, frozenset()))
-        return artefact, generator.generate(artefact, snapshot.id, "0.0.0", catalogue,
-                                            names_for(snapshot, {o.identity: o.kind}), dependencies, statement_effects.effect)
+    @functools.cache
+    def build(identity: str):
+        with members.withheld(identity):
+            artefact = lowering.lower_source_with_tree(reader, identity)[0]
+            dependencies = generator.Dependencies(
+                kinds={dep: reader.kind_of(dep) for dep in artefact.dependencies if snapshot.has(dep)},
+                generated={i for i, k in in_project.items() if k in engine.CALLABLE_KINDS and i != identity},
+                closing=closing.get(identity, frozenset()))
+            return artefact, generator.generate(
+                artefact, snapshot.id, "0.0.0", catalogue, names_for(snapshot, {identity: snapshot.get(identity).kind}),
+                dependencies, statement_effects.effect)
+
+    @functools.cache
+    def look(identity: str) -> tuple[frozenset[str], frozenset[str]]:
+        """What is left in one artefact, and what it runs directly."""
+        if reader.kind_of(identity).startswith("clr_"):
+            return frozenset({"clr_code"}), frozenset()
+        if not reader.value(identity, "extractable"):
+            return frozenset({"unreadable_text"}), frozenset()
+        artefact, generated = build(identity)
+        with members.withheld(identity):
+            return (frozenset(blockers_of(artefact, generated)),
+                    run_plan.runs_directly(reader, identity, artefact.dependencies))
 
     artefacts = sorted((o for o in snapshot.objects if o.kind in engine.GENERATED_KINDS), key=lambda o: o.identity)
     blockers: dict[str, frozenset[str]] = {}
@@ -257,8 +292,7 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
             if proxied:
                 whole[o.identity] = False           # it is manual work, so it is not whole
             continue
-        with members.withheld(o.identity):
-            artefact, generated = build(o)
+        artefact, generated = build(o.identity)
         if proxied:
             whole[o.identity] = not generated.manual_items
         if not measured:
@@ -268,18 +302,28 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
         nodes = {n.id: n for n in artefact.nodes()}
         for item in generated.manual_items:
             waits[nodes[item.node].kind] |= set(item.waits_for)
+    runnable = 0
+    not_runnable: list[tuple[str, str, str, str]] = []
+    for name in (name for name, kinds in blockers.items() if not kinds):
+        run = sorted(run_plan.everything_run(name, lambda i: () if withheld(i) else look(i)[1]))
+        rows = [(name, i, reader.kind_of(i), ", ".join(sorted(look(i)[0]))) for i in run if not withheld(i) and look(i)[0]]
+        if any(withheld(i) for i in run):
+            rows.append((name, "blocked by a held-out dependency", "", ""))
+        runnable += not rows
+        not_runnable += rows
     handled = generator.handled_kinds()
     tickets: dict[str, tuple[str, ...]] = {}
     for kind in {k for kinds in blockers.values() for k in kinds}:
         known = set(waits.get(kind, ())) or set(untranslatable.waits_for_kind(kind, handled))
         tickets[kind] = tuple(sorted(known)) or (NO_TICKET,)
-    return Measurement(blockers, tickets, scope, benchmark_whole(whole, members) if scope == "development" else None)
+    return Measurement(blockers, tickets, scope, benchmark_whole(whole, members) if scope == "development" else None,
+                       runnable, tuple(not_runnable))
 
 
 def to_json(m: Measurement) -> str:
     return json.dumps({"blockers": {p: sorted(k) for p, k in sorted(m.blockers.items())},
                        "tickets": {k: list(t) for k, t in sorted(m.tickets.items())},
-                       "scope": m.scope, "benchmark": m.benchmark}, indent=1, sort_keys=True)
+                       "scope": m.scope, "benchmark": m.benchmark, "runnable": m.runnable}, indent=1, sort_keys=True)
 
 
 def from_json(text: str) -> Measurement:
@@ -287,7 +331,8 @@ def from_json(text: str) -> Measurement:
     benchmark = data.get("benchmark")
     return Measurement({p: frozenset(k) for p, k in data["blockers"].items()}, {k: tuple(t) for k, t in data["tickets"].items()},
                        data.get("scope", "all"),        # a file that does not say was written when everything was measured
-                       None if benchmark is None else {t: (v[0], v[1]) for t, v in benchmark.items()})
+                       None if benchmark is None else {t: (v[0], v[1]) for t, v in benchmark.items()},
+                       data.get("runnable"))
 
 
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:

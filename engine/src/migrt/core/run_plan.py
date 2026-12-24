@@ -1,0 +1,52 @@
+"""What an artefact runs (spec section 10, "Dependencies"): a procedure or function it calls, a view or function it reads, an
+enabled trigger on a table or view it writes, by its own statements, through a view, or by the foreign key actions they set
+off. External references are ignored.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable
+
+from .catalog import CatalogReader
+
+CALLED_KINDS = frozenset({"view", "scalar_function", "inline_function", "table_function", "procedure", "clr_procedure",
+                          "clr_scalar_function", "clr_table_function", "clr_aggregate"})
+
+
+def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[str]) -> frozenset[str]:
+    """What `identity` itself runs. `dependencies` is its `Artefact.dependencies`."""
+    found = {d for d in dependencies if reader.snapshot.has(d) and reader.kind_of(d) in CALLED_KINDS}
+    written = set()
+    if reader.has_fact(identity, "references"):
+        written = {r["resolved"] for r in reader.value(identity, "references") if r["write"] and r["resolved"]}
+    if written:
+        also: dict[str, set[str]] = {}          # table -> the tables a foreign key action writes when it is written
+        for obj in reader.snapshot.objects:
+            if obj.kind == "table" and reader.has_fact(obj.identity, "foreign_keys"):
+                for fk in reader.value(obj.identity, "foreign_keys"):
+                    if fk["enabled"] and (fk["on_delete"], fk["on_update"]) != ("NO_ACTION", "NO_ACTION"):
+                        also.setdefault(fk["references"], set()).add(obj.identity)
+
+        def also_written(target: str) -> Iterable[str]:
+            """A write to a view writes what it selects from."""
+            if reader.kind_of(target) != "view" or not reader.has_fact(target, "references"):
+                return also.get(target, ())
+            return [r["resolved"] for r in reader.value(target, "references")
+                    if r["resolved"] and reader.kind_of(r["resolved"]) in ("table", "view")]
+
+        for target in list(written):
+            written |= everything_run(target, also_written)
+    for table in written:
+        found |= {t for t in reader.triggers_on(table) if reader.value(t, "enabled")}
+    return frozenset(found)
+
+
+def everything_run(identity: str, directly: Callable[[str], Iterable[str]]) -> frozenset[str]:
+    """All that is run, directly or further down. It holds `identity` only when a cycle leads back to it."""
+    seen: set[str] = set()
+    pending = [identity]
+    while pending:
+        for found in directly(pending.pop()):
+            if found not in seen:
+                seen.add(found)
+                pending.append(found)
+    return frozenset(seen)
