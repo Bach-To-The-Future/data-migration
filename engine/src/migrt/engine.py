@@ -439,13 +439,6 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
     procedure = built.ir.artefact_type == "procedure"
     described = _descriptions(snapshot, [built.ir], adjusted)
-    others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing) for m in used_modules]
-    project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
-                  semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
-                  units=[project.Unit(made.ir, made.file) for made in (built, *others)],
-                  error_mapping=source_errors.load(),
-                  table_descriptions=described.text)
-
     reader = CatalogReader(snapshot, names.resolve)
 
     @functools.cache
@@ -461,13 +454,25 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         return run_plan.runs_directly(reader, current, dependencies_of(current))
 
     waits_on = {d: told.get(d) for d in sorted(run_plan.run_outside_cycle(identity, runs))}
+    cannot_run = source_reconciliation.memory_optimized_use(snapshot, identity)
+    # The project holds what the artefact reads and calls where it is run. One that is blocked is not generated with
+    # them: what it waits for may not generate at all.
+    runs_now = (not built.file.manual_items and cannot_run is None
+                and all(outcome == verdict_definition.RECONCILED for outcome in waits_on.values()))
+    others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
+              for m in (used_modules if runs_now else ())]
+    project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
+                  semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
+                  units=[project.Unit(made.ir, made.file) for made in (built, *others)],
+                  error_mapping=source_errors.load(),
+                  table_descriptions=described.text)
     tables = source_reconciliation.slice_of(snapshot, identity)
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
                              carries_on=source_errors.carries_on(built.ir) if procedure else frozenset(),
                              unchecked=_unchecked_of_writes(built.ir) if procedure else (),
-                             cannot_run=source_reconciliation.memory_optimized_use(snapshot, identity),
+                             cannot_run=cannot_run,
                              dependencies=waits_on)
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
