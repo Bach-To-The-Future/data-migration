@@ -459,7 +459,7 @@ class Queries(Expressions):
         out = []
         for relation in relations:
             if relation.columns is None:
-                raise Opaque(item, f"the columns of {relation.alias}, an external reference, are not known")
+                raise self.unknown_columns(item, relation)
             for name, t in relation.columns.items():
                 out.append(Node("column", self.span(item), t, {"relation": relation.alias, "table": relation.table,
                                                                "column": name, "output_name": name}, role="output"))
@@ -532,7 +532,7 @@ class Queries(Expressions):
 
     def external(self, ref, name: str, reason: str, alias: str | None = None) -> Node:
         alias = alias or name.split(".")[-1]
-        self.register(ref, Relation(alias, None, None))
+        self.register(ref, Relation(alias, None, None, external=name))
         return Node("external_reference", self.span(ref), None, {"name": name, "reason": reason, "alias": alias})
 
     def t_NamedTableReference(self, ref) -> Node:
@@ -544,7 +544,8 @@ class Queries(Expressions):
         if parts[-1].startswith("#"):
             return self.temp_table_reference(ref, parts, alias)
         if ref.TemporalClause is not None or ref.TableSampleClause is not None:
-            raise Opaque(ref, "FOR SYSTEM_TIME and TABLESAMPLE are not lowered yet")
+            raise Opaque(ref, "FOR SYSTEM_TIME and TABLESAMPLE are not lowered yet",
+                         unlowered="read_as_of" if ref.TableSampleClause is None else None)
         if len(parts) == 1:
             for frame in reversed(self.ctes):
                 relation = frame.get(self.fold(parts[0]))

@@ -43,6 +43,14 @@ DATE_PARTS = {"year": "year", "yy": "year", "yyyy": "year", "quarter": "quarter"
 NON_DETERMINISTIC = {"NEWID", "RAND", "NEWSEQUENTIALID"}
 CONCAT_ASSUMPTION = ("CONCAT_NULL_YIELDS_NULL is assumed ON where + joins strings: the module does not store it, and "
                      "every current client driver sets it ON. With it OFF, a NULL part would count as an empty string.")
+# What a fragment is, for a construct that has its own lowering still to come (`Opaque.unlowered`), by the parser's name for
+# it, or the function's. A construct that is not here has none, and is left to lowering assist.
+UNLOWERED = {"QUOTENAME": "quote_identifier", "SCHEMA_NAME": "catalog_lookup", "DATEFROMPARTS": "date_from_parts",
+             "SERVERPROPERTY": "session_value", "UpdateCall": "updated_column_test",
+             "NextValueForExpression": "next_sequence_value", "CreateIndexStatement": "temp_table_index"}
+# The catalog views whose columns lowering is still to be given. A column of any other external reference has no such plan.
+CATALOG_VIEWS_TO_LOWER = {"sys.database_principals", "sys.database_role_members", "sys.objects", "sys.procedures",
+                          "sys.schemas", "sys.sequences", "sys.tables"}
 
 
 class Opaque(Exception):
@@ -50,7 +58,8 @@ class Opaque(Exception):
     that can keep the source verbatim as an opaque fragment."""
 
     def __init__(self, fragment, reason: str, unlowered: str | None = None):
-        # `unlowered` names the operation the source is, where the representation has one and lowering does not make it
+        # `unlowered` names the operation the source is, where lowering is still to make it: by its kind in the vocabulary
+        # where it has one
         self.fragment, self.reason, self.unlowered = fragment, reason, unlowered
         super().__init__(reason)
 
@@ -66,6 +75,7 @@ class Relation:
     json: bool = False               # a named query that holds a FOR JSON
     recased: bool = False            # a named query read in another letter case than it is declared in
     ref: Any = None                  # the FROM item it was registered for (a parser fragment)
+    external: str | None = None      # the name of the external reference it is
 
 
 def type_name(fragment) -> str:
@@ -209,11 +219,17 @@ class Expressions:
         found = []
         for relation in candidates:
             if relation.columns is None:
-                raise Opaque(e, f"the columns of {relation.alias}, an external reference, are not known")
+                raise self.unknown_columns(e, relation)
             found += [(relation, name, t) for name, t in relation.columns.items() if self.fold(name) == self.fold(parts[-1])]
         if len(found) != 1:
             raise Opaque(e, f"column {'.'.join(parts)} does not resolve to exactly one column in scope")
         return found[0]
+
+    def unknown_columns(self, fragment, relation: Relation) -> Opaque:
+        """What a read of the columns of an external reference raises."""
+        coming = str(relation.external).casefold() in CATALOG_VIEWS_TO_LOWER
+        return Opaque(fragment, f"the columns of {relation.alias}, an external reference, are not known",
+                      unlowered="external_reference" if coming else None)
 
     # ------------------------------------------------------------------ typing helpers
 
@@ -320,7 +336,7 @@ class Expressions:
         kind = type_name(e)
         method = getattr(self, "x_" + kind, None)
         if method is None:
-            raise Opaque(e, f"{kind} is not lowered yet")
+            raise Opaque(e, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(kind))
         node = method(e)
         collation = getattr(e, "Collation", None)
         return node if collation is None else self.collated(e, node, str(collation.Value))
@@ -596,7 +612,7 @@ class Expressions:
         kind = type_name(e)
         method = getattr(self, "p_" + kind, None)
         if method is None:
-            raise Opaque(e, f"{kind} is not lowered yet")
+            raise Opaque(e, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(kind))
         return method(e)
 
     def boolean(self, kind: str, e, children: list[Node], attrs: dict | None = None) -> Node:
@@ -694,7 +710,7 @@ class Expressions:
             raise Opaque(e, "WITHIN GROUP is not lowered yet")
         method = getattr(self, "fn_" + name.lower(), None)
         if method is None:
-            raise Opaque(e, f"{str(e.FunctionName.Value)} is not lowered yet")
+            raise Opaque(e, f"{str(e.FunctionName.Value)} is not lowered yet", unlowered=UNLOWERED.get(name))
         return method(e, list(e.Parameters))
 
     def args(self, e, params, low: int, high: int | None = None) -> list[Node]:
