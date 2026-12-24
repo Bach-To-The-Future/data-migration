@@ -174,6 +174,10 @@ _Avoid_: Technical appendix
 Said of an artefact whose conversion holds no manual work. It says nothing about whether the conversion is right: only reconciliation does that.
 _Avoid_: Converted, complete
 
+**Runnable**:
+Said of a whole artefact when everything it runs, directly or further down, is whole too: the functions and procedures it calls, the views it reads and the enabled triggers on what it writes. It says nothing about whether reconciliation can execute or compare it.
+_Avoid_: Executable, ready
+
 **Flagged fragment**:
 A piece of target code the report singles out for review, either because an LLM produced it or because it uses the escape hatch.
 

@@ -37,7 +37,8 @@ it can give.
 `--json PATH` writes the measurement; `--compare PATH` prints each headline number against an earlier one, cut to the same
 artefacts (an earlier measurement of the whole corpus is cut to the development corpus, or the difference between the two
 would be the hold-out's figures). A ticket report
-quotes the output before and after, and `engine/tests/test_corpus_blockers.py` pins the numbers.
+quotes the output before and after, with both how many are whole and how many of those are runnable, and
+`engine/tests/test_corpus_blockers.py` pins the numbers.
 """
 from __future__ import annotations
 
@@ -88,6 +89,8 @@ class Measurement:
     not_runnable: tuple[tuple[str, str, str, str], ...] = dataclasses.field(default=(), compare=False)
     # procedure -> Behind; one that is absent runs nothing left; None where not recorded
     behind: dict[str, Behind] | None = dataclasses.field(default_factory=dict)
+    # the procedures with a blocker, in them or in what they run, refused with no ticket: the kind's ticket is another's
+    unticketed: frozenset[str] = frozenset()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -127,15 +130,20 @@ def needs_of(m: Measurement) -> list[tuple[frozenset[str], bool]]:
         behind = (m.behind or {}).get(name, Behind())
         kinds = own | behind.kinds
         needs = frozenset(t for kind in kinds for t in tickets_of(kind, m.tickets))
-        found.append((needs, behind.held_out or bool(kinds & FOR_GOOD) or NO_TICKET in needs))
+        found.append((needs, behind.held_out or name in m.unticketed or bool(kinds & FOR_GOOD) or NO_TICKET in needs))
     return found
+
+
+def gainable_of(needs: list[tuple[frozenset[str], bool]]) -> collections.Counter[frozenset[str]]:
+    """How many procedures need exactly each set of tickets, of those some set of tickets can gain."""
+    return collections.Counter(tickets for tickets, never in needs if not never)
 
 
 def best_pair(m: Measurement) -> str:
     if m.behind is None:
         return "best pair: not recorded"
     every = needs_of(m)
-    gainable = collections.Counter(needs for needs, never in every if not never)
+    gainable = gainable_of(every)
     open_tickets = sorted({t for needs, _ in every for t in needs} - {NO_TICKET}, key=ticket_order)
     pairs = [(gainable[frozenset({a})] + gainable[frozenset({b})] + gainable[frozenset({a, b})], gainable[frozenset({a, b})],
               a, b) for a, b in itertools.combinations(open_tickets, 2)]
@@ -163,7 +171,7 @@ def summarise(m: Measurement) -> Summary:
         if len(waiting) == 1:
             only[next(iter(waiting))] += 1
     every = needs_of(m)
-    gainable = collections.Counter(needs for needs, never in every if not never)
+    gainable = gainable_of(every)
     rows = sorted((TicketRow(t, stopped[t], only[t], None if m.behind is None else gainable[frozenset({t})])
                    for t in {t for needs, _ in every for t in needs}),
                   key=lambda r: (-(r.gains or 0), -r.only, -r.procedures, ticket_order(r.ticket)))
@@ -319,26 +327,33 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
                 dependencies, statement_effects.effect)
 
     @functools.cache
-    def look(identity: str) -> tuple[frozenset[str], frozenset[str]]:
+    def examine(identity: str) -> tuple[frozenset[str], frozenset[str]]:
         """What is left in one artefact, and what it runs directly."""
         if reader.kind_of(identity).startswith("clr_"):
             return frozenset({"clr_code"}), frozenset()
         if not reader.value(identity, "extractable"):
             return frozenset({"unreadable_text"}), frozenset()
         artefact, generated = build(identity)
-        wait_for(artefact, generated)
+        record_waits(identity, artefact, generated)
         with members.withheld(identity):
             return (frozenset(blockers_of(artefact, generated)),
-                    run_plan.runs_directly(reader, identity, artefact.dependencies))
+                    run_plan.runs_directly(reader, identity, artefact.dependencies,
+                                           may_read=lambda view: not withheld(view)))
 
-    def wait_for(artefact, generated) -> None:
+    def record_waits(identity: str, artefact, generated) -> None:
+        handled = generator.handled_kinds()
         nodes = {n.id: n for n in artefact.nodes()}
         for item in generated.manual_items:
-            waits[nodes[item.node].kind] |= set(item.waits_for)
+            node = nodes[item.node]
+            waits[node.kind] |= set(item.waits_for)
+            cascade = "scope_may_be_stale" in node.attrs and node.kind in handled         # as `blockers_of` leaves it out
+            if not cascade and not item.waits_for and not untranslatable.waits_for_kind(node.kind, handled):
+                unticketed.add(identity)
 
     artefacts = sorted((o for o in snapshot.objects if o.kind in engine.GENERATED_KINDS), key=lambda o: o.identity)
     blockers: dict[str, frozenset[str]] = {}
     waits: dict[str, set[str]] = collections.defaultdict(set)
+    unticketed: set[str] = set()             # artefacts with a blocker refused with no ticket
     whole: dict[str, bool] = {}
     for o in artefacts:
         measured = o.kind in ("procedure", "trigger") and members.within(o.identity, scope)
@@ -356,15 +371,19 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
             continue
         found = blockers_of(artefact, generated)
         blockers[o.identity] = frozenset(found)
-        wait_for(artefact, generated)
+        record_waits(o.identity, artefact, generated)
     runnable = 0
     behind: dict[str, Behind] = {}
     not_runnable: list[tuple[str, str, str, str]] = []
+    never: set[str] = set()                  # procedures that run, or are, an artefact with such a blocker
     for name, kinds in blockers.items():
-        run = sorted(run_plan.everything_run(name, lambda i: () if withheld(i) else look(i)[1]))
-        rows = [(name, i, reader.kind_of(i), ", ".join(sorted(look(i)[0]))) for i in run if not withheld(i) and look(i)[0]]
-        held = any(withheld(i) for i in run)
-        left = frozenset(k for i in run if not withheld(i) for k in look(i)[0])
+        run = sorted(run_plan.everything_run(name, lambda i: () if withheld(i) else examine(i)[1]))
+        seen = [i for i in run if not withheld(i)]
+        rows = [(name, i, reader.kind_of(i), ", ".join(sorted(examine(i)[0]))) for i in seen if examine(i)[0]]
+        held = len(seen) < len(run)
+        left = frozenset(k for i in seen for k in examine(i)[0])
+        if unticketed & {name, *seen}:
+            never.add(name)
         if left or held:
             behind[name] = Behind(left, held)
         if kinds:
@@ -379,13 +398,14 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
         known = set(waits.get(kind, ())) or set(untranslatable.waits_for_kind(kind, handled))
         tickets[kind] = tuple(sorted(known)) or (NO_TICKET,)
     return Measurement(blockers, tickets, scope, benchmark_whole(whole, members) if scope == "development" else None,
-                       runnable, tuple(not_runnable), behind)
+                       runnable, tuple(not_runnable), behind, frozenset(never))
 
 
 def to_json(m: Measurement) -> str:
     return json.dumps({"blockers": {p: sorted(k) for p, k in sorted(m.blockers.items())},
                        "tickets": {k: list(t) for k, t in sorted(m.tickets.items())},
                        "scope": m.scope, "benchmark": m.benchmark, "runnable": m.runnable,
+                       "unticketed": sorted(m.unticketed),
                        "behind": None if m.behind is None else
                        {p: {"kinds": sorted(b.kinds), "held_out": b.held_out} for p, b in m.behind.items()}},
                       indent=1, sort_keys=True)
@@ -400,7 +420,8 @@ def from_json(text: str) -> Measurement:
                        None if benchmark is None else {t: (v[0], v[1]) for t, v in benchmark.items()},
                        data.get("runnable"),
                        behind=None if behind is None else
-                       {p: Behind(frozenset(b["kinds"]), b["held_out"]) for p, b in behind.items()})
+                       {p: Behind(frozenset(b["kinds"]), b["held_out"]) for p, b in behind.items()},
+                       unticketed=frozenset(data.get("unticketed", ())))
 
 
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:

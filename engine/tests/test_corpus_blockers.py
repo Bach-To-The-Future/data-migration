@@ -345,7 +345,7 @@ def whole(measured):
     return {name.removeprefix("Db.dbo.") for name, kinds in measured.blockers.items() if not kinds}
 
 
-def test_criterion_1_a_function_called_directly_or_further_down_that_is_not_whole_stops_a_runnable(tmp_path):
+def test_a_function_called_directly_or_further_down_that_is_not_whole_stops_a_runnable(tmp_path):
     snapshot, members = tiny(
         tmp_path, TABLE.format("t"), LOOPING.format("looping"),
         "CREATE FUNCTION dbo.plain(@a int) RETURNS int AS BEGIN RETURN @a + 1 END",
@@ -363,7 +363,7 @@ def test_criterion_1_a_function_called_directly_or_further_down_that_is_not_whol
         row(p, "looping", "scalar_function", LOOPING_LEFT) for p in ("caller", "direct", "far")]
 
 
-def test_criterion_1_a_view_read_directly_or_further_down_that_is_not_whole_stops_a_runnable(tmp_path):
+def test_a_view_read_directly_or_further_down_that_is_not_whole_stops_a_runnable(tmp_path):
     snapshot, members = tiny(
         tmp_path, TABLE.format("t"), "CREATE VIEW dbo.sounds AS SELECT id, SOUNDEX('x') AS b FROM dbo.t",
         "CREATE VIEW dbo.over_sounds AS SELECT id, b FROM dbo.sounds",
@@ -380,7 +380,7 @@ def test_criterion_1_a_view_read_directly_or_further_down_that_is_not_whole_stop
         row(p, "sounds", "view", "opaque_fragment") for p in ("direct", "far")]
 
 
-def test_criterion_1_an_enabled_trigger_on_a_written_table_counts_whatever_its_event_and_a_disabled_one_does_not(tmp_path):
+def test_an_enabled_trigger_on_a_written_table_counts_whatever_its_event_and_a_disabled_one_does_not(tmp_path):
     snapshot, members = tiny(
         tmp_path, *[TABLE.format(t) for t in ("on_delete", "on_insert", "on_update", "switched_off", "relayed")],
         "CREATE SYNONYM dbo.other_name FOR dbo.on_delete",
@@ -409,7 +409,7 @@ def test_criterion_1_an_enabled_trigger_on_a_written_table_counts_whatever_its_e
         row("relay", "tr_insert", "trigger", left), row("updates", "tr_insert", "trigger", left)]
 
 
-def test_criterion_2_a_trigger_fired_only_through_a_foreign_key_action_counts(tmp_path):
+def test_a_trigger_fired_only_through_a_foreign_key_action_counts(tmp_path):
     def child(name, parent, action):
         return (f"CREATE TABLE dbo.{name} (id int NOT NULL PRIMARY KEY, a int NULL CONSTRAINT fk_{name} "
                 f"REFERENCES dbo.{parent}(id) {action})")
@@ -466,7 +466,7 @@ def held_out_catalog(folder):
         sets={name: membership.HOLD_OUT for name in ("secretFunction", "vSecretView", "trSecretTrigger")})
 
 
-def test_criterion_3_a_held_out_dependency_is_said_once_and_nothing_about_it(tmp_path, monkeypatch):
+def test_a_held_out_dependency_is_said_once_and_nothing_about_it(tmp_path, monkeypatch):
     from migrt.targets.pyspark import generator
 
     snapshot, members = held_out_catalog(tmp_path)
@@ -496,7 +496,7 @@ def test_criterion_3_a_held_out_dependency_is_said_once_and_nothing_about_it(tmp
 
 
 
-def test_criterion_3_a_release_review_withholds_nothing(tmp_path):
+def test_a_release_review_withholds_nothing(tmp_path):
     snapshot, members = held_out_catalog(tmp_path)
 
     text = tool.report(tool.measure(snapshot, scope="all", members=members))
@@ -508,7 +508,7 @@ def test_criterion_3_a_release_review_withholds_nothing(tmp_path):
     assert row("far", "behind", "scalar_function", LOOPING_LEFT) in rows             # followed through the held-out one
 
 
-def test_criterion_4_a_function_or_view_of_either_development_half_is_generated(tmp_path):
+def test_a_function_or_view_of_either_development_half_is_generated(tmp_path):
     snapshot, members = tiny(
         tmp_path, TABLE.format("t"), LOOPING.format("tuned"), LOOPING.format("benched"),
         "CREATE VIEW dbo.tuned_view AS SELECT id, SOUNDEX('x') AS b FROM dbo.t",
@@ -524,7 +524,7 @@ def test_criterion_4_a_function_or_view_of_either_development_half_is_generated(
 
 
 @pytest.mark.parametrize("scope", ["development", "all"])
-def test_criterion_4_an_artefact_the_manifest_does_not_know_raises(tmp_path, scope):
+def test_an_artefact_the_manifest_does_not_know_raises(tmp_path, scope):
     snapshot, members = tiny(
         tmp_path, TABLE.format("t"), "CREATE VIEW dbo.stranger AS SELECT id, a AS b FROM dbo.t",
         PROCEDURE.format("p", "SELECT id, b FROM dbo.stranger"), unknown=("stranger",))
@@ -533,7 +533,7 @@ def test_criterion_4_an_artefact_the_manifest_does_not_know_raises(tmp_path, sco
         tool.measure(snapshot, scope=scope, members=members)
 
 
-def test_criterion_4_an_unreadable_text_and_clr_code_are_not_whole(tmp_path):
+def test_an_unreadable_text_and_clr_code_are_not_whole(tmp_path):
     def reads_through(function):
         return f"CREATE VIEW dbo.v_{function} AS SELECT id, dbo.{function}(a) AS b FROM dbo.t"
 
@@ -567,7 +567,7 @@ def test_criterion_4_an_unreadable_text_and_clr_code_are_not_whole(tmp_path):
     ("SET NOCOUNT ON;", 5, []),                                    # p, tr_a, tr_b, tr_self and tr_end
     (JUMPS, 1, ["p", "tr_a", "tr_b"]),                             # only tr_self reaches nothing that is not whole
 ])
-def test_criterion_5_artefacts_that_depend_on_each_other_are_runnable_when_all_they_run_is_whole(
+def test_artefacts_that_depend_on_each_other_are_runnable_when_all_they_run_is_whole(
         tmp_path, last, runnable, listed):
     snapshot, members = tiny(
         tmp_path, TABLE.format("a_t"), TABLE.format("b_t"), TABLE.format("self_t"), TABLE.format("end_t"),
@@ -593,7 +593,7 @@ def one_runnable_of_three(folder, **kwargs):
         PROCEDURE.format("c", "SELECT id FROM dbo.t"), PROCEDURE.format("d", JUMPS), **kwargs)
 
 
-def test_criterion_6_the_report_the_json_and_the_comparison_give_the_number(tmp_path):
+def test_the_report_the_json_and_the_comparison_give_the_number(tmp_path):
     snapshot, members = one_runnable_of_three(tmp_path)
 
     found = tool.measure(snapshot, members=members)
@@ -617,7 +617,7 @@ def test_criterion_6_the_report_the_json_and_the_comparison_give_the_number(tmp_
     assert "runnable: 1 -> not recorded" in tool.compare(found, unrecorded).splitlines()
 
 
-def test_criterion_6_a_measurement_of_the_whole_corpus_cut_to_another_scope_has_no_runnable_number(tmp_path):
+def test_a_measurement_of_the_whole_corpus_cut_to_another_scope_has_no_runnable_number(tmp_path):
     snapshot, members = one_runnable_of_three(tmp_path)
     everything = tool.measure(snapshot, scope="all", members=members)
 
@@ -628,14 +628,14 @@ def test_criterion_6_a_measurement_of_the_whole_corpus_cut_to_another_scope_has_
 
 
 @pytest.mark.slow
-def test_criterion_6_the_corpus_has_three_whole_and_one_runnable(corpus_with_batches):
+def test_the_corpus_has_three_whole_and_one_runnable(corpus_with_batches):
     s = tool.summarise(tool.measure(corpus_with_batches))
 
     assert (s.whole, s.runnable) == (3, 1)
 
 
 @pytest.mark.slow
-def test_criterion_3_the_corpus_report_and_json_name_no_held_out_artefact(corpus_with_batches):
+def test_the_corpus_report_and_json_name_no_held_out_artefact(corpus_with_batches):
     found = tool.measure(corpus_with_batches)
 
     assert tool.summarise(found).runnable is not None
@@ -645,7 +645,7 @@ def test_criterion_3_the_corpus_report_and_json_name_no_held_out_artefact(corpus
 
 # ---------------------------------------------------------------- the rule for what runs, in the engine
 
-def test_criterion_2_runs_directly_gives_the_callees_and_the_triggers_on_what_is_written(tmp_path):
+def test_runs_directly_gives_the_callees_and_the_triggers_on_what_is_written(tmp_path):
     from migrt.core import run_plan
     from migrt.core.catalog import CatalogReader
     from migrt.sources.sqlserver import names
@@ -673,7 +673,7 @@ def test_criterion_2_runs_directly_gives_the_callees_and_the_triggers_on_what_is
     assert "Db.dbo.trclr" in reader.triggers_on("Db.dbo.t")
 
 
-def test_criterion_2_a_write_to_a_view_writes_everything_it_selects_from_at_any_depth(tmp_path):
+def test_a_write_to_a_view_writes_everything_it_selects_from_at_any_depth(tmp_path):
     from migrt.core import run_plan
     from migrt.core.catalog import CatalogReader
     from migrt.sources.sqlserver import names
@@ -706,7 +706,7 @@ def test_criterion_2_a_write_to_a_view_writes_everything_it_selects_from_at_any_
     ({"a": ["b"], "b": ["c"], "c": ["a"]}, "a", {"a", "b", "c"}),
     ({"a": ["b"], "b": ["c"], "c": ["b"]}, "a", {"b", "c"}),
 ])
-def test_criterion_5_everything_run_follows_cycles_and_holds_itself_only_through_one(graph, start, expected):
+def test_everything_run_follows_cycles_and_holds_itself_only_through_one(graph, start, expected):
     from migrt.core import run_plan
 
     assert run_plan.everything_run(start, lambda identity: graph[identity]) == frozenset(expected)
@@ -784,7 +784,7 @@ def waiting(blockers: dict, tickets: dict, runs: dict = {}, held: tuple = ()):
     return tool.Measurement({p: frozenset(k) for p, k in blockers.items()}, tickets, behind=behind)
 
 
-def test_criterion_1_a_ticket_alone_gains_the_procedures_that_need_nothing_else():
+def test_a_ticket_alone_gains_the_procedures_that_need_nothing_else():
     m = waiting({"one": {"x"}, "same_behind": {"x"}, "two": {"x", "y"}, "split": {"x"}, "whole_runs": set(),
                  "both": {"w"}, "done": set()},
                 {"x": ("#1",), "y": ("#2",), "w": ("#3", "#4"), "z": ("#5",)},
@@ -809,7 +809,7 @@ def test_criterion_1_a_ticket_alone_gains_the_procedures_that_need_nothing_else(
     ({"a", "dynamic_sql_execution"}, set(), False),     # manual work for good, even where a ticket is named for the kind
     ({"a"}, {"schema_change"}, False),
 ])
-def test_criterion_2_a_procedure_that_is_never_gained_counts_for_no_ticket_and_no_pair(own, behind, held):
+def test_a_procedure_that_is_never_gained_counts_for_no_ticket_and_no_pair(own, behind, held):
     m = waiting({"stopped": own, "free": {"a"}, "other": {"b"}},
                 {"a": ("#1",), "b": ("#2",), "n": ("none",), "dynamic_sql_execution": ("#7",), "schema_change": ("#7",)},
                 runs={"stopped": behind}, held=("stopped",) if held else ())
@@ -825,7 +825,7 @@ def test_criterion_2_a_procedure_that_is_never_gained_counts_for_no_ticket_and_n
     (False, ["#300", "#8", "#50", "#70", "#60", "#9", "#47", "none"]),
     (True, ["#300", "#8", "#50", "none", "#70", "#60", "#9", "#47"]),      # `none` is last only among equals
 ])
-def test_criterion_3_rows_sort_by_gained_then_only_then_stopped_then_ticket_number(none_alone, expected):
+def test_rows_sort_by_gained_then_only_then_stopped_then_ticket_number(none_alone, expected):
     blockers = {"r1": set(), "r2": set(),                   # #300 gains two and stops nothing
                 "p3": {"b"},                                # #8 gains one
                 "p4": {"c"}, "p5": {"c"},                   # never gained: #50 is the only ticket for two
@@ -866,17 +866,17 @@ def test_criterion_3_rows_sort_by_gained_then_only_then_stopped_then_ticket_numb
     pytest.param({"a": {"a"}}, {"a": ("#1",), "gone": ("#2",)}, {}, None, id="a-ticket-nothing-waits-for-is-not-open"),
     pytest.param({"a": set()}, {}, {}, None, id="nothing-left"),
 ])
-def test_criterion_4_the_best_pair_of_open_tickets_is_named_below_the_table(blockers, tickets, runs, expected):
+def test_the_best_pair_of_open_tickets_is_named_below_the_table(blockers, tickets, runs, expected):
     text = tool.report(waiting(blockers, tickets, runs=runs))
 
     assert pair_line(text) == (NO_PAIR if expected is None else f"best pair: {expected}")
 
 
-def test_criterion_5_the_report_says_the_blocker_lists_are_lower_bounds():
+def test_the_report_says_the_blocker_lists_are_lower_bounds():
     assert LOWER_BOUNDS in tool.report(waiting({"a": {"x"}}, {"x": ("#1",)})).splitlines()
 
 
-def test_criterion_6_a_reloaded_measurement_prints_the_same_table_and_pair():
+def test_a_reloaded_measurement_prints_the_same_table_and_pair():
     m = waiting({"a": set(), "b": {"x"}, "c": {"x"}}, {"x": ("#1",), "y": ("#2",)}, runs={"a": {"y"}}, held=("c",))
     rows = ["| #1 | 2 | 2 | 1 |", "| #2 | 0 | 0 | 1 |"]
     pair = "best pair: #1 and #2 would make 2 procedures runnable, 0 of them needing both (1 pairs make 2)"
@@ -890,7 +890,7 @@ def test_criterion_6_a_reloaded_measurement_prints_the_same_table_and_pair():
         assert waiting_rows(text) == rows and pair_line(text) == pair
 
 
-def test_criterion_6_a_file_without_what_is_run_says_not_recorded():
+def test_a_file_without_what_is_run_says_not_recorded():
     saved = json.loads(tool.to_json(waiting({"a": {"x"}, "b": {"y"}}, {"x": ("#1",), "y": ("#2",)})))
     del saved["behind"]
 
@@ -904,7 +904,7 @@ def test_criterion_6_a_file_without_what_is_run_says_not_recorded():
         assert pair_line(text) == PAIR_UNRECORDED
 
 
-def test_criterion_6_a_measurement_cut_from_the_whole_corpus_says_not_recorded(tmp_path):
+def test_a_measurement_cut_from_the_whole_corpus_says_not_recorded(tmp_path):
     snapshot, members = one_runnable_of_three(tmp_path)
 
     cut = tool.on_the_basis_of(tool.measure(snapshot, scope="all", members=members), "development", members)
@@ -914,7 +914,7 @@ def test_criterion_6_a_measurement_cut_from_the_whole_corpus_says_not_recorded(t
     assert pair_line(tool.report(cut)) == PAIR_UNRECORDED
 
 
-def test_criterion_1_measure_fills_what_each_procedure_runs_without_naming_it(tmp_path):
+def test_measure_fills_what_each_procedure_runs_without_naming_it(tmp_path):
     snapshot, members = tiny(
         tmp_path, TABLE.format("t"), LOOPING.format("looping"),
         PROCEDURE.format("calls", "SELECT dbo.looping(a) AS x FROM dbo.t"),                  # whole
@@ -932,7 +932,7 @@ def test_criterion_1_measure_fills_what_each_procedure_runs_without_naming_it(tm
     assert "looping" not in saved
 
 
-def test_criterion_1_measure_gives_a_ticket_that_stops_only_what_is_run_a_row(tmp_path):
+def test_measure_gives_a_ticket_that_stops_only_what_is_run_a_row(tmp_path):
     (tmp_path / "own").mkdir()
     (tmp_path / "behind").mkdir()
     snapshot, members = tiny(tmp_path / "own", TABLE.format("t"),
@@ -950,7 +950,7 @@ def test_criterion_1_measure_gives_a_ticket_that_stops_only_what_is_run_a_row(tm
     assert waiting_rows(tool.report(found)) == [f"| {waits[0]} | 0 | 0 | 1 |"]
 
 
-def test_criterion_2_measure_marks_who_runs_a_held_out_artefact_and_gains_none_of_them(tmp_path):
+def test_measure_marks_who_runs_a_held_out_artefact_and_gains_none_of_them(tmp_path):
     snapshot, members = held_out_catalog(tmp_path)
 
     found = tool.measure(snapshot, members=members)
@@ -961,3 +961,42 @@ def test_criterion_2_measure_marks_who_runs_a_held_out_artefact_and_gains_none_o
     rows = tool.summarise(found).by_ticket
     assert rows and [r.gains for r in rows] == [0] * len(rows)
     assert pair_line(tool.report(found)) == NO_PAIR
+
+
+def test_a_blocker_refused_with_no_ticket_is_never_gained_though_its_kind_has_one_elsewhere(tmp_path, monkeypatch):
+    """Tickets are collected by kind, so one refusal's ticket must not stand in for a refusal that has none."""
+    from migrt.targets.pyspark import generator
+
+    real = generator.generate
+
+    def stripped(artefact, *args, **kwargs):
+        result = real(artefact, *args, **kwargs)
+        if artefact.identity.startswith("Db.dbo.bare"):
+            result.manual_items[:] = [dataclasses.replace(item, waits_for=()) for item in result.manual_items]
+        return result
+
+    monkeypatch.setattr(generator, "generate", stripped)
+    converts = "DECLARE @d datetime2(3) = '2020-01-01'; INSERT INTO dbo.dt (id, at) VALUES (1, @d);"
+    snapshot, members = tiny(
+        tmp_path, "CREATE TABLE dbo.dt (id int NOT NULL, at datetime NULL)",
+        PROCEDURE.format("ticketed", converts), PROCEDURE.format("bare", converts),
+        PROCEDURE.format("over_bare", "EXEC dbo.bare"))
+
+    found = tool.measure(snapshot, members=members)
+
+    assert found.tickets["implicit_convert"] == ("#87",)
+    assert {r.ticket: r.gains for r in tool.summarise(found).by_ticket} == {"#87": 1}             # `ticketed` alone
+    again = tool.from_json(tool.to_json(found))
+    assert {r.ticket: r.gains for r in tool.summarise(again).by_ticket} == {"#87": 1}
+
+
+def test_a_write_through_a_held_out_view_is_not_followed_into_what_it_selects_from(tmp_path):
+    snapshot, members = tiny(
+        tmp_path, TABLE.format("t"), "CREATE VIEW dbo.vSecretWritten AS SELECT id, a FROM dbo.t",
+        TRIGGER.format("tr", "t", "AFTER INSERT", JUMPS),
+        PROCEDURE.format("p", "INSERT INTO dbo.vSecretWritten (id, a) VALUES (1, 2);"),
+        sets={"vSecretWritten": membership.HOLD_OUT})
+
+    found = tool.measure(snapshot, members=members)
+
+    assert found.behind["Db.dbo.p"] == tool.Behind(held_out=True)

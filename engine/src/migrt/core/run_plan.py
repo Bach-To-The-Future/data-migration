@@ -1,6 +1,9 @@
 """What an artefact runs (spec section 10, "Dependencies"): a procedure or function it calls, a view or function it reads, an
 enabled trigger on a table or view it writes, by its own statements, through a view, or by the foreign key actions they set
 off. External references are ignored.
+
+What is written is read from the parser's `write` flag, which a write through a common table expression or a derived table
+does not set on the table behind it: lowering refuses such a write today, so no whole artefact holds one.
 """
 from __future__ import annotations
 
@@ -12,8 +15,10 @@ CALLED_KINDS = frozenset({"view", "scalar_function", "inline_function", "table_f
                           "clr_scalar_function", "clr_table_function", "clr_aggregate"})
 
 
-def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[str]) -> frozenset[str]:
-    """What `identity` itself runs. `dependencies` is its `Artefact.dependencies`."""
+def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[str],
+                  may_read: Callable[[str], bool] = lambda view: True) -> frozenset[str]:
+    """What `identity` itself runs. `dependencies` is its `Artefact.dependencies`. A write through a view that `may_read`
+    refuses is not followed into what the view selects from."""
     references = reader.value(identity, "references") if reader.has_fact(identity, "references") else []
     called = set(dependencies)
     if reader.kind_of(identity) == "trigger":       # lowering lists a trigger's own table, which its text may never read
@@ -32,7 +37,7 @@ def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[s
 
         def also_written(target: str) -> Iterable[str]:
             """A write to a view writes what it selects from."""
-            if reader.kind_of(target) != "view" or not reader.has_fact(target, "references"):
+            if reader.kind_of(target) != "view" or not may_read(target) or not reader.has_fact(target, "references"):
                 return also.get(target, ())
             return [r["resolved"] for r in reader.value(target, "references")
                     if r["resolved"] and reader.kind_of(r["resolved"]) in ("table", "view")]
