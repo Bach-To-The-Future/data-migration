@@ -88,6 +88,18 @@ def test_c5_several_result_sets_the_return_value_messages_and_server_row_counts(
     assert table(seen, "Item") == (list(ITEM[0]), sorted(ITEM[1]))
 
 
+def test_c5_a_procedure_that_runs_more_statements_than_the_default_event_buffer_keeps_is_counted_whole(observed):
+    [seen] = observed("uspLoop", Category=CATEGORY, Item=ITEM)
+    ids, turns = seen.result_sets
+    assert ids.rows == (("11",), ("12",), ("13",), ("14",)) and turns.rows == (("900",),)
+    assert seen.row_counts[0] == 4 and len(seen.row_counts) > 900, len(seen.row_counts)
+
+
+def test_c5_more_statements_than_can_be_counted_is_reported_and_never_as_a_disagreeing_client(observed):
+    with pytest.raises(layers.NotBuilt, match="statements"):
+        observed("uspEndless", Category=CATEGORY, Item=ITEM)
+
+
 def test_c5_a_write_and_a_nested_call_give_their_after_state_and_row_counts(observed):
     first, again = observed("uspWrite", times=2, Category=CATEGORY, Item=ITEM)
     assert first.error is None and first.return_value == 0

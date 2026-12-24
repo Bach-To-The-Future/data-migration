@@ -27,8 +27,9 @@ NOT_BUILT = {3: ("#56",), 6: ("#57",)}       # the layers not built yet, and wha
 NOT_BUILT_NOTES = (
     {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only, and the static check does not "
              "record which statements were reached.", "waits_for": ["#55"]},
-    {"text": "Comparison does not compare messages, row counts, row order, output parameters or the return value yet, "
-             "applies no tolerance or exclusion, and shows a row that differs in one value as one missing and one extra row.",
+    {"text": "Comparison does not compare messages, row counts, row order, output parameters, the return value, an "
+             "error's state or any errors after the first yet, applies no tolerance or exclusion, and shows a row that "
+             "differs in one value as one missing and one extra row.",
      "waits_for": ["#54"]},
     {"text": "Expected observations are captured once per input within the verification; storing them in the run "
              "catalog is not built.", "waits_for": ["#67"]},
@@ -37,6 +38,8 @@ NOT_BUILT_NOTES = (
      "waits_for": ["#67"]},
 )
 GENERATOR_WAITS_FOR = ("#53",)
+UNCOUNTED = {"text": "The original raised an error. The server counts no rows for a failed statement, so what the client "
+                     "read for it was not checked against the server."}
 
 
 class NotReconcilableLocally(Exception):
@@ -169,7 +172,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
             made.close()
     return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
                                          "(mutation testing) are not built, and without them no verdict is Reconciled. "
-                                         "Not checked: return value, row counts, row order, output parameters, messages.")
+                                         "Not checked: return value, row counts, row order, output parameters, messages, errors after the first.")
 
 
 def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.SameType, statuses: dict,
@@ -188,6 +191,9 @@ def _static_check(subject: Subject, target: TargetRunner, same_type: comparison.
                                        "shape."})
     else:
         first = seen.result_sets[:1] if subject.procedure else seen.result_sets
+        if len(first) < len(seen.result_sets):
+            layer_notes[2].append({"text": "Only the first result set has a described shape, so the static check compared "
+                                           "the shape of the first result set and no later one."})
         described = Observation(result_sets=(ResultSet(subject.shape, ()),))
         columns_only = Observation(result_sets=tuple(ResultSet(r.columns, ()) for r in first))
         differences = comparison.compare(described, columns_only, same_type=same_type)
@@ -218,6 +224,8 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
             raise _Stop(verdict.BLOCKED_BY_DEFECT, f"The source's client disagrees with the server's own count of "
                                                    f"rows: {defect}") from None
         actual = target.observe(made.input)
+        if subject.procedure and expected.error is not None and UNCOUNTED not in notes:
+            notes.append(UNCOUNTED)
         differences = comparison.compare(expected, actual, same_type=same_type)
         if differences:
             statuses[layer] = verdict.LAYER_FAILED

@@ -88,6 +88,20 @@ BATCHES = [
         SELECT Id AS Remaining FROM #t ORDER BY Id;                         -- 2 rows
         RETURN 0;
     END""",
+    # A loop that runs more statements than Extended Events keeps unless it is told to, and one past what it can hand back.
+    """CREATE PROCEDURE s.uspLoop AS
+    BEGIN
+        SELECT Id FROM s.Item ORDER BY Id;
+        DECLARE @i int = 0;
+        WHILE @i < 900 SET @i += 1;
+        SELECT @i AS Turns;
+    END""",
+    """CREATE PROCEDURE s.uspEndless AS
+    BEGIN
+        SELECT Id FROM s.Item ORDER BY Id;
+        DECLARE @i int = 0;
+        WHILE @i < 40000 SET @i += 1;
+    END""",
     # ------------------------------------------------------------ for engine.reconcile
     """CREATE PROCEDURE s.uspOverview AS
     BEGIN

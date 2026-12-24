@@ -3,7 +3,7 @@ The runners are stand-ins at the system boundary. Needs no server."""
 import pytest
 
 from migrt.core.testing import layers, verdict
-from migrt.core.testing.observation import Column, Observation, ResultSet
+from migrt.core.testing.observation import Column, Failure, Observation, ResultSet
 
 from test_reconciliation_verify import (SHAPE, SOURCE_TYPE, TARGET_TYPE, VERSIONS, Source, Target, rows_of,
                                         same_type, subject)
@@ -84,3 +84,47 @@ def test_c7_the_later_result_sets_are_still_compared_by_reconciliation():
 def test_c7_an_artefact_that_is_no_procedure_still_has_every_result_set_compared():
     v = run(SourceSets([FIRST]), TargetSets([FIRST, FIRST]))
     assert statuses(v)[:2] == ["passed", "failed"]
+
+
+def notes_of(v):
+    return [n["text"] for n in v.notes]
+
+
+def test_c7_later_result_sets_whose_shape_nothing_describes_are_noted():
+    full = [FIRST, ("Qty",)]
+    v = run(SourceSets(full), TargetSets(full), procedure=True)
+    assert any("first result set" in n["text"] for n in v.layers[1].notes), v.layers[1].notes
+    assert run(SourceSets([FIRST]), TargetSets([FIRST]), procedure=True).layers[1].notes == ()
+
+
+class Failing:
+    """Each side raises the same error on every input with rows."""
+
+    def __init__(self, wrapped, type_):
+        self.wrapped, self.type_ = wrapped, type_
+        self.where, self.environment = wrapped.where, wrapped.environment
+
+    def accept(self, table, rows):
+        return self.wrapped.accept(table, rows)
+
+    def observe(self, test_input):
+        if not rows_of(test_input):
+            return Observation()
+        return Observation(error=Failure(8134, 16, 1, "Divide by zero error encountered."))
+
+    def close(self):
+        pass
+
+
+def test_an_error_of_the_original_leaves_the_failed_statements_row_count_noted_as_unchecked():
+    v = run(Failing(SourceSets([FIRST]), SOURCE_TYPE), Failing(TargetSets([FIRST]), TARGET_TYPE), procedure=True)
+    assert statuses(v) == PASSING, v.to_json()
+    assert any("failed statement" in text for text in notes_of(v)), notes_of(v)
+    clean = run(SourceSets([FIRST]), TargetSets([FIRST]), procedure=True)
+    assert not any("failed statement" in text for text in notes_of(clean))
+
+
+def test_the_errors_after_the_first_and_an_errors_state_are_named_as_not_checked():
+    v = run(SourceSets([FIRST]), TargetSets([FIRST]), procedure=True)
+    assert "errors after the first" in v.reason[v.reason.index("Not checked"):], v.reason
+    assert any("errors after the first" in text and "state" in text for text in notes_of(v)), notes_of(v)
