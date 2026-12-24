@@ -48,8 +48,9 @@ class Opaque(Exception):
     """Raised inside lowering when a construct is not handled; caught at the nearest point
     that can keep the source verbatim as an opaque fragment."""
 
-    def __init__(self, fragment, reason: str):
-        self.fragment, self.reason = fragment, reason
+    def __init__(self, fragment, reason: str, unlowered: str | None = None):
+        # `unlowered` names the operation the source is, where the representation has one and lowering does not make it
+        self.fragment, self.reason, self.unlowered = fragment, reason, unlowered
         super().__init__(reason)
 
 
@@ -60,10 +61,21 @@ class Relation:
     alias: str
     columns: dict[str, VType] | None
     table: str | None = None
+    written: str | None = None       # its alias, else its name as FROM writes it
+    json: bool = False               # a named query that holds a FOR JSON
+    recased: bool = False            # a named query read in another letter case than it is declared in
 
 
 def type_name(fragment) -> str:
     return str(fragment.GetType().Name)
+
+
+def unwrapped(e):
+    """An expression without its parentheses and unary `+`, which change neither its value nor its name."""
+    while type_name(e) == "ParenthesisExpression" \
+            or type_name(e) == "UnaryExpression" and str(e.UnaryExpressionType) == "Positive":
+        e = e.Expression
+    return e
 
 
 def as_role(node: Node, role: str) -> Node:
@@ -116,7 +128,8 @@ class Expressions:
              children: list[Node] | None = None) -> Node:
         return Node(kind, self.span(fragment), type_, attrs or {}, list(children or []))
 
-    def opaque(self, fragment, reason: str, role: str = "", *, barrier: bool = False) -> Node:
+    def opaque(self, fragment, reason: str, role: str = "", *, barrier: bool = False,
+               unlowered: str | None = None) -> Node:
         reads: set[str] = set()
         hints: list[str] = []
         seen: set[int] = set()       # a hint is one node, though a node can be visited as two kinds
@@ -137,6 +150,8 @@ class Expressions:
                        "references": sorted(reads)}
         if hints:
             attrs["hints"] = hints        # kept for the report, though the fragment is not lowered
+        if unlowered:
+            attrs["unlowered"] = unlowered
         return Node("opaque_fragment", self.span(fragment), UNKNOWN, attrs, role=role)
 
     def query_hint(self, hint) -> str:

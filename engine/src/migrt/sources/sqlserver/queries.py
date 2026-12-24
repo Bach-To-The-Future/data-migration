@@ -5,7 +5,8 @@ steps: the row sources (`read_table`, `named_query`, `call_table_function`, `rea
 `shred_xml`, `pivot`, `external_reference`) joined by `join` and `lateral_join`, then
 `filter` for WHERE, then one `project` or `aggregate` step holding the key expressions, the
 HAVING condition (`having`) and the select list (`output`), then `distinct`, `sort`, and `limit` or
-`skip_and_limit`. A set operation is `union`, `intersect` or `except` over `left` and `right`.
+`skip_and_limit`. FOR JSON is a `to_json` over all of these, with one output. A set operation is `union`, `intersect`
+or `except` over `left` and `right`.
 Common table expressions are `named_query` children of the outermost step, role `definition`.
 
 Roles: a step's input is `input` (`left` and `right` for a join, a set operation); a join's
@@ -19,11 +20,13 @@ from ...core.ir import UNKNOWN, Node, VType
 from ...core.scopes import is_global_temp_table
 from . import names
 from . import types as T
-from .expressions import Expressions, Opaque, Relation, as_role, type_name
+from .expressions import Expressions, Opaque, Relation, as_role, type_name, unwrapped
 from .parser import walk
 
 JOINS = {"Inner": "inner", "LeftOuter": "left", "RightOuter": "right", "FullOuter": "full"}
 OUTPUT = "(output)"
+JSON_OUTPUT = "JSON_F52E2B61-18A1-11d1-B105-00805F49916B"     # the name SQL Server gives the column FOR JSON returns
+JSON_OPTIONS = {"Path", "Auto", "Root", "IncludeNullValues", "WithoutArrayWrapper"}
 PIVOT_AGGREGATES = {"SUM": "sum", "AVG": "average", "MIN": "minimum", "MAX": "maximum", "COUNT": "count_values"}
 
 
@@ -36,6 +39,7 @@ class Queries(Expressions):
     def __init__(self, *args):
         super().__init__(*args)
         self.ctes: list[dict[str, Relation]] = []
+        self.last_frame: dict[str, Relation] = {}   # the row sources of the query specification lowered last
         self.trigger_table: str | None = None       # set while lowering a trigger: `inserted` and `deleted` read it
 
     # ------------------------------------------------------------------ statements and query expressions
@@ -75,10 +79,11 @@ class Queries(Expressions):
         walk(cte.QueryExpression, visit)
         if found:
             raise Opaque(cte, f"the common table expression {name} refers to itself: recursive named queries are "
-                              "not lowered yet")
+                              "not lowered yet", "recursive_named_query")
         plan, outputs = self.query_expression(cte.QueryExpression)
         outputs = self.renamed(cte, plan, outputs, cte.Columns)
-        self.ctes[-1][self.fold(name)] = Relation(name, dict(outputs), None)
+        holds_json = bool(self.json_clauses(cte.QueryExpression)) or self.reads_json(cte.QueryExpression)
+        self.ctes[-1][self.fold(name)] = Relation(name, dict(outputs), None, json=holds_json)
         return Node("named_query", self.span(cte), None, {"name": name}, [as_role(plan, "query")], role="definition")
 
     def renamed(self, fragment, plan: Node | None, outputs, columns) -> list[tuple[str, VType]]:
@@ -93,6 +98,9 @@ class Queries(Expressions):
         return [(name, t) for name, (_, t) in zip(new_names, outputs)]
 
     def rename_outputs(self, plan: Node, new_names: list[str]) -> None:
+        if plan.kind == "to_json":
+            plan.attrs = dict(plan.attrs, output_name=new_names[0])
+            return
         block = plan
         while block.kind not in ("project", "aggregate"):
             block = block.children_with("input" if block.children_with("input") else "left")[0]
@@ -105,6 +113,16 @@ class Queries(Expressions):
                 node.attrs = dict(node.attrs, column=renamed.get(node.attrs["column"], node.attrs["column"]))
 
     def query_expression(self, qe) -> tuple[Node, list[tuple[str, VType]]]:
+        clause = qe.ForClause          # it can follow a set operation or a parenthesised query too
+        kind = None if clause is None else type_name(clause)
+        if kind == "JsonForClause":
+            return self.json_query(qe, clause)
+        if kind not in (None, "UpdateForClause", "ReadOnlyForClause"):     # those two are a cursor's (cursors.py)
+            raise Opaque(qe, f"FOR {'BROWSE' if kind == 'BrowseForClause' else 'XML'} is not lowered yet")
+        return self.rows_of(qe)
+
+    def rows_of(self, qe) -> tuple[Node, list[tuple[str, VType]]]:
+        """A query expression without its FOR clause."""
         kind = type_name(qe)
         if kind == "QuerySpecification":
             return self.specification(qe)
@@ -119,6 +137,16 @@ class Queries(Expressions):
                                                                                 True)), outputs
 
     def set_operation(self, qe) -> tuple[Node, list[tuple[str, VType]]]:
+        # Only a statement's own query may have FOR JSON or FOR XML over a set operation. Where SQL Server refuses it,
+        # the parser hangs the clause on the last SELECT, which must not be formatted by itself.
+        last = qe
+        while type_name(last) != "QuerySpecification":
+            last = last.SecondQueryExpression if type_name(last) == "BinaryQueryExpression" else last.QueryExpression
+            kind = None if last.ForClause is None else type_name(last.ForClause)
+            if kind == "JsonForClause":
+                raise Opaque(qe, "FOR JSON over a set operation is not lowered yet", "to_json")
+            if kind == "XmlForClause":
+                raise Opaque(qe, "FOR XML over a set operation is not lowered yet")
         left, left_outputs = self.query_expression(qe.FirstQueryExpression)
         right, right_outputs = self.query_expression(qe.SecondQueryExpression)
         if len(left_outputs) != len(right_outputs):
@@ -138,12 +166,120 @@ class Queries(Expressions):
             attrs["rules"] = rules
         return Node(kind, self.span(qe), None, attrs, [as_role(left, "left"), as_role(right, "right")]), outputs
 
+    # ------------------------------------------------------------------ FOR JSON
+
+    def json_query(self, qe, clause) -> tuple[Node, list[tuple[str, VType]]]:
+        def unlowered(form: str) -> Opaque:
+            return Opaque(qe, f"FOR JSON {form} is not lowered yet", "to_json")
+
+        if self.json_clauses(qe) - self.direct_json(qe) or self.reads_json(qe):
+            raise unlowered("over a query that holds another FOR JSON other than as a subquery column")
+        options = {str(o.OptionKind): o.Value for o in clause.Options}
+        unknown = sorted(set(options) - JSON_OPTIONS)
+        if unknown:
+            raise unlowered(f"with the option {', '.join(unknown)}")
+        mode = "auto" if "Auto" in options else "path"
+        if mode == "auto" and type_name(qe) == "QueryParenthesisExpression":
+            raise unlowered("AUTO over a parenthesised query")
+        plan, outputs = self.rows_of(qe)
+        tables: list[str | None] = [None] * len(outputs)
+        if mode == "auto":
+            first = qe
+            while type_name(first) != "QuerySpecification":
+                first = first.QueryExpression if type_name(first) == "QueryParenthesisExpression" \
+                    else first.FirstQueryExpression
+            for item in first.SelectElements:
+                if type_name(item) == "SelectScalarExpression" and item.ColumnName is None:
+                    e = unwrapped(item.Expression)
+                    if type_name(e) != "ColumnReferenceExpression" or str(e.ColumnType) != "Regular":
+                        raise unlowered("AUTO with an output that has no name")
+        if mode == "auto" and type_name(qe) == "QuerySpecification":
+            frame = self.last_frame
+            if any(r.recased for r in frame.values()):
+                raise unlowered("AUTO over a common table expression named in another letter case than declared")
+            for item in qe.SelectElements:
+                if type_name(item) == "SelectScalarExpression" and self.constant_case(unwrapped(item.Expression)):
+                    raise unlowered("AUTO over a CASE or IIF whose conditions read no column or variable")
+            block = plan
+            while block.kind not in ("project", "aggregate"):
+                block = block.child("input")
+            for i, node in enumerate(block.children_with("output")):
+                inner = node
+                while inner.kind in ("convert", "try_convert", "convert_with_style") \
+                        and inner.type == inner.child("argument").type:
+                    inner = inner.child("argument")
+                if inner is not node and inner.kind == "column":
+                    raise unlowered("AUTO over a column converted to its own type")
+                if node.kind == "column" and "collate" not in node.attrs:
+                    relation = frame.get(self.fold(node.attrs["relation"]))
+                    tables[i] = None if relation is None else relation.written
+        root = None
+        if "Root" in options:
+            root = "root" if options["Root"] is None else str(options["Root"].Value)
+        result = T.varchar(T.UNLIMITED, self.default_label, True)
+        attrs = {"mode": mode, "root": root, "include_nulls": "IncludeNullValues" in options,
+                 "array_wrapper": "WithoutArrayWrapper" not in options,
+                 "columns": [{"name": name, "table": table} for (name, _), table in zip(outputs, tables)],
+                 "output_name": JSON_OUTPUT}
+        return Node("to_json", self.span(qe), result, attrs, [as_role(plan, "input")]), [(JSON_OUTPUT, result)]
+
+    def json_clauses(self, fragment) -> set[int]:
+        """Where each FOR JSON clause in a fragment starts."""
+        found: set[int] = set()
+        walk(fragment, lambda f: found.add(int(f.StartOffset)) if type_name(f) == "JsonForClause" else None)
+        return found
+
+    def direct_json(self, qe, *, nested: bool = False) -> set[int]:
+        """The FOR JSON clauses a FOR JSON query may hold: its own, and those of the FOR JSON subqueries that are its
+        columns, at any depth. A `nested` query that has none of its own gives none."""
+        found: set[int] = set()
+        while True:
+            if qe.ForClause is not None and type_name(qe.ForClause) == "JsonForClause":
+                found.add(int(qe.ForClause.StartOffset))
+            if type_name(qe) != "QueryParenthesisExpression":
+                break
+            qe = qe.QueryExpression
+        if type_name(qe) == "QuerySpecification" and (found or not nested):
+            for item in qe.SelectElements:
+                if type_name(item) == "SelectScalarExpression":
+                    e = unwrapped(item.Expression)
+                    if type_name(e) == "ScalarSubquery":
+                        found |= self.direct_json(e.QueryExpression, nested=True)
+        return found
+
+    def reads_json(self, fragment) -> bool:
+        """Whether a fragment reads a common table expression that holds a FOR JSON."""
+        found: list = []
+
+        def visit(f):
+            if type_name(f) == "NamedTableReference" and f.SchemaObject.SchemaIdentifier is None:
+                name = self.fold(str(f.SchemaObject.BaseIdentifier.Value))
+                relation = next((frame[name] for frame in reversed(self.ctes) if name in frame), None)
+                if relation is not None and relation.json:
+                    found.append(f)
+        walk(fragment, visit)
+        return bool(found)
+
+    def constant_case(self, e) -> bool:
+        """Whether an expression is a CASE or IIF whose conditions read no column or variable."""
+        kind = type_name(e)
+        if kind == "IIfCall":
+            conditions = [e.Predicate]
+        elif kind in ("SearchedCaseExpression", "SimpleCaseExpression"):
+            conditions = [w.WhenExpression for w in e.WhenClauses]
+            if kind == "SimpleCaseExpression":
+                conditions.append(e.InputExpression)
+        else:
+            return False
+        reads: list = []
+        for condition in conditions:
+            walk(condition, lambda f: reads.append(f)
+                 if type_name(f) in ("ColumnReferenceExpression", "VariableReference") else None)
+        return not reads
+
     # ------------------------------------------------------------------ one query specification
 
     def specification(self, spec) -> tuple[Node, list[tuple[str, VType]]]:
-        if spec.ForClause is not None and type_name(spec.ForClause) not in ("UpdateForClause", "ReadOnlyForClause"):
-            raise Opaque(spec, "FOR XML is not lowered yet" if "Xml" in type_name(spec.ForClause)
-                         else "FOR JSON is not lowered yet")      # FOR UPDATE and FOR READ ONLY are a cursor's (cursors.py)
         source = Node("read_values", self.span(spec), None, {"columns": [], "rows": 1, "alias": None})
         self.scopes.append({})
         try:
@@ -172,7 +308,7 @@ class Queries(Expressions):
                 plan = Node("limit", self.span(top), None, {"percent": bool(top.Percent), "with_ties": bool(top.WithTies)},
                             [as_role(plan, "input"), as_role(count, "count")])
         finally:
-            self.scopes.pop()
+            self.last_frame = self.scopes.pop()
         return plan, outputs
 
     def select_block(self, spec, source: Node) -> tuple[Node, list[tuple[str, VType]]]:
@@ -207,16 +343,17 @@ class Queries(Expressions):
         if kind != "SelectScalarExpression":
             raise Opaque(item, f"{kind} is not lowered yet")
         expression = item.Expression
+        plain = unwrapped(expression)
         if item.ColumnName is not None:
             name = str(item.ColumnName.Value)
-        elif type_name(expression) == "ColumnReferenceExpression" and str(expression.ColumnType) == "Regular":
-            name = str(list(expression.MultiPartIdentifier.Identifiers)[-1].Value)
+        elif type_name(plain) == "ColumnReferenceExpression" and str(plain.ColumnType) == "Regular":
+            name = str(list(plain.MultiPartIdentifier.Identifiers)[-1].Value)
         else:
             name = f"(column {position})"
         try:
             node = self.expression(expression)
         except Opaque as opaque:
-            node = self.opaque(expression, opaque.reason)
+            node = self.opaque(expression, opaque.reason, unlowered=opaque.unlowered)
         node.span = self.span(item)
         node.role = "output"
         node.attrs = dict(node.attrs, output_name=name)
@@ -233,7 +370,7 @@ class Queries(Expressions):
         try:
             node = self.convert_toward(self.expression(item.Expression), found[1])
         except Opaque as opaque:
-            node = self.opaque(item.Expression, opaque.reason)
+            node = self.opaque(item.Expression, opaque.reason, unlowered=opaque.unlowered)
         node.span = self.span(item)
         node.role = "output"
         node.attrs = dict(node.attrs, output_name=found[0])
@@ -310,6 +447,12 @@ class Queries(Expressions):
         key = self.fold(relation.alias)
         if key in self.scopes[-1]:
             raise Opaque(ref, f"alias {relation.alias} is used twice")
+        if getattr(ref, "Alias", None) is not None:
+            relation.written = str(ref.Alias.Value)
+        elif getattr(ref, "SchemaObject", None) is not None:
+            relation.written = ".".join(str(i.Value) for i in ref.SchemaObject.Identifiers)
+        elif getattr(ref, "Variable", None) is not None:
+            relation.written = str(ref.Variable.Name)
         self.scopes[-1][key] = relation
 
     def hints_of(self, hints) -> list[str]:
@@ -334,7 +477,7 @@ class Queries(Expressions):
             for frame in reversed(self.ctes):
                 relation = frame.get(self.fold(parts[0]))
                 if relation is not None:
-                    self.register(ref, Relation(alias, relation.columns, None))
+                    self.register(ref, Relation(alias, relation.columns, None, recased=parts[0] != relation.alias))
                     attrs: dict = {"named_query": relation.alias, "alias": alias}
                     hints = self.hints_of(ref.TableHints)
                     return Node("read_table", self.span(ref), None, dict(attrs, **({"hints": hints} if hints else {})))

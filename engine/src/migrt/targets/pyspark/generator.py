@@ -454,7 +454,7 @@ class Generator:
         """The columns the query returns, from its select list; None where the query is not a select, which the
         report says."""
         node = query
-        while node.kind not in ("project", "aggregate"):
+        while node.kind not in ("project", "aggregate", "to_json"):
             inputs = node.children_with("input") or node.children_with("left")
             if not inputs:
                 self.draft.assumptions.append(f"{self.artefact.identity}: its result is not a plain select list, so the "
@@ -462,7 +462,7 @@ class Generator:
                 return None
             node = inputs[0]
         out = []
-        for output in node.children_with("output"):
+        for output in [node] if node.kind == "to_json" else node.children_with("output"):     # to_json's one column
             found = spark_types.mapping(output.type) if output.type is not None else None
             if found is None:
                 self.draft.assumptions.append(f"{self.artefact.identity}: the column {output.attrs.get('output_name')} has "

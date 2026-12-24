@@ -96,7 +96,7 @@ class Lowering(Errors):
                                          "returns")
                 self.rename_outputs(plan, [str(c.Value) for c in columns])
         except Opaque as opaque:
-            plan = self.opaque(select, opaque.reason)
+            plan = self.opaque(select, opaque.reason, unlowered=opaque.unlowered)
         plan.role = "query"
         return Node("view_body", self.span(statement), None, dict(self.stored_settings(statement), name=self.identity),
                     [plan])
@@ -118,7 +118,7 @@ class Lowering(Errors):
             try:
                 plan, _ = self.select_statement(select)
             except Opaque as opaque:
-                plan = self.opaque(select, opaque.reason)
+                plan = self.opaque(select, opaque.reason, unlowered=opaque.unlowered)
             children.append(as_role(plan, "query"))
         else:
             body = "table_function_body"
@@ -165,7 +165,7 @@ class Lowering(Errors):
         try:
             value = self.store(self.expression(p.Value), t)
         except Opaque as opaque:
-            value = self.opaque(p.Value, opaque.reason)
+            value = self.opaque(p.Value, opaque.reason, unlowered=opaque.unlowered)
         return [as_role(value, "default")]
 
     def table_type_columns(self, declared_type: str) -> dict:
@@ -254,8 +254,9 @@ class Lowering(Errors):
         found.discard(self.identity)
         return sorted(found)
 
-    def opaque(self, fragment, reason: str, role: str = "", *, barrier: bool = False) -> Node:
-        node = super().opaque(fragment, reason, role, barrier=barrier)
+    def opaque(self, fragment, reason: str, role: str = "", *, barrier: bool = False,
+               unlowered: str | None = None) -> Node:
+        node = super().opaque(fragment, reason, role, barrier=barrier, unlowered=unlowered)
         self.opaque_dependencies |= self.referenced_objects(fragment)
         return node
 

@@ -39,6 +39,12 @@ SERVER_PROPERTIES = "#144"     # SERVERPROPERTY
 RAISING = "#64"                # raising a construct to an expression or a set-based step, and the Python UDF fallback
 VALUE_TYPES = "#134"           # bit, string conversions, table-valued parameters, the other non-number types
 LOWERING_ASSIST = "#63"        # lowering assist
+JSON_OUTPUT = "#48"            # the support library's JSON-output helper
+# What a fragment lowering kept as written waits for, by the operation it names as not lowered (`unlowered`).
+TICKET_BY_UNLOWERED = {
+    "opaque_fragment(to_json)": "#273",                  # lowering the forms of to_json left over
+    "opaque_fragment(recursive_named_query)": "#245",    # recursive named queries
+}
 NUMBER_HELPERS = "#87"         # the support library's number, date and time helpers
 DOOMED_TRANSACTIONS = "#113"   # the library modelling doomed transactions, which reading XACT_STATE() depends on
 STRING_HELPERS = "#47"         # the support library's comparison, collation and string helpers
@@ -65,7 +71,8 @@ TICKET_BY_KIND = {
     "for_each_row": RAISING, "atomic_region": RAISING, "named_result": RAISING, "column_expression_function": RAISING,
     "role_membership": LOOKUPS, "catalog_lookup": LOOKUPS, "session_value": SERVER_PROPERTIES,
     "union": UNION_AND_VALUES, "read_values": UNION_AND_VALUES, "limit": UNION_AND_VALUES,
-    "scalar_query": SCALAR_SUBQUERY, "exists": EXISTS,
+    "scalar_query": SCALAR_SUBQUERY, "exists": EXISTS, "to_json": JSON_OUTPUT,
+    "like": STRING_HELPERS, "concat_null_as_empty": STRING_HELPERS,
     "convert": CONVERSIONS, "try_convert": CONVERSIONS, "convert_with_style": CONVERSIONS,
     "concat_null_propagating": STRING_HELPERS, "trim": STRING_HELPERS, "upper": STRING_HELPERS, "left_part": STRING_HELPERS,
     "date_add": NUMBER_HELPERS, "current_time": NUMBER_HELPERS, "date_diff_boundaries": NUMBER_HELPERS,
@@ -87,6 +94,12 @@ class Finding:
     waits_for: tuple[str, ...] = ()    # what it is manual work for want of, if anything (see `Unsupported`)
 
 
+def label(node: Node) -> str:
+    """A node's kind, with what is not lowered for a fragment that says: what `waits_for_kind` is asked about."""
+    unlowered = node.attrs.get("unlowered")
+    return f"{node.kind}({unlowered})" if unlowered else node.kind
+
+
 def procedural_reason(kind: str) -> str:
     return (f"{kind} is procedural code: procedural generation (variables, control flow, temp tables, writes, "
             "and calls) is not built yet, so it is reported as manual work")
@@ -102,6 +115,9 @@ def reason_for_kind(kind: str, handled: AbstractSet[str]) -> str | None:
                 "section 6)")
     if kind == "schema_change":
         return "a schema change inside a routine is not generated: it is manual work (spec section 4, item 6)"
+    if kind == "to_json":
+        return ("the rows are formatted as one JSON text by the support library's JSON-output helper, which is not "
+                "built yet, so it is manual work")
     if kind == "permission_change":
         return "a permission change is not generated: it is manual work (spec section 4, item 6)"
     if kind == "opaque_fragment":
@@ -117,8 +133,8 @@ def reason_for_kind(kind: str, handled: AbstractSet[str]) -> str | None:
 def waits_for_kind(kind: str, handled: AbstractSet[str]) -> tuple[str, ...]:
     """What a node kind the target has no handler for waits for: procedural generation, or lowering assist. Dynamic
     SQL, schema and permission changes are manual work for good, and so are kinds nothing is planned for."""
-    if kind == "opaque_fragment":
-        return (LOWERING_ASSIST,)
+    if kind.startswith("opaque_fragment"):
+        return (TICKET_BY_UNLOWERED.get(kind, LOWERING_ASSIST),)
     if kind == "transaction_state" and kind not in handled:
         return (DOOMED_TRANSACTIONS,)
     if kind not in handled and kind in TICKET_BY_KIND:
@@ -161,11 +177,13 @@ def _findings(node: Node, handled: AbstractSet[str]) -> list[Finding]:
     reason = reason_for_kind(node.kind, handled)
     if reason is not None:
         if node.kind == "opaque_fragment":
+            if node.attrs.get("unlowered"):
+                reason = "kept as written by lowering, which does not express it yet"
             reason = f"{node.attrs.get('reason', 'lowering could not express it')}; {reason}"
         elif node.kind == "external_reference" and node.attrs.get("global_temp_table"):
             # a read of a ##table the artefact never creates: never generated as if the table existed
             reason = f"{node.attrs['reason']}; {reason}"
-        out.append(Finding(node.id, node.kind, reason, waits_for_kind(node.kind, handled)))
+        out.append(Finding(node.id, node.kind, reason, waits_for_kind(label(node), handled)))
     if node.type is not None and node.type.name == UNSUPPORTED_TYPE:
         out.append(Finding(node.id, UNSUPPORTED_TYPE,
                            f"its type {node.type.param('source_name')} has no neutral meaning, so anything touching "

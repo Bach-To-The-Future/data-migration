@@ -263,7 +263,7 @@ def blockers_of(artefact, generated) -> set[str]:
     beneath the statement it replaced. A node of a kind the generator handles that is refused only because a scope barrier made
     its scope uncertain is the barrier's cascade, not a blocker of its own."""
     sys.path[:0] = [str(ROOT / "engine" / "src")]
-    from migrt.targets.pyspark import generator
+    from migrt.targets.pyspark import generator, untranslatable
 
     handled = generator.handled_kinds()
     nodes = {n.id: n for n in artefact.nodes()}
@@ -271,8 +271,9 @@ def blockers_of(artefact, generated) -> set[str]:
     for item in generated.manual_items:
         node, replaced = nodes[item.node], nodes[item.replaces]
         if not ("scope_may_be_stale" in node.attrs and node.kind in handled):
-            kinds.add(node.kind)
-        kinds |= {n.kind for n in replaced.walk() if n.kind not in handled and n.kind != node.kind}
+            kinds.add(untranslatable.label(node))
+        kinds |= {untranslatable.label(n) for n in replaced.walk() if n.kind not in handled
+                  and untranslatable.label(n) != untranslatable.label(node)}
     return kinds
 
 
@@ -345,7 +346,7 @@ def measure(snapshot, project: bool = True, scope: str = "development", members=
         nodes = {n.id: n for n in artefact.nodes()}
         for item in generated.manual_items:
             node = nodes[item.node]
-            waits[node.kind] |= set(item.waits_for)
+            waits[untranslatable.label(node)] |= set(item.waits_for)
             cascade = "scope_may_be_stale" in node.attrs and node.kind in handled         # as `blockers_of` leaves it out
             if not cascade and not item.waits_for and not untranslatable.waits_for_kind(node.kind, handled):
                 unticketed.add(identity)
