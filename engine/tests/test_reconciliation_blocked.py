@@ -78,6 +78,10 @@ SHOP = [
     trigger("trLoop", "Loop", "EXEC s.uspLoop;"),
     "CREATE PROCEDURE s.uspSelf AS BEGIN SELECT Id FROM s.Item; EXEC s.uspSelf; END",
     "CREATE PROCEDURE s.uspCallsSelf AS EXEC s.uspSelf",
+    # A table whose foreign key points outside the extraction: it cannot be recreated as the client has it.
+    "CREATE TABLE s.Orphan (Id int NOT NULL CONSTRAINT PK_Orphan PRIMARY KEY, Qty int NOT NULL, "
+    "GoneId int NOT NULL CONSTRAINT FK_Orphan_Gone REFERENCES s.Gone (Id))",
+    "CREATE PROCEDURE s.uspOrphan AS BEGIN DELETE FROM s.Orphan WHERE Qty > 0; EXEC s.uspLeaf; END",
 ]
 
 NATIVE = ("WITH NATIVE_COMPILATION, SCHEMABINDING AS BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, "
@@ -128,6 +132,11 @@ MEMORY = [
     trigger("trStill", "Still", "UPDATE s.Embers SET Qty = 3;"),
     "DISABLE TRIGGER s.trStill ON s.Still",
     deletes("uspStill", "Still"),
+    # A cycle through a trigger, one of whose procedures reads a memory-optimized table.
+    table("Gate"),
+    deletes("uspRingA", "Gate"),
+    "CREATE PROCEDURE s.uspRingB AS BEGIN SELECT Id FROM s.Embers; EXEC s.uspRingA; END",
+    trigger("trGate", "Gate", "EXEC s.uspRingB;"),
 ]
 
 
@@ -486,3 +495,32 @@ def test_c5_a_memory_optimized_verdict_runs_again_the_same(memory_run, engagemen
     found = memory_run("uspViaTrigger")
     assert found.verdict.outcome == CANNOT, found.verdict.to_json()
     same_when_run_again(found, engagement, tmp_path)
+
+
+# ---------------------------------------------------------------- what the first review found
+
+def test_a_cycle_uses_what_any_of_its_members_uses(memory_run):
+    assert_memory_optimized(memory_run("uspRingA").verdict, "Embers")
+
+
+def test_a_table_that_cannot_be_recreated_is_not_reconcilable_locally_before_it_is_blocked(shop_run):
+    v = shop_run("uspOrphan").verdict
+    assert v.outcome == CANNOT and "Orphan" in v.reason, v.to_json()
+    assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
+    nothing_ran(v)
+
+
+@pytest.mark.parametrize("artefact, waits_for", [
+    ("vTop", [["#282"]]),                # a function has no verdict of its own yet
+    ("uspDirect", [["#52"]]),            # nor has a trigger
+    ("uspTop", []),                      # a procedure has one: nothing is unbuilt
+])
+def test_a_blocked_verdict_says_what_is_not_built_for_what_it_waits_for(shop_run, artefact, waits_for):
+    v = shop_run(artefact).verdict
+    assert v.outcome == BLOCKED, v.to_json()
+    assert [n["waits_for"] for n in v.notes if "waits_for" in n] == waits_for, v.notes
+    assert not any("#" in n["text"] for n in v.notes)
+
+
+def test_the_test_definition_records_the_rules_that_decide_before_anything_runs(shop_run):
+    assert shop_run("uspLeaf").verdict.definition["decided_before_running"] == 1

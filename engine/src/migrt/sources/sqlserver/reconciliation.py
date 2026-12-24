@@ -26,6 +26,7 @@ told from their text and take no part; a statement that failed is not counted, s
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import re
 import time
 import uuid
@@ -110,9 +111,8 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                 found.used |= reached
         elif obj.kind == "table":
             found.tables.append(current)
-            if obj.has_fact("recreatable") and not obj.fact("recreatable").value:
-                found.problems.append(f"{current} cannot be recreated faithfully: its foreign keys reference tables "
-                                      "outside the extraction")
+            if why := _unfaithful(obj):
+                found.problems.append(why)
             for fk in obj.fact("foreign_keys").value if obj.has_fact("foreign_keys") else []:
                 if snapshot.has(fk["references"]):
                     pending.append(fk["references"])
@@ -199,39 +199,65 @@ def modules_used(snapshot: Snapshot, identity: str) -> list[str]:
 MEMORY_OPTIMIZED_OBJECTS = ("#103",)
 
 
-def memory_optimized_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
-    """Why `identity` cannot run in the sandbox for its memory-optimized objects, or None: the memory-optimized tables it
-    reads or writes (also through views, enabled triggers and foreign-key actions), the memory-optimized table types it
-    takes or declares, and its own native compilation. What a procedure or function it calls uses is not its own.
+def _named(snapshot: Snapshot, identity: str) -> list[str]:
+    return [r["resolved"] for r in _references(snapshot.get(identity)) if r.get("resolved")]
 
-    Read from the catalog's references alone, so it holds whether or not the artefact generates without manual work."""
+
+def _own_use(snapshot: Snapshot, identity: str) -> tuple[frozenset[str], set[str]]:
+    """The members of `identity`'s cycle (itself alone outside one), and the tables they read or write themselves, also
+    through views, enabled triggers and foreign-key actions. What a procedure or function outside the cycle uses is its
+    own."""
     reader = CatalogReader(snapshot, names.resolve)
 
-    def named(current: str) -> list[str]:
-        return [r["resolved"] for r in _references(snapshot.get(current)) if r.get("resolved")]
+    def runs(current: str) -> frozenset[str]:
+        return run_plan.runs_directly(reader, current, _named(snapshot, current))
 
     def through(current: str) -> list[str]:
-        return [d for d in run_plan.runs_directly(reader, current, named(current))
-                if reader.kind_of(d) in ("view", "trigger")]
+        return [d for d in runs(current) if reader.kind_of(d) in ("view", "trigger")]
 
+    members = run_plan.cycle_of(identity, runs)
+    reached = set(members)
+    for member in members:
+        reached |= run_plan.everything_run(member, through)
+    used = {d for current in reached for d in (*_named(snapshot, current), *run_plan.written_by(reader, current))
+            if snapshot.has(d) and snapshot.get(d).kind == "table"}
+    return members, used
+
+
+def memory_optimized_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
+    """Why `identity` cannot run in the sandbox for its memory-optimized objects, or None: the memory-optimized tables its
+    statements can reach, the memory-optimized table types it takes or declares, and its own native compilation. The
+    members of a cycle are one unit, so what any of them uses, each does.
+
+    Read from the catalog's references alone, so it holds whether or not the artefact generates without manual work."""
     def optimized(found: str) -> bool:
         return snapshot.has(found) and snapshot.get(found).has_fact("memory_optimized", SOURCE)
 
-    used: set[str] = set()
-    for current in {identity} | run_plan.everything_run(identity, through):
-        used |= {d for d in (*named(current), *run_plan.written_by(reader, current))
-                 if optimized(d) and snapshot.get(d).kind == "table"}
-    declared = {r["resolved"] for r in _references(snapshot.get(identity))
+    members, used = _own_use(snapshot, identity)
+    declared = {r["resolved"] for member in members for r in _references(snapshot.get(member))
                 if r.get("namespace") == "type" and r["resolved"] and optimized(r["resolved"])}
-    found = [f"it reads or writes the memory-optimized table {t}" for t in sorted(used)]
+    found = [f"its statements can reach the memory-optimized table {t}" for t in sorted(used) if optimized(t)]
     found += [f"it takes or declares the memory-optimized table type {t.removeprefix(names.TYPE_PREFIX)}"
               for t in sorted(declared)]
-    if snapshot.get(identity).has_fact("natively_compiled", SOURCE):
-        found.append(f"{identity} is natively compiled")
+    found += [f"{member} is natively compiled" for member in sorted(members)
+              if snapshot.get(member).has_fact("natively_compiled", SOURCE)]
     if not found:
         return None
     return NotReconcilableLocally("The sandbox does not recreate memory-optimized objects: " + "; ".join(found) + ".",
                                   MEMORY_OPTIMIZED_OBJECTS)
+
+
+def _unfaithful(table: CatalogObject) -> str | None:
+    if table.has_fact("recreatable") and not table.fact("recreatable").value:
+        return f"{table.identity} cannot be recreated faithfully: its foreign keys reference tables outside the extraction"
+    return None
+
+
+def unrecreatable_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
+    """Why `identity` cannot run in the sandbox for a table it uses that cannot be recreated as the client has it, or
+    None. It is known before anything runs, and so before what the artefact waits for."""
+    found = [why for t in sorted(_own_use(snapshot, identity)[1]) if (why := _unfaithful(snapshot.get(t)))]
+    return NotReconcilableLocally("; ".join(found) + ".") if found else None
 
 
 def _vocabulary(column: dict) -> dict:
@@ -447,6 +473,12 @@ class Runner:
         except SqlServerError as failed:
             raise NotReconcilableLocally(f"the sandbox could not recreate a constraint of {table}: {failed}") from None
 
+    def _constraint_name(self, name: str | None, table: CatalogObject, kind: str, position: int) -> str:
+        """A constraint's quoted name. A definition file may leave one unnamed (a server's catalog never does): it gets a
+        name made from its place, so the same snapshot gives the same one."""
+        place = f"{table.identity}/{kind}/{position}".encode("utf-8")
+        return shapes.quote(name or f"migrt_unnamed_{hashlib.sha256(place).hexdigest()[:32]}")
+
     def _name(self, table: CatalogObject) -> str:
         return _q(tuple(table.fact("name_parts").value[1:]))
 
@@ -459,10 +491,12 @@ class Runner:
 
         primary = table.fact("primary_key").value if table.has_fact("primary_key") else None
         if primary:
-            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.constraint_name(primary['name'])} PRIMARY KEY "
+            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {self._constraint_name(primary['name'], table, 'primary', 0)} PRIMARY KEY "
                        f"{primary['index_type']} ({keyed(primary['columns'])})")
-        for unique in table.fact("unique_constraints").value if table.has_fact("unique_constraints") else []:
-            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {shapes.constraint_name(unique['name'])} UNIQUE "
+        for i, unique in enumerate(table.fact("unique_constraints").value if table.has_fact("unique_constraints")
+                                   else []):
+            out.append(f"ALTER TABLE {name} ADD CONSTRAINT {self._constraint_name(unique['name'], table, 'unique', i)} "
+                       f"UNIQUE "
                        f"{unique['index_type']} ({keyed(unique['columns'])})")
         for index in table.fact("unique_indexes").value if table.has_fact("unique_indexes") else []:
             if index["enabled"]:
@@ -471,9 +505,9 @@ class Runner:
                 where = f" WHERE {index['filter']}" if index["filter"] else ""
                 out.append(f"CREATE UNIQUE {index['index_type']} INDEX {shapes.quote(index['name'])} ON {name} "
                            f"({keyed(index['columns'])}){include}{where}")
-        for check in table.fact("check_constraints").value if table.has_fact("check_constraints") else []:
+        for i, check in enumerate(table.fact("check_constraints").value if table.has_fact("check_constraints") else []):
             trusted = "CHECK" if check["trusted"] else "NOCHECK"
-            named = shapes.constraint_name(check["name"])
+            named = self._constraint_name(check["name"], table, "check", i)
             # A server's definition is in parentheses, and a definition file's need not be.
             out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {named} CHECK ({check['definition']})")
             if not check["enabled"]:
@@ -483,12 +517,12 @@ class Runner:
     def _foreign_keys(self, table: CatalogObject) -> list[str]:
         name = self._name(table)
         out = []
-        for fk in table.fact("foreign_keys").value if table.has_fact("foreign_keys") else []:
+        for i, fk in enumerate(table.fact("foreign_keys").value if table.has_fact("foreign_keys") else []):
             parent = self._name(self.snapshot.get(fk["references"]))
             columns = ", ".join(shapes.quote(c) for c in fk["columns"])
             referenced = ", ".join(shapes.quote(c) for c in fk["referenced_columns"])
             trusted = "CHECK" if fk["trusted"] else "NOCHECK"
-            named = shapes.constraint_name(fk["name"])
+            named = self._constraint_name(fk["name"], table, "foreign", i)
             out.append(f"ALTER TABLE {name} WITH {trusted} ADD CONSTRAINT {named} FOREIGN KEY "
                        f"({columns}) REFERENCES {parent} ({referenced}) ON DELETE {fk['on_delete'].replace('_', ' ')} "
                        f"ON UPDATE {fk['on_update'].replace('_', ' ')}")

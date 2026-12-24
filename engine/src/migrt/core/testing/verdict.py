@@ -91,6 +91,10 @@ class Verdict:
                        data.get("environment", {}), data.get("dependencies", {}))
 
 
+# The rules that decide an outcome before anything runs: manual work, what cannot run locally, what is waited for.
+DECIDED_BEFORE_RUNNING = 1
+
+
 def definition(catalogue_versions: dict) -> dict:
     """The test definition (independence rule 9). What is not built yet is recorded as None or empty, so building it
     changes the fingerprint."""
@@ -100,6 +104,7 @@ def definition(catalogue_versions: dict) -> dict:
         "seed_counts": {"visible": VISIBLE_SEEDS, "holdout": HOLDOUT_SEEDS},
         "lesson_test_inputs": hashlib.sha256(b"[]").hexdigest(),
         "comparison_rules": comparison.VERSION,
+        "decided_before_running": DECIDED_BEFORE_RUNNING,
         "tolerance_catalogue": dict(sorted(catalogue_versions.items())),
         "mutation_operators": None,
         "thresholds": THRESHOLDS,

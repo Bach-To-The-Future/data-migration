@@ -88,12 +88,6 @@ def quote(name: str) -> str:
     return "[" + name.replace("]", "]]") + "]"
 
 
-def constraint_name(name: str | None) -> str:
-    """A constraint's quoted name. A definition file may leave one unnamed, and the sandbox then gives it a name of its
-    own: a server's catalog always has one."""
-    return quote(name or f"migrt_unnamed_{uuid.uuid4().hex}")
-
-
 def _qualified(schema: str, name: str) -> str:
     return f"{quote(schema)}.{quote(name)}"
 
@@ -144,7 +138,8 @@ def _column_sql(column: dict, database: str, schemas: list[str], faithful: bool 
     if faithful and column.get("identity"):
         extra += f" IDENTITY({int(column['identity_seed'])}, {int(column['identity_increment'])})"
     if faithful and column.get("default"):
-        extra += f" CONSTRAINT {constraint_name(column['default']['name'])} DEFAULT {column['default']['definition']}"
+        named = column["default"]["name"]                 # a definition file may leave it unnamed
+        extra += (f" CONSTRAINT {quote(named)}" if named else "") + f" DEFAULT {column['default']['definition']}"
     return f"{quote(column['name'])} {declared}{collate}{extra} {'NULL' if column['nullable'] else 'NOT NULL'}"
 
 
