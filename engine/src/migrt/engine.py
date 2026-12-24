@@ -373,10 +373,12 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
     blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those without parameters
     that call no procedure and write only tables the delivered project can describe: the others are "Not reconciled".
+    Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
+    reconcilable locally", and one that runs something without a "Reconciled" verdict is "Blocked by a dependency".
 
     `dependencies` are the verdicts already reached for what the artefact runs. One counts only if it is of that artefact,
-    on the same snapshot and under the current fingerprint; without a "Reconciled" one for everything it runs, the
-    artefact is "Blocked by a dependency"."""
+    on the same snapshot and under the current fingerprint. The members of the artefact's call cycle are not waited
+    for."""
     dsn = _control(engagement)
     snapshot = extract(engagement, source, folders, settings, sandbox)
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
@@ -454,26 +456,24 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         return run_plan.runs_directly(reader, current, dependencies_of(current))
 
     waits_on = {d: told.get(d) for d in sorted(run_plan.run_outside_cycle(identity, runs))}
-    cannot_run = source_reconciliation.memory_optimized_use(snapshot, identity)
-    # The project holds what the artefact reads and calls where it is run. One that is blocked is not generated with
-    # them: what it waits for may not generate at all.
-    runs_now = (not built.file.manual_items and cannot_run is None
-                and all(outcome == verdict_definition.RECONCILED for outcome in waits_on.values()))
-    others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
-              for m in (used_modules if runs_now else ())]
-    project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
-                  semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
-                  units=[project.Unit(made.ir, made.file) for made in (built, *others)],
-                  error_mapping=source_errors.load(),
-                  table_descriptions=described.text)
     tables = source_reconciliation.slice_of(snapshot, identity)
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
                              carries_on=source_errors.carries_on(built.ir) if procedure else frozenset(),
                              unchecked=_unchecked_of_writes(built.ir) if procedure else (),
-                             cannot_run=cannot_run,
-                             dependencies=waits_on)
+                             cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
+                                         or source_reconciliation.unrecreatable_use(snapshot, identity)),
+                             dependencies=waits_on, waiting=_without_verdicts(reader, waits_on))
+    # The project holds what the artefact reads and calls where it is run. One that is not is written without them:
+    # what it waits for may not generate at all.
+    others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
+              for m in (used_modules if subject.will_run else ())]
+    project.write(out_dir, engagement=engagement.name, snapshot_id=snapshot.id, tool_version=TOOL_VERSION,
+                  semantic=_semantic_settings(snapshot), runtime_identity=RUNTIME_IDENTITY,
+                  units=[project.Unit(made.ir, made.file) for made in (built, *others)],
+                  error_mapping=source_errors.load(),
+                  table_descriptions=described.text)
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
@@ -513,6 +513,23 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(verdict.to_json() + "\n", encoding="utf-8", newline="\n")
     return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds, snapshot.id)
+
+
+# The kinds `reconcile` gives no verdict of their own yet, so that what runs one stays blocked.
+NO_VERDICT_YET = ((("scalar_function", "inline_function", "table_function"), "a function", ("#282",)),
+                  (("trigger",), "a trigger", ("#52",)))
+
+
+def _without_verdicts(reader: CatalogReader, waits_on: dict[str, str | None]) -> tuple[dict, ...]:
+    """What is not built for the artefacts waited for to have a verdict at all."""
+    out = []
+    for kinds, called, tickets in NO_VERDICT_YET:
+        found = [d for d, outcome in waits_on.items()
+                 if outcome != verdict_definition.RECONCILED and reader.kind_of(d) in kinds]
+        if found:
+            out.append({"text": f"Reconciliation of {called} on its own is not built, so there is no verdict of "
+                                f"{', '.join(found)}.", "waits_for": list(tickets)})
+    return tuple(out)
 
 
 def _descriptions(snapshot: Snapshot, artefacts: list[Artefact], adjusted: target_names.Names

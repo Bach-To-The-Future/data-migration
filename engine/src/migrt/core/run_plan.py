@@ -19,7 +19,7 @@ def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[s
                   may_read: Callable[[str], bool] = lambda view: True) -> frozenset[str]:
     """What `identity` itself runs. `dependencies` is its `Artefact.dependencies`. A write through a view that `may_read`
     refuses is not followed into what the view selects from."""
-    references = reader.value(identity, "references") if reader.has_fact(identity, "references") else []
+    references = _references(reader, identity)
     called = set(dependencies)
     if reader.kind_of(identity) == "trigger":       # lowering lists a trigger's own table, which its text may never read
         table = reader.value(identity, "table")
@@ -31,9 +31,13 @@ def runs_directly(reader: CatalogReader, identity: str, dependencies: Iterable[s
     return frozenset(found)
 
 
+def _references(reader: CatalogReader, identity: str) -> list[dict]:
+    return reader.value(identity, "references") if reader.has_fact(identity, "references") else []
+
+
 def written_by(reader: CatalogReader, identity: str, may_read: Callable[[str], bool] = lambda view: True) -> set[str]:
     """What `identity` writes: by its own statements, and from there through views and foreign key actions."""
-    references = reader.value(identity, "references") if reader.has_fact(identity, "references") else []
+    references = _references(reader, identity)
     written = {r["resolved"] for r in references if r["write"] and r["resolved"]}
     if written:
         also: dict[str, set[str]] = {}          # table -> the tables a foreign key action writes when it is written
@@ -55,10 +59,16 @@ def written_by(reader: CatalogReader, identity: str, may_read: Callable[[str], b
     return written
 
 
+def cycle_of(identity: str, directly: Callable[[str], Iterable[str]]) -> frozenset[str]:
+    """The members of `identity`'s cycle, itself among them: the one unit it belongs to (itself alone outside a cycle)."""
+    return frozenset({identity} | {m for m in everything_run(identity, directly)
+                                   if identity in everything_run(m, directly)})
+
+
 def run_outside_cycle(identity: str, directly: Callable[[str], Iterable[str]]) -> frozenset[str]:
     """What must be "Reconciled" before `identity` is verified: all that it, or any member of its cycle, runs directly,
     outside the cycle. The members of a cycle are one unit, so they do not wait for one another."""
-    cycle = {identity} | {m for m in everything_run(identity, directly) if identity in everything_run(m, directly)}
+    cycle = cycle_of(identity, directly)
     return frozenset(d for member in cycle for d in directly(member)) - cycle
 
 

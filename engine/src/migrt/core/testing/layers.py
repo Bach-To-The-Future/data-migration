@@ -105,6 +105,18 @@ class Subject:
     cannot_run: NotReconcilableLocally | None = None    # known before anything runs
     # What it runs and must wait for: identity -> the outcome told for it, None where there is no verdict.
     dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    waiting: tuple[dict, ...] = ()                   # what is not built for those to have a verdict, said where it blocks
+
+    @property
+    def blocking(self) -> list[str]:
+        """What it waits for, each with what is known of it."""
+        return [f"{d} has no verdict of this snapshot and test definition" if outcome is None
+                else f'{d} has the verdict "{outcome}"'
+                for d, outcome in sorted(self.dependencies.items()) if outcome != verdict.RECONCILED]
+
+    @property
+    def will_run(self) -> bool:
+        return self.layer1_passed and not self.manual_items and self.cannot_run is None and not self.blocking
 
 
 @dataclasses.dataclass(frozen=True)
@@ -165,9 +177,8 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
             reason = str(subject.cannot_run)
             notes.append({"text": reason, "waits_for": list(subject.cannot_run.waits_for)})
             return build(verdict.NOT_RECONCILABLE_LOCALLY, reason, failed_checks)
-        blocking = [f"{d} has no verdict" if outcome is None else f'{d} has the verdict "{outcome}"'
-                    for d, outcome in sorted(subject.dependencies.items()) if outcome != verdict.RECONCILED]
-        if blocking:
+        if blocking := subject.blocking:
+            notes.extend(subject.waiting)
             return build(verdict.BLOCKED_BY_DEPENDENCY, "What it runs has not all reached \"Reconciled\": "
                                                         + "; ".join(blocking) + ".", failed_checks)
     if not subject.layer1_passed:
