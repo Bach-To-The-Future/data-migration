@@ -8,9 +8,10 @@ import pytest
 
 import generation_ir
 from migrt.core import checker
+from migrt.core.catalog import CatalogObject, Fact, Snapshot
 from migrt.sources.sqlserver import lowering
 
-from lowering_helpers import lower_text, of_kind
+from lowering_helpers import P, lower_text, of_kind, synthetic_module
 from membership_helpers import MEMBERS
 from test_corpus_blockers import PROCEDURE, TABLE, tiny, tool
 from test_procedural_lowering import lower_module
@@ -349,6 +350,91 @@ def test_3_near_misses_lower_and_other_fragments_say_what_they_are(corpus_snapsh
     [fragment] = of_kind(procedure(corpus_snapshot, f"{ORDERS} FOR BROWSE;"), "opaque_fragment")
     assert "FOR BROWSE" in fragment.attrs["reason"] and "FOR XML" not in fragment.attrs["reason"]
     assert "unlowered" not in fragment.attrs
+
+
+# SQL Server rewrites these to the column while compiling, so under AUTO the output moves to that column's table
+FOLDED = [
+    "COALESCE(NULL, o.OrderId)",
+    "COALESCE(CAST(NULL AS int), NULL, o.OrderId)",
+    "NULLIF(o.Status, NULL)",
+    "IIF(1 = 1 OR o.Status = 1, o.OrderId, 0)",
+    "IIF(o.Status = 1 AND 1 = 0, 0, o.OrderId)",
+    "IIF(o.Status = NULL, 0, o.OrderId)",
+    "CASE WHEN o.Status = 1 THEN 0 WHEN 1 = 1 THEN o.OrderId END",
+    "CASE o.Status WHEN NULL THEN 0 ELSE o.OrderId END",
+    "CAST(IIF(1 = 1, o.OrderId, 0) AS int)",
+    "CONVERT(int, COALESCE(NULL, o.OrderId))",
+]
+
+NOT_FOLDED = [                                                  # computed: they stay at the query's own level
+    "COALESCE(o.Status, 0)",
+    "COALESCE(o.Status, NULL)",
+    "NULLIF(o.Status, 0)",
+    "IIF(o.Status = 1 OR o.OrderId = 2, o.OrderId, 0)",
+    "IIF(o.Status IS NULL, 0, o.Status)",
+    "CASE o.Status WHEN 1 THEN o.OrderId END",
+]
+
+
+def test_3_auto_over_an_expression_that_may_become_a_column_is_not_lowered(corpus_snapshot):
+    for expression in FOLDED:
+        artefact = view(corpus_snapshot, f"SELECT {expression} AS x FROM sales.[Order] AS o FOR JSON AUTO")
+        assert of_kind(artefact, "to_json") == [], expression
+        [fragment] = of_kind(artefact, "opaque_fragment")
+        assert fragment.attrs.get("unlowered") == "to_json", expression
+        assert "column" in fragment.attrs["reason"], (expression, fragment.attrs["reason"])
+    for expression in NOT_FOLDED:
+        artefact = view(corpus_snapshot, f"SELECT {expression} AS x FROM sales.[Order] AS o FOR JSON AUTO")
+        assert of_kind(artefact, "opaque_fragment") == [], expression
+        assert columns(the_json(artefact)) == [("x", None)], expression
+
+
+JSON_LINES = "(SELECT l.Quantity FROM sales.OrderLine AS l WHERE l.OrderId = o.OrderId FOR JSON PATH)"
+RESULT = [{"name": "Lines", "system_type": "nvarchar", "max_length": -1, "precision": 0, "scale": 0,
+           "collation": "SQL_Latin1_General_CP1_CI_AS", "nullable": True}]
+
+
+def with_modules(snapshot, *modules):
+    """The snapshot with views and inline functions added: (kind, name, text, what it reads)."""
+    for kind, name, text, reads in modules:
+        reader, identity = synthetic_module(snapshot, text, kind=kind, name=name)
+        module = reader.snapshot.get(identity)
+        facts = module.facts + (Fact("skeleton", "result_shape", RESULT, P),
+                                Fact("skeleton", "references", [{"resolved": r} for r in reads], P))
+        added = CatalogObject(identity, kind, facts)
+        snapshot = Snapshot.of("test", [o for o in reader.snapshot.objects if o.identity != identity] + [added])
+    return snapshot
+
+
+def test_3_for_json_over_a_row_source_holding_json_is_not_lowered(corpus_snapshot):
+    snapshot = with_modules(
+        corpus_snapshot,
+        ("view", "vJson", f"CREATE VIEW sales.vJson AS SELECT {JSON_LINES} AS Lines FROM sales.[Order] AS o", []),
+        ("view", "vOver", "CREATE VIEW sales.vOver AS SELECT Lines FROM sales.vJson",
+         ["RetailSample.sales.vJson"]),
+        ("inline_function", "fnJson", "CREATE FUNCTION sales.fnJson() RETURNS TABLE AS RETURN "
+         f"SELECT {JSON_LINES} AS Lines FROM sales.[Order] AS o", []),
+        ("view", "vPlain", "CREATE VIEW sales.vPlain AS SELECT CAST(o.Status AS nvarchar(max)) AS Lines "
+         "FROM sales.[Order] AS o", ["RetailSample.sales.Order"]))
+    embedded = [
+        "SELECT v.Lines FROM sales.vJson AS v FOR JSON PATH",
+        "SELECT v.Lines FROM sales.vOver AS v FOR JSON AUTO",
+        "SELECT f.Lines FROM sales.fnJson() AS f FOR JSON PATH",
+        "SELECT d.Lines FROM (SELECT Lines FROM sales.vJson) AS d FOR JSON PATH",
+        "WITH c AS (SELECT Lines FROM sales.vJson) SELECT Lines FROM c FOR JSON PATH",
+        "SELECT (SELECT v.Lines FOR JSON PATH) AS x FROM sales.vJson AS v",
+        f"SELECT (SELECT d.Lines FOR JSON PATH) AS x FROM (SELECT {JSON_LINES} AS Lines FROM sales.[Order] AS o) AS d",
+    ]
+    for select in embedded:
+        artefact = view(snapshot, select)
+        assert not any("Lines" == c["name"] for n in of_kind(artefact, "to_json") for c in n.attrs["columns"]), select
+        fragments = [f for f in of_kind(artefact, "opaque_fragment") if f.attrs.get("unlowered") == "to_json"]
+        assert len(fragments) == 1, select
+    for select in ("SELECT v.Lines FROM sales.vPlain AS v FOR JSON PATH",
+                   "SELECT (SELECT v.Lines FOR JSON PATH) AS x FROM sales.vPlain AS v",
+                   "SELECT v.Lines FROM sales.vJson AS v"):
+        artefact = view(snapshot, select)
+        assert of_kind(artefact, "opaque_fragment") == [], select
 
 
 # ---------------------------------------------------------------- criterion 4

@@ -17,6 +17,8 @@ FORMAT_VERSION = "ir-0.8"   # 0.2: secret_settings. 0.3: hints; the plan and exp
 #                             0.6: `merge_rows`, `return_changed_rows`, global temp tables apart in the scope (issue #104)
 #                             0.7: the TOP of a MERGE is a `limit` child (`top`) over the full join of target and source;
 #                                  a global temp table says only what SQL Server makes it (no `generation`, `caveat`)
+#                             0.8: FOR JSON is a `to_json` step; an opaque fragment may name what is not lowered
+#                                  (`unlowered`)
 #                             statements, transactions, cursors, errors, messages and session reads (issue #85)
 DETERMINISTIC = "deterministic"
 
