@@ -46,10 +46,13 @@ class FakeDb:
     BACKUP_DIR = "/backup"
     DATA_DIR = "/data"
 
-    def __init__(self, states=None, outcomes=None, log_error=None):
+    def __init__(self, states=None, outcomes=None, log_error=None, cleanup_error=None):
         self.states = dict(states or {})
         self.outcomes = {name: list(steps) for name, steps in (outcomes or {}).items()}
         self.log_error = log_error
+        # (step, error, failed restores before it starts to fail); step: connect, state, drop.
+        self.cleanup_error = cleanup_error
+        self.failures = 0
         self.clock = 0
         self.events = []          # (kind, database), kind: restore, single_user, drop
         self.restored_over = []   # restores issued while something of that name was still there
@@ -60,7 +63,14 @@ class FakeDb:
         self.clock += 1
         return self.clock
 
+    def _broken(self, step):
+        if self.cleanup_error and self.cleanup_error[0] == step and self.failures >= self.cleanup_error[2]:
+            return self.cleanup_error[1]
+        return None
+
     def connect(self, database="master"):
+        if error := self._broken("connect"):
+            raise error
         return Connection(self.tick())
 
     def count(self, kind, name):
@@ -87,6 +97,8 @@ class FakeDb:
             return [("Data", "C:\\d.mdf", "D", "PRIMARY"), ("Log", "C:\\d.ldf", "L", None),
                     ("InMemory", "C:\\x", "S", "FG")]
         if "sys.databases" in sql:
+            if error := self._broken("state"):
+                self._die(conn, error)
             if params:
                 name = params if isinstance(params, str) else params[0]
             else:
@@ -118,6 +130,8 @@ class FakeDb:
             if self.states.get(name) != "ONLINE":
                 self._die(conn, pymssql.OperationalError(3414, b"An error occurred during recovery."))
         if drop:
+            if error := self._broken("drop"):
+                self._die(conn, error)
             name = drop.group(2)
             if name not in self.states:
                 if not drop.group(1):
@@ -136,9 +150,11 @@ class FakeDb:
         if step == "ok":
             self.states[name] = "ONLINE"
         elif step[0] == "leaves":
+            self.failures += 1
             self.states[name] = step[1]
         else:
             _, error, state = step
+            self.failures += 1
             if state:
                 self.states[name] = state
             self._die(conn, error)
@@ -156,7 +172,7 @@ def restore(tmp_path, monkeypatch):
     backups = [{"database": name, "file": f"{name}.bak"} for name in (FIRST, SECOND)]
     (public / "backups.json").write_text(json.dumps({"backups": backups}), encoding="utf-8")
     monkeypatch.setattr(build_db, "PUBLIC", public)
-    monkeypatch.setattr(build_db, "DIAGNOSTICS", tmp_path / "diagnostics", raising=False)
+    monkeypatch.setattr(build_db, "DIAGNOSTICS", tmp_path / "diagnostics")
 
     def run(fake, force=False):
         monkeypatch.setattr(build_db, "db", fake)
@@ -286,6 +302,40 @@ def test_6_uneventful_run_leaves_no_report_and_no_earlier_files(restore, tmp_pat
     assert [path.name for path in earlier if path.exists()] == []
 
 
+@pytest.mark.parametrize("step, failures, attempt_error", [
+    ("drop", [recovery_failure("marker-restore")], "marker-restore"),
+    ("drop", [("leaves", "RECOVERY_PENDING")], "RECOVERY_PENDING"),
+    ("drop", [recovery_failure("marker-earlier"), recovery_failure("marker-restore")], "marker-restore"),
+    ("connect", [recovery_failure("marker-restore")], "marker-restore"),
+    ("state", [recovery_failure("marker-restore")], "marker-restore"),
+], ids=["drop", "drop-not-online", "drop-on-attempt-2", "connect", "read-state"])
+def test_8_failed_cleanup_after_an_attempt_stops_the_retries(restore, tmp_path, step, failures, attempt_error):
+    attempt = len(failures)
+    error = pymssql.OperationalError(3702, b"database is in use marker-cleanup")
+    fake = FakeDb(outcomes={FIRST: failures}, cleanup_error=(step, error, attempt))
+    with pytest.raises(RuntimeError) as raised:
+        restore(fake)
+    message = str(raised.value)
+    assert FIRST in message
+    assert "marker-cleanup" in message
+    assert attempt_error in message
+    assert re.search(rf"attempt {attempt}\b|\b{attempt} of 3", message), message
+    assert fake.count("restore", FIRST) == attempt
+    lines = report_lines(tmp_path)
+    assert [line for line in lines if FIRST in line and re.search("drop", line, re.I)], lines
+
+
+def test_8_database_found_not_online_that_cannot_be_dropped_is_not_restored(restore, tmp_path):
+    error = pymssql.OperationalError(3702, b"database is in use marker-cleanup")
+    fake = FakeDb(states={FIRST: "SUSPECT"}, cleanup_error=("drop", error, 0))
+    with pytest.raises(RuntimeError) as raised:
+        restore(fake)
+    assert FIRST in str(raised.value) and "marker-cleanup" in str(raised.value)
+    assert fake.count("restore", FIRST) == 0
+    lines = report_lines(tmp_path)
+    assert [line for line in lines if FIRST in line and re.search("drop", line, re.I)], lines
+
+
 LINES = ["Northwind: attempt 1 of 3 failed: error 3414", "Northwind: restored on attempt 2"]
 
 
@@ -348,8 +398,8 @@ def test_7_main_reports_restores_after_the_build_db_step(tmp_path, monkeypatch, 
     monkeypatch.setattr(build, "ensure_env", lambda: None)
     monkeypatch.setattr(build, "fetch_backups", lambda: None)
     monkeypatch.setattr(build, "CACHE", tmp_path / "cache")
-    monkeypatch.setattr(build, "DIAGNOSTICS", tmp_path / "diagnostics", raising=False)
-    monkeypatch.setattr(build, "report_restores", lambda diagnostics: steps.append(diagnostics), raising=False)
+    monkeypatch.setattr(build, "DIAGNOSTICS", tmp_path / "diagnostics")
+    monkeypatch.setattr(build, "report_restores", lambda diagnostics: steps.append(diagnostics))
     monkeypatch.setattr(sys, "argv", ["build.py"])
 
     if code:
