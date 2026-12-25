@@ -54,3 +54,14 @@ runs:
     - name: Build the sandbox and both corpora
       shell: bash
       run: python3 corpus/build.py
+
+    # A failed restore leaves its report and SQL Server's error log here (corpus/README.md),
+    # whether or not a later attempt repaired it.
+    - name: Upload the restore diagnostics
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: restore-diagnostics-${{ github.job }}-${{ strategy.job-index }}-${{ github.run_attempt }}
+        path: corpus/public/.diagnostics
+        include-hidden-files: true
+        if-no-files-found: ignore
