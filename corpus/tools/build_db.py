@@ -20,6 +20,8 @@ SAMPLE = CORPUS / "sample"
 PUBLIC = CORPUS / "public"
 SAMPLE_DB = "RetailSample"
 SMOKE_DB = "RetailSampleSmoke"
+RESTORE_ATTEMPTS = 3
+DIAGNOSTICS = CORPUS / "public" / ".diagnostics"
 
 # Folder under sample/artefacts -> artefact type. Order is creation order.
 OBJECT_FOLDERS = [
@@ -48,37 +50,91 @@ def log(message):
 
 # ------------------------------------------------------------------ public corpus
 
+def database_state(conn, name):
+    rows = db.query(conn, "SELECT state_desc FROM sys.databases WHERE name = %s", (name,))
+    return rows[0][0] if rows else None
+
+
+def restore_database(conn, name, file):
+    source = f"{db.BACKUP_DIR}/{file}"
+    files = db.query(conn, f"RESTORE FILELISTONLY FROM DISK = N'{source}'")
+    moves = []
+    for logical, _physical, kind, *_ in files:
+        # D = data, L = log, S = a container directory (filestream or memory-optimised).
+        if kind == "L":
+            target = f"{db.DATA_DIR}/{name}_{logical}.ldf"
+        elif kind == "S":
+            target = f"{db.DATA_DIR}/{name}_{logical}"
+        else:
+            ext = "mdf" if not moves else "ndf"
+            target = f"{db.DATA_DIR}/{name}_{logical}.{ext}"
+        moves.append(f"MOVE N'{logical}' TO N'{target}'")
+    log(f"  {name}: restoring {len(files)} files")
+    db.execute(conn, f"RESTORE DATABASE [{name}] FROM DISK = N'{source}' WITH {', '.join(moves)}, REPLACE")
+
+
+def report(line):
+    """Record one event of a restore, for corpus/build.py to show in CI."""
+    log(f"  {line}")
+    DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
+    with (DIAGNOSTICS / "restore-report.md").open("a", encoding="utf-8") as out:
+        out.write(f"- {line}\n")
+
+
+def save_error_log(name, attempt):
+    try:
+        conn = db.connect()
+        rows = db.query(conn, "EXEC sys.sp_readerrorlog")
+        conn.close()
+    except pymssql.Error as exc:
+        report(f"{name}: could not read SQL Server's error log after attempt {attempt}: {' '.join(str(exc).split())}")
+        return
+    text = "".join(f"{date}\t{process}\t{message}\n" for date, process, message in rows)
+    (DIAGNOSTICS / f"{name}-attempt-{attempt}.errorlog.txt").write_text(text, encoding="utf-8")
+
+
 def restore_public(force):
     spec = json.loads((PUBLIC / "backups.json").read_text(encoding="utf-8"))
-    conn = db.connect()
+    for old in DIAGNOSTICS.glob("*"):
+        old.unlink()
     for backup in spec["backups"]:
         name = backup["database"]
-        exists = db.query(conn, "SELECT 1 FROM sys.databases WHERE name = %s", (name,))
-        if exists and not force:
-            log(f"  {name}: already restored")
-            continue
-        if exists:
+        conn = db.connect()
+        state = database_state(conn, name)
+        if state == "ONLINE":
+            if not force:
+                log(f"  {name}: already restored")
+                conn.close()
+                continue
             db.execute(conn, f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}];")
+        elif state:
+            # SINGLE_USER fails on a broken database; a plain DROP removes it.
+            report(f"{name}: found in state {state}; dropping it and restoring")
+            db.execute(conn, f"DROP DATABASE [{name}]")
+        conn.close()
 
-        source = f"{db.BACKUP_DIR}/{backup['file']}"
-        files = db.query(conn, f"RESTORE FILELISTONLY FROM DISK = N'{source}'")
-        moves = []
-        for logical, _physical, kind, *_ in files:
-            # D = data, L = log, S = a container directory (filestream or memory-optimised).
-            if kind == "L":
-                target = f"{db.DATA_DIR}/{name}_{logical}.ldf"
-            elif kind == "S":
-                target = f"{db.DATA_DIR}/{name}_{logical}"
-            else:
-                ext = "mdf" if not moves else "ndf"
-                target = f"{db.DATA_DIR}/{name}_{logical}.{ext}"
-            moves.append(f"MOVE N'{logical}' TO N'{target}'")
-        log(f"  {name}: restoring {len(files)} files")
-        db.execute(conn, f"RESTORE DATABASE [{name}] FROM DISK = N'{source}' WITH {', '.join(moves)}, REPLACE")
-        state = db.query(conn, "SELECT state_desc FROM sys.databases WHERE name = %s", (name,))
-        if not state or state[0][0] != "ONLINE":
-            raise RuntimeError(f"{name} did not come online after restore: {state}")
-    conn.close()
+        for attempt in range(1, RESTORE_ATTEMPTS + 1):
+            try:
+                conn = db.connect()
+                restore_database(conn, name, backup["file"])
+                state = database_state(conn, name)
+                conn.close()
+                error = None if state == "ONLINE" else f"did not come online after restore: {state}"
+            except pymssql.Error as exc:
+                error = " ".join(str(exc).split())
+            if error is None:
+                if attempt > 1:
+                    report(f"{name}: restored on attempt {attempt}")
+                break
+            report(f"{name}: restore attempt {attempt} of {RESTORE_ATTEMPTS} failed: {error}")
+            save_error_log(name, attempt)
+            # A failed restore can leave the connection dead and the database SUSPECT.
+            conn = db.connect()
+            if database_state(conn, name):
+                db.execute(conn, f"DROP DATABASE [{name}]")
+            conn.close()
+        else:
+            raise RuntimeError(f"{name}: restore failed after {RESTORE_ATTEMPTS} attempts; last error: {error}")
 
 
 def export_public():

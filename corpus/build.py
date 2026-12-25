@@ -25,6 +25,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 SANDBOX = ROOT / "sandbox"
 CACHE = ROOT / "corpus" / "public" / ".cache"
 BACKUPS = ROOT / "corpus" / "public" / "backups.json"
+DIAGNOSTICS = ROOT / "corpus" / "public" / ".diagnostics"
 COMPOSE = ["docker", "compose", "-f", str(SANDBOX / "docker-compose.yml")]
 
 
@@ -113,6 +114,21 @@ def fetch_backups():
         BACKUPS.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
+def report_restores(diagnostics):
+    """Show what build_db.py recorded about failed restores, so a repaired one is not silent."""
+    report = diagnostics / "restore-report.md"
+    if not report.exists():
+        return
+    text = report.read_text(encoding="utf-8")
+    for line in text.splitlines():
+        line = line.removeprefix("- ")
+        print(f"::warning::{line}" if os.environ.get("GITHUB_ACTIONS") else line, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as out:
+            out.write(f"### Public database restores\n\n{text}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true", help="remove the SQL Server data volume first")
@@ -141,7 +157,14 @@ def main():
     build_args = [flag for flag, on in (("--skip-public", args.skip_public),
                                         ("--force-restore", args.force_restore),
                                         ("--skip-smoke", args.skip_smoke)) if on]
-    run(tool + ["corpus/tools/build_db.py"] + build_args)
+    # Made here because the container writes as root, and the host must be able to empty it.
+    DIAGNOSTICS.mkdir(parents=True, exist_ok=True)
+    for old in DIAGNOSTICS.glob("*"):
+        old.unlink()
+    try:
+        run(tool + ["corpus/tools/build_db.py"] + build_args)
+    finally:
+        report_restores(DIAGNOSTICS)
     run(tool + ["sandbox/grant_extractor.py"] + (["RetailSample"] if args.skip_public else []))
     if args.differences:
         run(tool + ["corpus/tools/differences.py"])

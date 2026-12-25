@@ -2,5 +2,6 @@
 sandbox/.env
 corpus/public/.cache/
 corpus/public/export/
+corpus/public/.diagnostics/
 __pycache__/
 .snapshots/

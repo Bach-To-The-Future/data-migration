@@ -77,6 +77,8 @@ sandbox/
 
 AdventureWorks and WideWorldImporters are Microsoft's sample databases, MIT licensed. Their backups are downloaded on first build into `public/.cache/` and checked against the hashes in `public/backups.json`. Neither the backups nor the exported source is committed; the manifest lists every artefact so they can be referred to by name.
 
+A restore that raises an error, or leaves its database not online, is tried again from scratch, 3 attempts in all; what is left of the database is dropped first. A database found in any state but online is dropped and restored too. After the third failure the build fails. Each failed attempt saves SQL Server's error log, and it and the events are listed in `public/.diagnostics/restore-report.md`. CI shows them as warnings and in the job summary, and uploads the folder as an artifact.
+
 ## The manifest
 
 `manifest.json` lists each artefact with:
