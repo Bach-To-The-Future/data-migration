@@ -141,6 +141,15 @@ def test_a_layer_1_failure_fails_the_verdict_before_anything_runs():
     assert v.outcome == verdict.FAILED and v.evidence is not None and v.evidence["layer"] == 1
 
 
+def test_a_failed_code_check_is_the_artefacts_own_failure_even_where_a_dependency_blocks_it():
+    """So that its own defect goes to repair now, not when what it runs is done."""
+    v = layers.verify(subject(layer1_passed=False, layer1_failures=("imports os",), dependencies={"Db.s.p": None}),
+                      open_source=never_opened, open_target=never_opened, same_type=same_type,
+                      seeds=layers.seeds_for("x"), catalogue_versions=VERSIONS)
+    assert v.outcome == verdict.FAILED and v.evidence is not None and v.evidence["layer"] == 1, v.to_json()
+    assert v.dependencies == {"Db.s.p": None}                        # what it also waits for stays recorded
+
+
 def test_manual_work_makes_it_not_testable_and_nothing_runs():
     v = layers.verify(subject(manual_items=("M1: money arithmetic",)), open_source=never_opened,
                       open_target=never_opened, same_type=same_type, seeds=layers.seeds_for("x"),

@@ -82,6 +82,9 @@ SHOP = [
     "CREATE TABLE s.Orphan (Id int NOT NULL CONSTRAINT PK_Orphan PRIMARY KEY, Qty int NOT NULL, "
     "GoneId int NOT NULL CONSTRAINT FK_Orphan_Gone REFERENCES s.Gone (Id))",
     "CREATE PROCEDURE s.uspOrphan AS BEGIN DELETE FROM s.Orphan WHERE Qty > 0; EXEC s.uspLeaf; END",
+    "CREATE PROCEDURE s.uspOrphanRead AS SELECT Id, Qty, GoneId FROM s.Orphan",
+    "CREATE VIEW s.vOrphan AS SELECT o.Id, o.Qty FROM s.Orphan AS o",
+    "CREATE PROCEDURE s.uspOrphanElsewhere AS INSERT INTO s.Item (Id, Qty) SELECT -700001, COUNT(*) FROM s.Orphan AS o",
 ]
 
 NATIVE = ("WITH NATIVE_COMPILATION, SCHEMABINDING AS BEGIN ATOMIC WITH (TRANSACTION ISOLATION LEVEL = SNAPSHOT, "
@@ -508,6 +511,15 @@ def test_a_table_that_cannot_be_recreated_is_not_reconcilable_locally_before_it_
     assert v.outcome == CANNOT and "Orphan" in v.reason, v.to_json()
     assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
     nothing_ran(v)
+
+
+@pytest.mark.parametrize("artefact", ["uspOrphanRead", "vOrphan", "uspOrphanElsewhere"])
+def test_what_only_reads_a_table_whose_reference_leaves_the_extraction_runs(shop_run, artefact):
+    """The table is created without the foreign key: only a write would have to check it."""
+    v = shop_run(artefact).verdict
+    assert v.outcome == "Not reconciled", v.to_json()
+    assert [layer.status for layer in v.layers] == ["passed", "passed", "not built", "passed", "passed", "not built"], (
+        v.to_json())
 
 
 @pytest.mark.parametrize("artefact, waits_for", [
