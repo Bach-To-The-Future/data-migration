@@ -17,6 +17,11 @@ with `ROWS` rows, parents before children:
   candidate rows) names the checks each row fails, and the columns those checks read are drawn again, within a budget.
   A row still failing after it is left out, and the table has fewer rows; the notes say so.
 
+**A procedure's arguments** are drawn after the tables, by the input's position (`case`): the first passes every
+parameter a value that is not NULL; the second leaves out every parameter with a default; the third passes NULL to every
+nullable one; later ones mix per parameter. A value is often one of the generated rows', of a column named like the
+parameter first, else of its vocabulary type, so that filters on a parameter match rows.
+
 Anything it cannot fill raises CannotGenerate with the reason; a column it fills with NULL only is noted. The same slice
 and seed always give the same input: each table draws from its own generator seeded by the seed and the table.
 """
@@ -24,19 +29,21 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import decimal
 import random
 import string
 from typing import Callable
 
 from ..ir import VType
-from .inputs import CatalogSlice, ColumnSpec, TableRows, TableSpec, TestInput, fraction_digits
+from .inputs import CatalogSlice, ColumnSpec, ParameterSpec, TableRows, TableSpec, TestInput, fraction_digits
 
 # Part of the test definition's fingerprint: change it whenever the inputs a seed gives change.
-VERSION = "minimal-2"
+VERSION = "minimal-3"
 ROWS = 50
 NULL_SHARE = 0.1
 CHECK_ROUNDS = 25
 KEY_ATTEMPTS = 50
+TAKEN_SHARE = 0.75               # how often an argument is a value of the generated rows, where one fits
 ALPHABET = string.ascii_letters + string.digits
 SHORT_STRING = 20               # the longest string drawn, whatever the declared length
 # The largest integer part of money and smallmoney: 922,337,203,685,477.5807 and 214,748.3647.
@@ -59,7 +66,8 @@ class Generated:
     notes: list[dict]           # what it could not do fully, each {"table", "text"}: listed in the verdict
 
 
-def generate(tables: CatalogSlice, seed: int, *, role: str, accept: Accept, rows: int = ROWS) -> Generated:
+def generate(tables: CatalogSlice, seed: int, *, role: str, accept: Accept, rows: int = ROWS,
+             parameters: tuple[ParameterSpec, ...] = (), case: int | None = None) -> Generated:
     notes: list[dict] = []
     made: dict[str, list[Row]] = {}
     order = load_order(tables)
@@ -67,7 +75,76 @@ def generate(tables: CatalogSlice, seed: int, *, role: str, accept: Accept, rows
         made[table.identity] = _Table(table, random.Random(f"{seed}:{table.identity}"), made, notes).fill(rows, accept)
     filled = {t.identity: TableRows(_columns(t), tuple(tuple(r[c] for c in _columns(t)) for r in made[t.identity]))
               for t in order}
-    return Generated(TestInput(seed, role, filled), notes)
+    arguments = _arguments(parameters, order, made, seed, case, notes)
+    return Generated(TestInput(seed, role, filled, arguments), notes)
+
+
+def _arguments(parameters: tuple[ParameterSpec, ...], order: list[TableSpec], made: dict[str, list[Row]], seed: int,
+               case: int | None, notes: list[dict]) -> dict[str, str | None]:
+    columns = [(c, [v for r in made[t.identity] if (v := r[c.name]) is not None])
+               for t in order for c in t.columns if not c.computed]
+    arguments: dict[str, str | None] = {}
+    for p in parameters:
+        rng = random.Random(f"{seed}:{p.name}")
+        chosen = "value"
+        if case == 1 and p.has_default:
+            chosen = "omitted"
+        elif case == 2 and p.nullable:
+            chosen = "null"
+        elif case is None or case > 2:
+            chosen = rng.choice(["value"] + ["omitted"] * p.has_default + ["null"] * p.nullable)
+        if chosen == "null":
+            arguments[p.name] = None
+        if chosen != "value":
+            continue
+        fitting = [(c.name.casefold() == p.name.lstrip("@").casefold(), fitted)
+                   for c, values in columns for v in values if (fitted := _as_type(p.type, c.type, v)) is not None]
+        pool = [v for named, v in fitting if named] or [v for _, v in fitting]
+        if pool and rng.random() < TAKEN_SHARE:
+            arguments[p.name] = rng.choice(pool)
+            continue
+        drawn = _Table(TableSpec(p.name, ()), rng, made, notes).draw(p.type)
+        if drawn is not None:
+            arguments[p.name] = drawn
+            continue
+        if not (p.nullable or p.has_default):
+            raise CannotGenerate(f"the parameter {p.name} is NOT NULL, has no default and is of type {p.type.name}, which "
+                                 "the generator does not draw yet")
+        if p.nullable:
+            arguments[p.name] = None
+        notes.append({"text": f"The parameter {p.name} is {'NULL' if p.nullable else 'left out'} where a value was due: "
+                              f"the generator does not draw values of type {p.type.name} yet.",
+                      "waits_for": ["#53"]})
+    return arguments
+
+
+def _as_type(wanted: VType, held: VType, text: str) -> str | None:
+    """A column's value as a parameter's type holds it, or None where it does not fit without loss."""
+    if wanted.name != held.name or (wanted.name in ("local_timestamp", "time_of_day") and wanted != held):
+        return None
+    if wanted.name == "integer":
+        bits, signed = wanted.int_param("bits"), wanted.param("signed")
+        low, high = (-2**(bits - 1), 2**(bits - 1) - 1) if signed else (0, 2**bits - 1)
+        return text if low <= int(text) <= high else None
+    if wanted.name in ("decimal", "money"):
+        money = wanted.name == "money"
+        scale = 4 if money else wanted.int_param("scale")
+        limit = (MONEY_WHOLE[wanted.int_param("precision")] + 1 if money
+                 else 10**(wanted.int_param("precision") - scale))
+        with decimal.localcontext() as context:
+            context.prec = 80
+            value = decimal.Decimal(text)
+            at_scale = value.quantize(decimal.Decimal(1).scaleb(-scale))
+        return f"{at_scale:f}" if at_scale == value and abs(at_scale) < limit else None
+    if wanted.name in ("string", "binary"):
+        length, per = wanted.length(), 2 if wanted.name == "binary" else 1
+        if length == "unlimited":
+            return text
+        width = int(length) * per
+        if len(text) > width:
+            return None
+        return text.ljust(width, "0" if per == 2 else " ") if wanted.flag("fixed") else text
+    return text
 
 
 def load_order(tables: CatalogSlice) -> list[TableSpec]:

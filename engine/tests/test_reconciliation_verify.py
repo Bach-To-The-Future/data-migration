@@ -224,8 +224,9 @@ def test_something_the_testing_module_does_not_build_yet_leaves_it_not_reconcile
 def test_the_verdict_lists_what_the_comparison_and_the_static_check_do_not_cover_yet():
     v, _, _ = run()
     texts = " ".join(n["text"] for n in v.notes)
-    for gap in ("messages", "output parameters", "return value", "statements were reached", "hold-out seeds"):
+    for gap in ("messages", "return value", "statements were reached", "hold-out seeds"):
         assert gap in texts, gap
+    assert "output parameters" not in texts                        # they are compared
     assert "#" not in texts                                        # ticket numbers only in waits_for
 
 

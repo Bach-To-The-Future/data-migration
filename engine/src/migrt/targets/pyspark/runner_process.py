@@ -8,7 +8,8 @@ engine: only Spark, Delta, the support library the delivered project imports, an
 - `observe`: reload every table from the input's canonical text, rows shuffled by the seed across several files; open the
   session state as a job would, with the project's table descriptions and identity counters that continue from the
   loaded rows; call the entry point; return the observation in canonical text: a DataFrame as one result
-  set, a procedure's result as its result sets and return code, with the messages and every table's after-state.
+  set, a procedure, called with the input's arguments, as its result sets, return code and OUTPUT parameters
+  passed, with the messages and every table's after-state.
 - `stop`: stop Spark and end.
 """
 from __future__ import annotations
@@ -71,6 +72,15 @@ def canonical(value) -> str | None:
     if isinstance(value, (bytes, bytearray)):
         return bytes(value).hex()
     return str(value)
+
+
+def expected_classes(ddl: str) -> tuple[type, ...]:
+    """The Python classes a value of this Spark type has."""
+    if ddl.startswith("decimal"):
+        return (decimal.Decimal,)
+    return {"tinyint": (int,), "smallint": (int,), "int": (int,), "bigint": (int,), "boolean": (bool,),
+            "double": (float,), "float": (float,), "date": (datetime.date,), "timestamp_ntz": (datetime.datetime,),
+            "binary": (bytes, bytearray), "string": (str,)}.get(ddl, ())
 
 
 class Verification:
@@ -163,14 +173,24 @@ class Verification:
                                            tables=self.described,
                                            settings=self.request["settings"], errors=self.request["errors"])
         unobservable, procedure = None, False
+        given = test_input["arguments"]
+        passed = [p for p in self.request["parameters"] if p["name"] in given]
+        arguments = {p["python_name"]: to_python(p["spark_type"], given[p["name"]]) for p in passed}
         try:
-            result = self.entry(ss)
+            result = self.entry(ss, **arguments)
             if isinstance(result, DataFrame):
                 observation["result_sets"].append(self.result_set(result))
             elif isinstance(result, ProcedureResult):
                 procedure = True
                 observation["result_sets"] = [self.result_set(r) for r in result.result_sets]
                 observation["return_value"] = result.return_code
+                for p in passed:
+                    if p["direction"] != "output" or p["python_name"] not in result.outputs:
+                        continue
+                    value, ddl = result.outputs[p["python_name"]], p["spark_type"]
+                    right = value is None or type(value) in expected_classes(ddl)     # exact: bool is not an int
+                    observation["output_parameters"][p["name"]] = {
+                        "value": canonical(value), "type": {"spark": ddl} if right else {"python": type(value).__name__}}
             else:
                 unobservable = type(result).__name__
         except Exception as failure:          # an error of the generated code is part of what it did

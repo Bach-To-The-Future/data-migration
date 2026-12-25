@@ -7,6 +7,8 @@
   (decimals and money at their scale, timestamps at the fractional digits the type keeps); the generated code's are
   written the same way only where that loses nothing, so a digit it has beyond the original's precision is a
   difference, never cut off. Strings exactly, case and trailing spaces included.
+- **Output parameters**, where neither side raised an error: names, types through the type mapping, and values by the
+  same rules as a result set's cells.
 - **Errors**: one side only is a difference; on both, the number and severity must match (the text is not deciding).
   Messages are not compared yet. Where the original raised an error it carries on after and the conversion stops at
   (ADR 0004), the testing module's layers compare the error alone.
@@ -27,7 +29,7 @@ from .inputs import fraction_digits
 from .observation import Observation, ResultSet
 
 # Part of the test definition's fingerprint: change it whenever a rule here changes.
-VERSION = "tracer-2"
+VERSION = "tracer-3"
 DIMENSIONS = ("Completeness", "Uniqueness", "Validity", "Accuracy", "Consistency", "Conformity", "Timeliness")
 
 SameType = Callable[[dict, dict], bool]
@@ -38,7 +40,7 @@ class Difference:
     dimension: str
     what: str
     text: str
-    where: str = ""                                    # "result set 1", or the table of an after-state
+    where: str = ""                    # "result set 1", "output parameter @name", or the table of an after-state
     rows: tuple[tuple[str | None, ...], ...] = ()
 
     def to_json(self) -> dict:
@@ -68,6 +70,29 @@ def compare(expected: Observation, actual: Observation, *, same_type: SameType) 
             found.append(Difference("Completeness", "table written", f"only {side} wrote {table}", table))
         else:
             found += _rows(expected.after_state[table], actual.after_state[table], table, same_type)
+    if expected.error is None and actual.error is None:
+        found += _outputs(expected.output_parameters, actual.output_parameters, same_type)
+    return found
+
+
+def _outputs(expected: dict, actual: dict, same_type: SameType) -> list[Difference]:
+    found = []
+    for name in sorted(set(expected) | set(actual)):
+        where = f"output parameter {name}"
+        if name not in expected or name not in actual:
+            side = "the original" if name in expected else "the generated code"
+            found.append(Difference("Completeness", "output parameter", f"only {side} gave a value of {name}", where))
+            continue
+        e, a = expected[name], actual[name]
+        if not same_type(e["type"], a["type"]):
+            found.append(Difference("Validity", "output parameter type",
+                                    f"{name}: the original's type {e['type']} does not map to the generated code's "
+                                    f"{a['type']}", where))
+            continue
+        t = VType.from_json(e["type"]["vocabulary"]) if "vocabulary" in e["type"] else None
+        if normalise(t, e["value"], original=True) != normalise(t, a["value"], original=False):
+            found.append(Difference("Accuracy", "output parameter", f"the original left {name} as {e['value']!r}, the "
+                                                                    f"generated code as {a['value']!r}", where))
     return found
 
 

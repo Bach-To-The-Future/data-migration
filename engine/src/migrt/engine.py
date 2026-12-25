@@ -354,6 +354,7 @@ class ReconcileResult:
     module: str
     function: str
     target_tables: list[target_reconciliation.TargetTable]
+    target_parameters: list[dict]               # the entry point's, as the target's runner takes them
     seeds: layers.Seeds
     snapshot_id: str
     rerun: verdict_definition.Rerun | None = None      # for a verdict run again: how it compares with its record
@@ -371,8 +372,8 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
-    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those without parameters
-    that call no procedure and write only tables the delivered project can describe: the others are "Not reconciled".
+    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those that call
+    no procedure and write only tables the delivered project can describe: the others are "Not reconciled".
     Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
     reconcilable locally", and one that runs something without a "Reconciled" verdict is "Blocked by a dependency".
 
@@ -457,6 +458,7 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
 
     waits_on = {d: told.get(d) for d in sorted(run_plan.run_outside_cycle(identity, runs))}
     tables = source_reconciliation.slice_of(snapshot, identity)
+    parameters = source_reconciliation.parameters_of(snapshot, identity) if procedure else ()
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
@@ -464,7 +466,7 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                              unchecked=_unchecked_of_writes(built.ir) if procedure else (),
                              cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
                                          or source_reconciliation.unrecreatable_use(snapshot, identity)),
-                             dependencies=waits_on, waiting=_without_verdicts(reader, waits_on))
+                             dependencies=waits_on, waiting=_without_verdicts(reader, waits_on), parameters=parameters)
     # The project holds what the artefact reads and calls where it is run. One that is not is written without them:
     # what it waits for may not generate at all.
     others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
@@ -481,10 +483,10 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         used = source_reconciliation.tables_used(snapshot, identity)        # or what a write's checks read
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     try:
-        if procedure and (snapshot.get(identity).fact("parameters").value or any(
-                n.kind == "call_procedure" for n in built.ir.nodes())):
-            raise NotBuilt("Reconciliation of a procedure that calls a procedure or has parameters is not built yet.",
+        if procedure and any(n.kind == "call_procedure" for n in built.ir.nodes()):
+            raise NotBuilt("Reconciliation of a procedure that calls a procedure is not built yet.",
                            source_reconciliation.WIDER_RECONCILIATION)
+        target_reconciliation.check_parameters(parameters)
         if procedure and described.not_reproduced:
             raise NotBuilt("Neither sandbox reproduces what the source does with a table this procedure's writes need: "
                            + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_reproduced.items())) + ".",
@@ -501,7 +503,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         if cannot is not None:
             raise cannot
         return target_reconciliation.Runner(out_dir, module, function, target_tables, settings=out_dir / "settings.json",
-                                            errors=out_dir / "error-mapping.json", label=sandbox.label)
+                                            errors=out_dir / "error-mapping.json", label=sandbox.label,
+                                            parameters=built.file.parameters)
 
     address = _address(sandbox)
     seeds = seeds or layers.seeds_for(f"{snapshot.id}:{identity}")
@@ -512,7 +515,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     path = out_dir / "report" / "verdicts" / f"{identity}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(verdict.to_json() + "\n", encoding="utf-8", newline="\n")
-    return ReconcileResult(verdict, path, out_dir, module, function, target_tables, seeds, snapshot.id)
+    return ReconcileResult(verdict, path, out_dir, module, function, target_tables, built.file.parameters, seeds,
+                           snapshot.id)
 
 
 # The kinds `reconcile` gives no verdict of their own yet, so that what runs one stays blocked.
