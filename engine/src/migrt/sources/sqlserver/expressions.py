@@ -47,7 +47,11 @@ CONCAT_ASSUMPTION = ("CONCAT_NULL_YIELDS_NULL is assumed ON where + joins string
 # it, or the function's. A construct that is not here has none, and is left to lowering assist.
 UNLOWERED = {"QUOTENAME": "quote_identifier", "SCHEMA_NAME": "catalog_lookup", "DATEFROMPARTS": "date_from_parts",
              "SERVERPROPERTY": "session_value", "UpdateCall": "updated_column_test",
-             "NextValueForExpression": "next_sequence_value", "CreateIndexStatement": "temp_table_index"}
+             "NextValueForExpression": "next_sequence_value", "CreateIndexStatement": "temp_table_index",
+             # a ParameterlessCall is named by which one it is
+             "CurrentUser": "current_user", "NCHAR": "character_from_code", "HASHBYTES": "hash_bytes",
+             "ISJSON": "json_function", "JSON_VALUE": "json_function", "JSON_QUERY": "json_function",
+             "JSON_MODIFY": "json_function", "OpenJsonTableReference": "json_function"}
 # The catalog views whose columns lowering is still to be given. A column of any other external reference has no such plan.
 CATALOG_VIEWS_TO_LOWER = {"sys.database_principals", "sys.database_role_members", "sys.objects", "sys.procedures",
                           "sys.schemas", "sys.sequences", "sys.tables"}
@@ -215,7 +219,8 @@ class Expressions:
             else:
                 candidates = []
         else:
-            raise Opaque(e, "a column named with more than two parts is not lowered yet")
+            raise Opaque(e, "a column named with more than two parts is not lowered yet",
+                         unlowered="three_part_name" if len(parts) == 3 else None)
         found = []
         for relation in candidates:
             if relation.columns is None:
@@ -336,7 +341,8 @@ class Expressions:
         kind = type_name(e)
         method = getattr(self, "x_" + kind, None)
         if method is None:
-            raise Opaque(e, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(kind))
+            named = str(e.ParameterlessCallType) if kind == "ParameterlessCall" else kind
+            raise Opaque(e, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(named))
         node = method(e)
         collation = getattr(e, "Collation", None)
         return node if collation is None else self.collated(e, node, str(collation.Value))

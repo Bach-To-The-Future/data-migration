@@ -711,7 +711,8 @@ class Procedural(Queries):
                     (parts[-1].startswith("#") and (n.attrs.get("temp_table") or n.attrs.get("global_temp_table")
                                                     or "").casefold() == parts[-1].casefold()))]
         if len(matches) != 1:
-            raise Opaque(target, "the target of the write is not exactly one of the row sources in FROM")
+            raise Opaque(target, "the target of the write is not exactly one of the row sources in FROM",
+                         unlowered=None if matches else "write_target_outside_from")
         return matches[0].attrs["alias"], matches[0]
 
     def set_values(self, spec, relation: Relation) -> list[tuple[str, Node]]:
@@ -721,7 +722,8 @@ class Procedural(Queries):
             if type_name(clause) != "AssignmentSetClause" or clause.Variable is not None:
                 raise Opaque(clause, f"{type_name(clause)} in SET is not lowered yet")
             if str(clause.AssignmentKind) != "Equals":
-                raise Opaque(clause, "a compound assignment in UPDATE is not lowered yet")
+                raise Opaque(clause, "a compound assignment in UPDATE is not lowered yet",
+                             unlowered="compound_assignment")
             column = self.find(columns, str(list(clause.Column.MultiPartIdentifier.Identifiers)[-1].Value), clause)
             value = self.lowered_or_opaque(clause.NewValue)
             if value.kind != "opaque_fragment":

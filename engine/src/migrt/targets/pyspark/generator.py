@@ -420,6 +420,9 @@ class Generator:
 
     @BODIES("procedure_body")
     def procedure_body(self, name: str, body: Node) -> None:
+        if body.attrs.get("configures_server"):
+            self.configuration_procedure(name, body)
+            return
         self.procedural(name, body, "procedure", "object", "procedure", positional=False)
 
     @BODIES("trigger_body")
@@ -1302,6 +1305,17 @@ class Generator:
         self.open_function(name, self.signature(declared, positional=positional, extra=extra), annotation,
                            f"The {noun} {prose(self.artefact.identity)}.", declared, reads_tables=False, owner=body)
         self.report_block(body, body.children_with("statement"), name, noun, [body])
+
+    def configuration_procedure(self, name: str, body: Node) -> None:
+        """A procedure that only configures the server: its signature, and one manual item for all of it."""
+        [found] = self.detected[body.id]
+        declared = self.declare_parameters(body)
+        self.open_function(name, self.signature(declared, positional=False), "object",
+                           f"The procedure {prose(self.artefact.identity)}.", declared, reads_tables=False, owner=body)
+        item = self.draft.manual_item_at(body, found.reason)
+        self.draft.comments(body, "    ")
+        self.draft.emit(f"    # {item.reason}")
+        self.draft.fail_when_called(self.stub_message(name, "procedure", 1), [body])
 
     def report_block(self, container: Node, statements: list[Node], name: str, noun: str, link: list[Node],
                      roots: Sequence[Node] = ()) -> None:

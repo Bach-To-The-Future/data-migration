@@ -11,7 +11,8 @@ prints:
   generator handles that is refused only because a scope barrier made its scope uncertain is not a blocker of its own: the
   barrier is);
 - the procedures with at most 1 and at most 3 blockers left, and how many generate whole, against the ceiling (a
-  procedure with dynamic SQL or a schema change is manual work for good, so it is never whole);
+  procedure with dynamic SQL or a schema change, or that only configures the server, is manual work for good, so it is never
+  whole);
 - how many of the whole ones are runnable (everything each runs, directly or further down, is whole too: `core/run_plan.py`
   says what runs), and for each that is not, what it runs and what is left in it; of a held-out dependency only that there is
   one;
@@ -62,7 +63,8 @@ CONVERTED_TYPES = ("view", "function", "stored_procedure", "trigger", "batch")  
 MEASURED = {"development": "the development corpus (the release hold-out is left out)", "hold-out": "the release hold-out",
             "all": "the whole corpus, with the release hold-out"}
 DATABASES = ["RetailSample", "AdventureWorks2022", "WideWorldImporters"]
-FOR_GOOD = frozenset({"dynamic_sql_execution", "schema_change"})      # manual work for good: such a procedure is never whole
+# manual work for good: such a procedure is never whole. `server_configuration` is a whole procedure that only configures the server.
+FOR_GOOD = frozenset({"dynamic_sql_execution", "schema_change", "server_configuration"})
 NO_TICKET = "none"
 CAVEAT = ("caveat: lower bound. A statement reports only its first failure, so a gap hidden under it (a type, a collation, a "
           "deeper construct) shows up when the shallower ones are fixed, and the total can rise.")
@@ -187,7 +189,7 @@ def headline(s: Summary) -> list[str]:
     return [f"procedures and triggers measured: {s.procedures}",
             f"root blockers remaining: {s.root_blockers}",
             f"procedures with at most 1 left: {s.at_most_1}; at most 3 left: {s.at_most_3}",
-            f"whole: {s.whole} of {s.procedures} (ceiling {s.ceiling}: the rest hold dynamic SQL or a schema change)",
+            f"whole: {s.whole} of {s.procedures} (ceiling {s.ceiling}: the rest hold dynamic SQL or a schema change, or only configure the server)",
             "runnable: not recorded" if s.runnable is None else
             f"runnable: {s.runnable} of the {s.whole} whole (everything it runs is whole too)"]
 
@@ -270,6 +272,9 @@ def blockers_of(artefact, generated) -> set[str]:
     kinds: set[str] = set()
     for item in generated.manual_items:
         node, replaced = nodes[item.node], nodes[item.replaces]
+        if node.attrs.get("configures_server"):        # one decision covers all of it: nothing beneath is waited for
+            kinds.add(untranslatable.SERVER_CONFIGURATION)
+            continue
         if not ("scope_may_be_stale" in node.attrs and node.kind in handled):
             kinds.add(untranslatable.label(node))
         kinds |= {untranslatable.label(n) for n in replaced.walk() if n.kind not in handled

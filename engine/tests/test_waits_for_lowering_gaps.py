@@ -3,7 +3,8 @@ no ticket owns the rule.
 
 Which ticket owns what is read from the tickets themselves: #145 names SCHEMA_NAME, QUOTENAME, DATEFROMPARTS,
 IF UPDATE(col) and the columns of a few catalog views; #144 SERVERPROPERTY; #120 CREATE INDEX on a temp table; #87
-NEXT VALUE FOR; #48 point-in-time reads."""
+NEXT VALUE FOR; #48 point-in-time reads; #284 a column named schema.table.column, compound assignment, a write whose
+target is not in its FROM, CURRENT_USER, NCHAR, HASHBYTES and the JSON functions."""
 import pytest
 
 from generation_helpers import generate_text
@@ -45,6 +46,20 @@ OWNED = [                                                   # what is written, t
     ("an index on a temp table", "CREATE TABLE #t (Id int);\nCREATE INDEX IX_t ON #t (Id);", "#120"),
     ("NEXT VALUE FOR", "DECLARE @i int;\nSET @i = NEXT VALUE FOR sales.OrderNumbers;", "#87"),
     ("FOR SYSTEM_TIME", IF_EXISTS.format("sales.[Order] FOR SYSTEM_TIME ALL", "OrderId = @n"), "#48"),
+    ("a three-part column name", "SELECT sales.[Order].OrderId FROM sales.[Order];", "#284"),
+    ("a compound assignment in UPDATE", "UPDATE sales.[Order] SET OrderId += @n;", "#284"),
+    ("a compound assignment in a SELECT list", "DECLARE @t int = 0;\nSELECT @t += OrderId FROM sales.[Order];", "#284"),
+    ("a write to a table not in FROM",
+     "UPDATE sales.[Order] SET OrderId = @n FROM ref.Customer AS c WHERE c.CustomerId = @n;", "#284"),
+    ("CURRENT_USER", "DECLARE @u nvarchar(128) = CURRENT_USER;", "#284"),
+    ("NCHAR", "DECLARE @c nchar(1) = NCHAR(@n);", "#284"),
+    ("nchar, in small letters", "DECLARE @c nchar(1) = nchar(@n);", "#284"),
+    ("HASHBYTES", "DECLARE @h varbinary(32) = HASHBYTES(N'SHA2_256', @s);", "#284"),
+    ("ISJSON", "DECLARE @i int = ISJSON(@s);", "#284"),
+    ("JSON_VALUE", "DECLARE @v nvarchar(100) = JSON_VALUE(@s, N'$.a');", "#284"),
+    ("JSON_QUERY", "DECLARE @v nvarchar(100) = JSON_QUERY(@s, N'$.a');", "#284"),
+    ("JSON_MODIFY", "DECLARE @v nvarchar(100) = JSON_MODIFY(@s, N'$.a', @n);", "#284"),
+    ("OPENJSON", "SELECT j.[key] FROM OPENJSON(@s) AS j;", "#284"),
 ]
 
 NOT_OWNED = [
@@ -54,7 +69,11 @@ NOT_OWNED = [
     ("a named view of another database", IF_EXISTS.format("msdb.sys.tables", "name = @s")),
     ("TABLESAMPLE", IF_EXISTS.format("sales.[Order] TABLESAMPLE (10 PERCENT)", "OrderId = @n")),
     ("another change to a temp table", "CREATE TABLE #t (Id int);\nTRUNCATE TABLE #t;\nALTER TABLE #t ADD b int;"),
-    ("a function no ticket names", "DECLARE @h varbinary(32) = HASHBYTES(N'SHA2_256', @s);"),
+    ("a function no ticket names", "DECLARE @c int = CHECKSUM(@s);"),
+    ("another nameless function of the session", "DECLARE @u nvarchar(128) = SYSTEM_USER;"),
+    ("a four-part column name", "SELECT RetailSample.sales.[Order].OrderId FROM sales.[Order];"),
+    ("a write whose target is in FROM twice",
+     "UPDATE sales.[Order] SET OrderId = @n FROM sales.[Order] AS a JOIN sales.[Order] AS b ON a.OrderId = b.OrderId;"),
 ]
 
 

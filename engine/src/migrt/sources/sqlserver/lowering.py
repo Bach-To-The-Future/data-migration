@@ -22,6 +22,7 @@ from ...core.ir import Artefact, Node, VType
 from . import collations, names, unparsed
 from .extractor import SOURCE
 from . import types as T
+from . import configuration
 from .expressions import Opaque, as_role, type_name
 from .parser import ParseFailed, Parsed, parse, walk
 from .errors import Errors
@@ -185,8 +186,10 @@ class Lowering(Errors):
 
     def procedure(self, statement) -> Node:
         children = self.parameters(statement) + self.statements(statement)
-        return Node("procedure_body", self.span(statement), None, dict(self.stored_settings(statement), name=self.identity),
-                    children)
+        attrs: dict = dict(self.stored_settings(statement), name=self.identity)
+        if configuration.configures_only(statement):
+            attrs["configures_server"] = True
+        return Node("procedure_body", self.span(statement), None, attrs, children)
 
     def trigger(self, statement) -> Node:
         table = str(self.reader.value(self.identity, "table"))

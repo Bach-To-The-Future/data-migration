@@ -25,7 +25,7 @@ spec.loader.exec_module(tool)
 
 # What the development corpus gives today (the release hold-out is not measured, issue #38). A ticket that moves any of these
 # updates them. docs/corpus/blockers-baseline.md is the starting point, measured before the selection.
-PINNED = {"procedures": 62, "root_blockers": 332, "at_most_1": 9, "at_most_3": 24, "whole": 3, "ceiling": 50}
+PINNED = {"procedures": 62, "root_blockers": 319, "at_most_1": 13, "at_most_3": 28, "whole": 3, "ceiling": 50}
 
 
 @pytest.fixture(scope="module")
@@ -109,6 +109,23 @@ def test_a_kind_without_generation_that_sits_under_a_failed_statement_is_a_block
     assert {"exists", "declare_cursor"} <= found            # the condition fails first and hides the cursor beneath
 
 
+def test_a_procedure_that_only_configures_the_server_has_one_blocker_and_nothing_beneath_it():
+    """It is manual work by decision, so what it holds waits for nothing and is counted nowhere else."""
+    dynamic = node("dynamic_sql_execution", "statement")
+    routine = ir.routine("procedure", dynamic, node("declare_cursor", "statement", name="@c"))
+    routine.body.attrs["configures_server"] = True
+    result = ir.generate(routine)
+
+    assert tool.blockers_of(result.artefact, result.file) == {"server_configuration"}
+
+
+def test_a_procedure_that_only_configures_the_server_is_outside_the_ceiling():
+    s = tool.summarise(measurement({"a": {"server_configuration"}, "b": set()}, {}))
+
+    assert (s.ceiling, s.whole) == (1, 1)
+    assert [r.ticket for r in s.by_ticket] == ["none"]
+
+
 # ---------------------------------------------------------------- the corpus
 
 @pytest.mark.slow
@@ -121,16 +138,21 @@ def test_the_corpus_numbers_are_the_ones_the_tickets_report_against(corpus_with_
 
 @pytest.mark.slow
 def test_lowering_assist_is_left_only_what_no_rule_ticket_owns(corpus_with_batches):
-    stopped = {row.ticket: row.procedures for row in tool.summarise(tool.measure(corpus_with_batches)).by_ticket}
+    measured = tool.measure(corpus_with_batches)
+    stopped = {row.ticket: row.procedures for row in tool.summarise(measured).by_ticket}
 
-    assert stopped["#63"] == 12
+    assert "#63" not in stopped                         # every construct of the development corpus has a rule's ticket
+    assert stopped["#284"] == 8
+    assert sorted(name.split(".")[-1] for name, kinds in measured.blockers.items() if "server_configuration" in kinds) == [
+        "Configuration_ApplyAuditing", "Configuration_ApplyColumnstoreIndexing", "Configuration_ApplyFullTextIndexing",
+        "Configuration_RemoveAuditing"]
 
 
 # ---------------------------------------------------------------- the project, not the artefact alone
 
 # Measured with every artefact alone (the tool's first form, `project=False`): a read of a corpus view and a call to a corpus function
 # counted as blockers. A project run generates them all and imports each, so the numbers a ticket reports are with the project.
-ISOLATED = {"procedures": 62, "root_blockers": 341, "at_most_1": 9, "at_most_3": 23, "whole": 1, "ceiling": 50}
+ISOLATED = {"procedures": 62, "root_blockers": 328, "at_most_1": 13, "at_most_3": 27, "whole": 1, "ceiling": 50}
 
 
 def numbers(s) -> dict:
