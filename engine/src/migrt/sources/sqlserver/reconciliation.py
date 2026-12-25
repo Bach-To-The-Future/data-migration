@@ -473,7 +473,8 @@ class Runner:
     def _build(self, database: str, closure: _Closure) -> None:
         wanted = closure.tables + closure.modules
         used_types = {c["user_type"] for t in closure.tables for c in self._columns[t].values() if c.get("user_type")}
-        used_types |= {r["resolved"] for m in closure.modules for r in _references(self.snapshot.get(m))     # parameters'
+        # And the types the modules' parameters are declared with.
+        used_types |= {r["resolved"] for m in closure.modules for r in _references(self.snapshot.get(m))
                        if r.get("namespace") == "type" and r.get("resolved")}
         objects = [o for o in self.snapshot.objects if o.identity in set(wanted) | used_types
                    or (o.kind == "sequence" and o.identity.startswith(database + "."))]     # column defaults use them
@@ -673,10 +674,10 @@ class Runner:
         statements = events.module_statements()
         counted = [rows for _, _, rows, _ in statements]
         sets, columns, return_value = found.result_sets, found.columns, None
-        ended: dict = {}
+        output_values: dict = {}
         if sets and sets[-1][0][:1] == [RETURNED]:      # not there where an error ended the batch
             return_value, *values = sets[-1][1][0]
-            ended = {name: {"value": canonical(t, v), "type": {"vocabulary": t.to_json()}}
+            output_values = {name: {"value": canonical(t, v), "type": {"vocabulary": t.to_json()}}
                      for (name, t), v in zip(outputs, values)}
             sets, columns = sets[:-1], columns[:-1]
         check_module_row_counts([len(rows) for _, rows in sets], sent_row_counts(statements, self._level),
@@ -686,7 +687,7 @@ class Runner:
             result_sets=tuple(_result_set(n, [_described(c) for c in of], rows)
                               for (n, rows), of in zip(sets, columns)),
             error=errors[0] if errors else None, later_errors=tuple(errors[1:]), messages=tuple(found.messages),
-            row_counts=tuple(counted), return_value=return_value, output_parameters=ended,
+            row_counts=tuple(counted), return_value=return_value, output_parameters=output_values,
             after_state={table: self._table_state(conn, table) for table in self._used})
 
     def _table_state(self, conn: Connection, table: str) -> ResultSet:

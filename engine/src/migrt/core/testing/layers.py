@@ -227,7 +227,7 @@ def _static_check(subject: Subject, target: TargetRunner, original: Callable[[],
     empty = empty_input(subject.tables)
     if subject.parameters:
         given = _generate(CatalogSlice(()), 0, role="static", accept=lambda table, rows: [set() for _ in rows],
-                          parameters=subject.parameters, case=0)
+                          parameters=subject.parameters, case=1)      # parameters with a default are left to it
         empty = dataclasses.replace(empty, arguments=given.input.arguments)
     seen = target.observe(empty)
     if seen.error is not None:
@@ -265,7 +265,7 @@ def _generate(tables: CatalogSlice, seed: int, **options) -> generator.Generated
     try:
         return generator.generate(tables, seed, **options)
     except generator.CannotGenerate as cannot:
-        raise NotBuilt(f"The test-data generator cannot fill the tables: {cannot}", GENERATOR_WAITS_FOR) from None
+        raise NotBuilt(f"The test-data generator cannot make the input: {cannot}", GENERATOR_WAITS_FOR) from None
 
 
 def _observe_original(source: SourceRunner, test_input: TestInput) -> Observation:

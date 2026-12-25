@@ -261,8 +261,8 @@ def test_c3_an_output_parameter_the_generated_code_does_not_give_back_is_a_diffe
 
 
 def test_c3_the_comparison_rules_have_a_new_version():
-    assert comparison.VERSION != "tracer-2"
-    assert generator.VERSION != "minimal-2"
+    assert comparison.VERSION == "tracer-3"
+    assert generator.VERSION == "minimal-3"
 
 
 # ---------------------------------------------------------------- the whole path
@@ -561,3 +561,11 @@ def test_a_decimal_wider_than_the_client_library_holds_is_read_exactly(sql_type,
         sql = f"SELECT CAST('{text}' AS {sql_type}) AS v"
         assert str(conn.query(sql)[0]["v"]) == text
         assert str(conn.execute(sql).result_sets[0][1][0][0]) == text
+
+
+@slow
+def test_the_static_check_leaves_out_every_parameter_with_a_default(reconciled, engagement, tmp_path):
+    """So a default of the generated code that does not run is caught there, before any data is drawn."""
+    v = verify_broken(reconciled("uspSearch")[0], engagement, tmp_path, name("uspSearch"),
+                      generated_file("uspSearch"), "least = 3\n", "least = undefined_name\n")
+    assert statuses(v)[:2] == [(1, "passed"), (2, "failed")], v.to_json()

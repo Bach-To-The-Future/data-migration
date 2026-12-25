@@ -129,7 +129,7 @@ def test_c1_the_same_seed_gives_the_same_rows_under_the_new_generator_version():
                                   accept=refuse_lowercase_tags).input.to_json()
 
     assert made(31) == made(31) and made(31) != made(32)
-    assert generator.VERSION != "minimal-2"
+    assert generator.VERSION == "minimal-3"
 
 
 def test_c1_a_nullable_reference_to_the_same_table_stays_null_and_is_noted():

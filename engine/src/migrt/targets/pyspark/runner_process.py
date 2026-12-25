@@ -188,9 +188,9 @@ class Verification:
                     if p["direction"] != "output" or p["python_name"] not in result.outputs:
                         continue
                     value, ddl = result.outputs[p["python_name"]], p["spark_type"]
-                    right = value is None or type(value) in expected_classes(ddl)     # exact: bool is not an int
+                    of_the_type = value is None or type(value) in expected_classes(ddl)     # exact: bool is not an int
                     observation["output_parameters"][p["name"]] = {
-                        "value": canonical(value), "type": {"spark": ddl} if right else {"python": type(value).__name__}}
+                        "value": canonical(value), "type": {"spark": ddl} if of_the_type else {"python": type(value).__name__}}
             else:
                 unobservable = type(result).__name__
         except Exception as failure:          # an error of the generated code is part of what it did
