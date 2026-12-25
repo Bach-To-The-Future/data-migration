@@ -214,7 +214,8 @@ def counters_tables(duo):
                      primary_key=("Id",))
 
 
-def test_a_rollback_never_resets_the_identity_or_row_version_counters(duo):
+def test_a_rollback_never_resets_the_identity_or_row_version_counters(duo_in_a_new_database):
+    duo = duo_in_a_new_database
     counters_tables(duo)
     ss = duo.session()
     start = int.from_bytes(duo.tsql("SELECT @@DBTS AS d")[0]["d"], "big")

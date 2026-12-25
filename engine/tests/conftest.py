@@ -1,5 +1,6 @@
 """Fixtures for the engine's tests. They run in the sandbox tools container, against the
 sandbox SQL Server (with the corpus built and the extractor login granted) and Postgres."""
+import contextlib
 import importlib.util
 import os
 import pathlib
@@ -175,29 +176,50 @@ def spark(tmp_path_factory):
     session.stop()
 
 
+@contextlib.contextmanager
+def _scratch_database(name):
+    drop = (f"IF DB_ID(N'{name}') IS NOT NULL BEGIN ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+            f"DROP DATABASE [{name}]; END")
+    with sa_connection() as master:
+        master.query(drop)
+        master.query(f"CREATE DATABASE [{name}] COLLATE SQL_Latin1_General_CP1_CI_AS")
+    yield name
+    with sa_connection() as master:
+        master.query(drop)
+
+
+@contextlib.contextmanager
+def _duo_on(spark, database):
+    from support_harness import Duo, Oracle
+
+    oracle = Oracle(os.environ.get("MSSQL_HOST", "sqlserver"), 1433, "sa", os.environ["MSSQL_SA_PASSWORD"], database)
+    d = Duo(spark, oracle, database)
+    yield d
+    d.close()
+    oracle.close()
+
+
 @pytest.fixture(scope="session")
 def support_database():
     """A scratch SQL Server database for the support library's tests; created for the session and dropped after it."""
-    with sa_connection() as master:
-        master.query(f"IF DB_ID(N'{SUPPORT_DATABASE}') IS NOT NULL BEGIN ALTER DATABASE [{SUPPORT_DATABASE}] SET "
-                     f"SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{SUPPORT_DATABASE}]; END")
-        master.query(f"CREATE DATABASE [{SUPPORT_DATABASE}] COLLATE SQL_Latin1_General_CP1_CI_AS")
-    yield SUPPORT_DATABASE
-    with sa_connection() as master:
-        master.query(f"IF DB_ID(N'{SUPPORT_DATABASE}') IS NOT NULL BEGIN ALTER DATABASE [{SUPPORT_DATABASE}] SET "
-                     f"SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{SUPPORT_DATABASE}]; END")
+    with _scratch_database(SUPPORT_DATABASE) as name:
+        yield name
 
 
 @pytest.fixture
 def duo(spark, support_database):
     """One scratch schema on SQL Server and in Spark, and a SQL Server session that stays open for the test."""
-    from support_harness import Duo, Oracle
+    with _duo_on(spark, support_database) as d:
+        yield d
 
-    oracle = Oracle(os.environ.get("MSSQL_HOST", "sqlserver"), 1433, "sa", os.environ["MSSQL_SA_PASSWORD"], support_database)
-    d = Duo(spark, oracle, support_database)
-    yield d
-    d.close()
-    oracle.close()
+
+@pytest.fixture
+def duo_in_a_new_database(spark):
+    """`duo` in a database of its own, for a test that compares a database-wide counter with SQL Server's. `@@DBTS` is not
+    consecutive: SQL Server skips some values (2048, for one), so how far it moves depends on how far the tests before
+    have taken it. A new database starts at the same value every time, well short of one."""
+    with _scratch_database(f"{SUPPORT_DATABASE}_new") as name, _duo_on(spark, name) as d:
+        yield d
 
 
 # No failing test prints anything about the release hold-out: a report that names a held-out artefact is withheld.
