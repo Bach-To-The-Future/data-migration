@@ -51,6 +51,7 @@ COVERED_BY_VIETNAMESE_COLLATIONS = re.compile(
     r"vietnamese(_100)?_ci_as(_sc)?(_utf8)?|sql_latin1_general_cp1_ci_as", re.IGNORECASE)
 LOWERING_GAPS = "#145"           # lowering SCHEMA_NAME, QUOTENAME, DATEFROMPARTS, IF UPDATE and some catalog views
 POINT_IN_TIME = "#48"            # point-in-time reads
+SMALL_GAPS = "#284"              # lowering three-part names, compound assignment, NCHAR, HASHBYTES, the JSON functions and more
 # What a fragment lowering kept as written waits for, by the operation it names as not lowered (`unlowered`).
 TICKET_BY_UNLOWERED = {
     "opaque_fragment(to_json)": "#273",                  # lowering the forms of to_json left over
@@ -64,7 +65,18 @@ TICKET_BY_UNLOWERED = {
     "opaque_fragment(temp_table_index)": TEMP_TABLES_AND_GUARDS,
     "opaque_fragment(next_sequence_value)": NUMBER_HELPERS,
     "opaque_fragment(read_as_of)": POINT_IN_TIME,
+    "opaque_fragment(three_part_name)": SMALL_GAPS,
+    "opaque_fragment(compound_assignment)": SMALL_GAPS,
+    "opaque_fragment(write_target_outside_from)": SMALL_GAPS,
+    "opaque_fragment(current_user)": SMALL_GAPS,
+    "opaque_fragment(character_from_code)": SMALL_GAPS,
+    "opaque_fragment(hash_bytes)": SMALL_GAPS,
+    "opaque_fragment(json_function)": SMALL_GAPS,
 }
+# A procedure that only configures SQL Server itself is manual work by decision: one finding for all of it, and no ticket.
+SERVER_CONFIGURATION = "server_configuration"
+CONFIGURES_SERVER_REASON = ("this procedure only configures SQL Server itself (auditing, indexes or full-text search), which "
+                            "the target has no counterpart of, so all of it is manual work")
 
 
 def collation_waits(collation: str) -> tuple[str, ...]:
@@ -163,7 +175,10 @@ def waits_for_kind(kind: str, handled: AbstractSet[str]) -> tuple[str, ...]:
 
 def detect(artefact: Artefact, handled: AbstractSet[str]) -> list[Finding]:
     """Every node the target cannot translate, in tree order: those of a kind it has no handler for (`handled`), and
-    those it has one for but must not generate as they are."""
+    those it has one for but must not generate as they are. A procedure that only configures the server has one, for its
+    whole body: nothing in it waits for anything."""
+    if artefact.body.attrs.get("configures_server"):
+        return [Finding(artefact.body.id, SERVER_CONFIGURATION, CONFIGURES_SERVER_REASON)]
     found: list[Finding] = []
     for node in artefact.nodes():
         found += _findings(node, handled)

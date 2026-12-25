@@ -23,7 +23,7 @@ from ...core.ir import UNKNOWN, Node, VType
 from ...core.scopes import is_global_temp_table
 from . import names
 from . import types as T
-from .expressions import Expressions, Opaque, Relation, as_role, type_name, unwrapped
+from .expressions import UNLOWERED, Expressions, Opaque, Relation, as_role, type_name, unwrapped
 from .extractor import SOURCE
 from .parser import ParseFailed, parse, walk
 
@@ -433,7 +433,8 @@ class Queries(Expressions):
     def assigned_item(self, item) -> Node:
         """`@v = expression` in a select list: an output named by the variable, converted to its type."""
         if str(item.AssignmentKind) != "Equals":
-            raise Opaque(item, "a compound assignment in a SELECT list is not lowered yet")
+            raise Opaque(item, "a compound assignment in a SELECT list is not lowered yet",
+                             unlowered="compound_assignment")
         name = str(item.Variable.Name)
         found = self.variables.get(name.casefold())
         if found is None:
@@ -511,7 +512,7 @@ class Queries(Expressions):
         kind = type_name(ref)
         method = getattr(self, "t_" + kind, None)
         if method is None:
-            raise Opaque(ref, f"{kind} is not lowered yet")
+            raise Opaque(ref, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(kind))
         return method(ref)
 
     def register(self, ref, relation: Relation) -> None:
