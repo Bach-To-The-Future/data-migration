@@ -3,8 +3,8 @@
 It reads a **catalog slice**: the tables an artefact reads, closed over foreign keys, each column with its vocabulary
 type. A source builds the slice from its catalog; nothing in it is derived from generated code (ADR 0005).
 
-It writes a **test input**: one document per input, rows per table, every value in the canonical text of its
-vocabulary type, so one document loads on any source and target. The comparison never reads it.
+It writes a **test input**: one document per input, rows per table and a procedure's arguments, every value in the
+canonical text of its vocabulary type, so one document loads on any source and target. The comparison never reads it.
 
 Canonical text, by vocabulary type (None is NULL):
 
@@ -73,6 +73,15 @@ class CatalogSlice:
 
 
 @dataclasses.dataclass(frozen=True)
+class ParameterSpec:
+    name: str                                    # as declared, with `@`
+    type: VType
+    has_default: bool
+    output: bool
+    nullable: bool = True
+
+
+@dataclasses.dataclass(frozen=True)
 class TableRows:
     columns: tuple[str, ...]
     rows: tuple[tuple[str | None, ...], ...]
@@ -81,15 +90,17 @@ class TableRows:
 @dataclasses.dataclass(frozen=True)
 class TestInput:
     """One input: the seed it was generated from, its role ("visible" or "holdout" for a seed, "static" for the static
-    check's empty tables), and the rows of each table, in the order they load (parents before children)."""
+    check's empty tables), the rows of each table, in the order they load (parents before children), and the arguments
+    by parameter name; a parameter left out has none."""
     __test__ = False                             # not a pytest class
 
     seed: int
     role: str
     tables: dict[str, TableRows]
+    arguments: dict[str, str | None] = dataclasses.field(default_factory=dict)
 
     def to_json(self) -> str:
-        return json.dumps({"seed": self.seed, "role": self.role,
+        return json.dumps({"seed": self.seed, "role": self.role, "arguments": self.arguments,
                            "tables": [{"table": name, "columns": list(t.columns), "rows": [list(r) for r in t.rows]}
                                       for name, t in self.tables.items()]}, ensure_ascii=False)
 
@@ -98,7 +109,7 @@ class TestInput:
         data = json.loads(text)
         return TestInput(data["seed"], data["role"],
                          {t["table"]: TableRows(tuple(t["columns"]), tuple(tuple(r) for r in t["rows"]))
-                          for t in data["tables"]})
+                          for t in data["tables"]}, data.get("arguments", {}))
 
 
 def fraction_digits(t: VType) -> int:

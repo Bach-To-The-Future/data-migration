@@ -68,8 +68,10 @@ def test_c3_the_corpus_procedure_runs_on_both_sides_and_is_not_reconciled_only_f
 def test_c3_the_verdict_names_what_was_not_checked(corpus):
     v = corpus.verdict
     gaps = [n["text"] for n in v.notes if n.get("waits_for") == ["#54"]]
-    assert any(all(word in text for word in ("return value", "row counts", "row order", "output parameters",
-                                             "messages")) for text in gaps), v.notes
+    assert any(all(word in text for word in ("return value", "row counts", "row order", "messages"))
+               for text in gaps), v.notes
+    assert not any("output parameter" in text for text in gaps), v.notes
+    assert "Not checked: return value, row counts, row order, messages, errors after the first." in v.reason
     assert "Not checked" in v.reason, v.reason
     unchecked = v.reason[v.reason.index("Not checked"):]
     for word in ("return value", "row counts", "row order"):
@@ -114,11 +116,13 @@ def verify_project(found, engagement, project, identity, subject=None, wrap=lamb
 
     snapshot = engine.read_snapshot(engagement, found.snapshot_id)
     subject = subject or layers.Subject(identity, snapshot.id, True, (), (), source_runner.shape_of(snapshot, identity),
-                             source_runner.slice_of(snapshot, identity), procedure=True)
+                             source_runner.slice_of(snapshot, identity), procedure=True,
+                             parameters=source_runner.parameters_of(snapshot, identity))
     return layers.verify(
         subject, open_source=lambda: wrap(source_runner.Runner(helpers.address(), snapshot, identity)),
         open_target=lambda: wrap(target_runner.Runner(project, found.module, found.function, found.target_tables,
                                                       settings=project / "settings.json",
+                                                      parameters=found.target_parameters,
                                                       errors=project / "error-mapping.json", label=RUN)),
         same_type=target_runner.same_type, seeds=found.seeds,
         catalogue_versions=found.verdict.definition["tolerance_catalogue"])
@@ -185,8 +189,6 @@ def reconciled_early(engagement, tmp_path, artefact, folders=()):
 
 
 @pytest.mark.parametrize("procedure, waits_for", [
-    ("uspParameter", "#52"),
-    ("uspOutput", "#52"),
     ("uspStamps", "#87"),            # reads a table with a datetimeoffset column
 ])
 def test_c8_a_procedure_not_yet_reconcilable_says_what_it_waits_for(database, engagement, tmp_path, procedure, waits_for):
@@ -196,6 +198,13 @@ def test_c8_a_procedure_not_yet_reconcilable_says_what_it_waits_for(database, en
     assert [n for n in v.notes if n.get("waits_for") == [waits_for]], v.notes
     assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
     assert not any(layer.status == "failed" for layer in v.layers) and found.verdict_path.exists()
+
+
+@pytest.mark.parametrize("procedure", ["uspParameter", "uspOutput"])
+def test_c1_a_procedure_with_a_parameter_passes_the_layers_that_are_built(database, engagement, tmp_path, procedure):
+    v = reconciled_early(engagement, tmp_path, helpers.name(procedure)).verdict
+    assert statuses(v) == PASSING, v.to_json()
+    assert v.outcome == "Not reconciled"
 
 
 def test_c8_a_caller_of_a_reconciled_procedure_says_what_it_waits_for(database, engagement, own, tmp_path):

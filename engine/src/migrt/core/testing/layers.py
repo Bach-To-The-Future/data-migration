@@ -21,7 +21,7 @@ import hashlib
 from typing import Callable, Protocol
 
 from . import comparison, generator, verdict
-from .inputs import CatalogSlice, TestInput, empty_input
+from .inputs import CatalogSlice, ParameterSpec, TestInput, empty_input
 from .observation import Column, Observation, ResultSet
 
 LAYER_NAMES = {1: "code checks", 2: "static check", 3: "expression checks", 4: "reconciliation on visible seeds",
@@ -30,7 +30,7 @@ NOT_BUILT = {3: ("#56",), 6: ("#57",)}       # the layers not built yet, and wha
 NOT_BUILT_NOTES = (
     {"text": "Statement tracing is not built: layers 4 and 5 compare end to end only, and the static check does not "
              "record which statements were reached.", "waits_for": ["#55"]},
-    {"text": "Comparison does not compare messages, row counts, row order, output parameters, the return value, an "
+    {"text": "Comparison does not compare messages, row counts, row order, the return value, an "
              "error's state or any errors after the first yet, applies no tolerance or exclusion, and shows a row that "
              "differs in one value as one missing and one extra row.",
      "waits_for": ["#54"]},
@@ -43,6 +43,8 @@ NOT_BUILT_NOTES = (
 GENERATOR_WAITS_FOR = ("#53",)
 ERROR_ONLY = {"text": "The original raised an error that it carries on after, where the generated code stops: only the "
                       "error was compared, not the result sets or the tables after it."}
+OUTPUTS_NOT_COMPARED = {"text": "The original raised an error, so the output parameters of that input were not "
+                                "compared."}
 UNCOUNTED = {"text": "The original raised an error. The server counts no rows for a failed statement, so what the client "
                      "read for it was not checked against the server."}
 
@@ -106,6 +108,7 @@ class Subject:
     # What it runs and must wait for: identity -> the outcome told for it, None where there is no verdict.
     dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
     waiting: tuple[dict, ...] = ()                   # what is not built for those to have a verdict, said where it blocks
+    parameters: tuple[ParameterSpec, ...] = ()       # a procedure's, in the order declared
 
     @property
     def blocking(self) -> list[str]:
@@ -215,13 +218,17 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
                  if ERROR_ONLY in notes else "")
     return build(verdict.NOT_RECONCILED, "Every layer that is built passed, but layers 3 (expression checks) and 6 "
                                          "(mutation testing) are not built, and without them no verdict is Reconciled. "
-                                         "Not checked: return value, row counts, row order, output parameters, messages, errors after the first"
+                                         "Not checked: return value, row counts, row order, messages, errors after the first"
                                          f"{unchecked}.")
 
 
 def _static_check(subject: Subject, target: TargetRunner, original: Callable[[], SourceRunner],
                   same_type: comparison.SameType, statuses: dict, layer_notes: dict) -> None:
     empty = empty_input(subject.tables)
+    if subject.parameters:
+        given = _generate(CatalogSlice(()), 0, role="static", accept=lambda table, rows: [set() for _ in rows],
+                          parameters=subject.parameters, case=0)
+        empty = dataclasses.replace(empty, arguments=given.input.arguments)
     seen = target.observe(empty)
     if seen.error is not None:
         # An error the original procedure raises on the same empty tables is not the generated code being broken.
@@ -254,6 +261,13 @@ def _static_check(subject: Subject, target: TargetRunner, original: Callable[[],
     statuses[2] = verdict.PASSED
 
 
+def _generate(tables: CatalogSlice, seed: int, **options) -> generator.Generated:
+    try:
+        return generator.generate(tables, seed, **options)
+    except generator.CannotGenerate as cannot:
+        raise NotBuilt(f"The test-data generator cannot fill the tables: {cannot}", GENERATOR_WAITS_FOR) from None
+
+
 def _observe_original(source: SourceRunner, test_input: TestInput) -> Observation:
     try:
         return source.observe(test_input)
@@ -265,11 +279,8 @@ def _observe_original(source: SourceRunner, test_input: TestInput) -> Observatio
 def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
                target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict],
                inputs: list[dict]) -> None:
-    for seed in chosen:
-        try:
-            made = generator.generate(subject.tables, seed, role=role, accept=source.accept)
-        except generator.CannotGenerate as cannot:
-            raise NotBuilt(f"The test-data generator cannot fill the tables: {cannot}", GENERATOR_WAITS_FOR) from None
+    for case, seed in enumerate(chosen):
+        made = _generate(subject.tables, seed, role=role, accept=source.accept, parameters=subject.parameters, case=case)
         for note in made.notes:
             if note not in notes:
                 notes.append(note)
@@ -279,6 +290,9 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
         actual = target.observe(made.input)
         if subject.procedure and expected.error is not None and UNCOUNTED not in notes:
             notes.append(UNCOUNTED)
+        if (expected.error is not None and OUTPUTS_NOT_COMPARED not in notes
+                and any(p.output and p.name in made.input.arguments for p in subject.parameters)):
+            notes.append(OUTPUTS_NOT_COMPARED)
         compared = (expected, actual)
         if expected.error is not None and expected.error.number in subject.carries_on:
             compared = tuple(dataclasses.replace(o, result_sets=(), after_state={}) for o in compared)

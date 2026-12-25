@@ -17,6 +17,9 @@ tables cannot all be recreated, is not reconcilable locally: nothing is stubbed 
 after-state of the tables it reads or writes, those a write's checks read and those referencing one it updates or
 deletes from.
 
+**Parameters** are passed from variables of their types, declared with the input's values; one the input leaves out is
+not passed. The value each OUTPUT parameter that was passed ends with is read after the call.
+
 **The client** is SqlClient with errors delivered as messages, so an error ends nothing SQL Server would not end. Every
 observed statement is counted again by Extended Events (`sql_statement_completed`, and `sp_statement_completed` for the
 statements inside a module, filtered to the runner's session): the client must have read as many rows as the server says
@@ -35,10 +38,10 @@ import xml.etree.ElementTree as ElementTree
 from ...core import run_plan, writes
 from ...core.catalog import CatalogObject, CatalogReader, Snapshot
 from ...core.ir import VType
-from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, TableSpec, TestInput
+from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, ParameterSpec, TableSpec, TestInput
 from ...core.testing.layers import ClientDisagrees, NotBuilt, NotReconcilableLocally
 from ...core.testing.observation import Column, Failure, Observation, ResultSet
-from . import lowering, names, parser, shape_export, shapes, types
+from . import collations, lowering, names, parser, shape_export, shapes, types
 from .connection import Connection, SqlServerError
 
 SCRATCH_PREFIX = "migrt_reconcile_"
@@ -273,6 +276,24 @@ def shape_of(snapshot: Snapshot, identity: str) -> tuple[Column, ...] | None:
     return None
 
 
+# Types a variable cannot be declared with, and the one that holds the same values.
+UNDECLARABLE = {"text": "varchar(max)", "ntext": "nvarchar(max)", "image": "varbinary(max)"}
+
+
+def _parameter_columns(snapshot: Snapshot, identity: str) -> list[dict]:
+    obj = snapshot.get(identity)
+    return obj.fact("parameters").value if obj.kind == "procedure" else []
+
+
+def parameters_of(snapshot: Snapshot, identity: str) -> tuple[ParameterSpec, ...]:
+    """A procedure's parameters, as the blind generator sees them."""
+    database = snapshot.get(snapshot.get(identity).fact("name_parts").value[0])
+    default = collations.Label(database.fact("collation").value, collations.DEFAULT)
+    return tuple(ParameterSpec(p["name"], types.from_column(p, default=default), p.get("default") is not None,
+                               p["direction"] == "output", bool(p.get("nullable", True)))
+                 for p in _parameter_columns(snapshot, identity))
+
+
 # ---------------------------------------------------------------------------- values as T-SQL
 
 def _declared(column: dict) -> str:
@@ -438,8 +459,8 @@ class Runner:
             self.procedure = snapshot.get(identity).kind == "procedure"
             self._used = sorted(closure.used)
             if self.procedure:
-                self.query = (f"DECLARE @{RETURNED} int;\nEXEC @{RETURNED} = {name};\n"
-                              f"SELECT @{RETURNED} AS [{RETURNED}];")
+                self._procedure_name = name
+                self._parameters = list(zip(_parameter_columns(snapshot, identity), parameters_of(snapshot, identity)))
             else:
                 self.query = f"SELECT * FROM {name}"
                 self._result_types = self._describe()
@@ -452,6 +473,8 @@ class Runner:
     def _build(self, database: str, closure: _Closure) -> None:
         wanted = closure.tables + closure.modules
         used_types = {c["user_type"] for t in closure.tables for c in self._columns[t].values() if c.get("user_type")}
+        used_types |= {r["resolved"] for m in closure.modules for r in _references(self.snapshot.get(m))     # parameters'
+                       if r.get("namespace") == "type" and r.get("resolved")}
         objects = [o for o in self.snapshot.objects if o.identity in set(wanted) | used_types
                    or (o.kind == "sequence" and o.identity.startswith(database + "."))]     # column defaults use them
         with self._scratch.connect() as conn:
@@ -614,7 +637,7 @@ class Runner:
             events = _Events(self._master, spid)
             try:
                 if self.procedure:
-                    return self._observe_procedure(conn, events)
+                    return self._observe_procedure(conn, events, test_input.arguments)
                 found = conn.execute(self.query)
                 counted = events.row_counts(self.query)
             finally:
@@ -625,14 +648,36 @@ class Runner:
         return Observation(result_sets=result_sets, error=errors[0] if errors else None,
                            later_errors=tuple(errors[1:]), messages=tuple(found.messages), row_counts=tuple(counted))
 
-    def _observe_procedure(self, conn: Connection, events: "_Events") -> Observation:
-        found = conn.execute(self.query, describe=True)
+    def _call(self, arguments: dict) -> tuple[str, list[tuple[str, VType]]]:
+        """The batch that runs the procedure with `arguments` and then selects its return value and the OUTPUT
+        parameters passed, and those parameters' names and types in that order."""
+        declared, passed = [f"DECLARE @{RETURNED} int;"], []
+        selected, outputs = [f"@{RETURNED} AS [{RETURNED}]"], []
+        for i, (column, spec) in enumerate(self._parameters):
+            if spec.name not in arguments:
+                continue
+            variable = f"@{OWN}p{i}"
+            kind = UNDECLARABLE.get(column["system_type"]) or _declared(column)
+            declared.append(f"DECLARE {variable} {kind} = {literal(column, arguments[spec.name])};")
+            passed.append(f"{spec.name} = {variable}{' OUTPUT' if spec.output else ''}")
+            if spec.output:
+                selected.append(f"{variable} AS [{OWN}out{i}]")
+                outputs.append((spec.name, spec.type))
+        call = f"EXEC @{RETURNED} = {self._procedure_name} {', '.join(passed)}".rstrip() + ";"
+        return "\n".join([*declared, call, f"SELECT {', '.join(selected)};"]), outputs
+
+    def _observe_procedure(self, conn: Connection, events: "_Events", arguments: dict) -> Observation:
+        query, outputs = self._call(arguments)
+        found = conn.execute(query, describe=True)
         conn.query(END)
         statements = events.module_statements()
         counted = [rows for _, _, rows, _ in statements]
         sets, columns, return_value = found.result_sets, found.columns, None
-        if sets and sets[-1][0] == [RETURNED]:      # not there where an error ended the batch
-            return_value = sets[-1][1][0][0]
+        ended: dict = {}
+        if sets and sets[-1][0][:1] == [RETURNED]:      # not there where an error ended the batch
+            return_value, *values = sets[-1][1][0]
+            ended = {name: {"value": canonical(t, v), "type": {"vocabulary": t.to_json()}}
+                     for (name, t), v in zip(outputs, values)}
             sets, columns = sets[:-1], columns[:-1]
         check_module_row_counts([len(rows) for _, rows in sets], sent_row_counts(statements, self._level),
                                 len(found.errors))
@@ -641,7 +686,7 @@ class Runner:
             result_sets=tuple(_result_set(n, [_described(c) for c in of], rows)
                               for (n, rows), of in zip(sets, columns)),
             error=errors[0] if errors else None, later_errors=tuple(errors[1:]), messages=tuple(found.messages),
-            row_counts=tuple(counted), return_value=return_value,
+            row_counts=tuple(counted), return_value=return_value, output_parameters=ended,
             after_state={table: self._table_state(conn, table) for table in self._used})
 
     def _table_state(self, conn: Connection, table: str) -> ResultSet:

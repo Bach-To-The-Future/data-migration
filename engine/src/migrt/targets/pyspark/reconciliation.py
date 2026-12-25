@@ -23,7 +23,7 @@ import sys
 import tempfile
 
 from ...core.ir import VType
-from ...core.testing.inputs import CatalogSlice, TestInput
+from ...core.testing.inputs import CatalogSlice, ParameterSpec, TestInput
 from ...core.testing.layers import NotBuilt
 from ...core.testing.observation import Observation
 from . import names as target_names, types
@@ -64,6 +64,15 @@ def target_tables(tables: CatalogSlice, adjusted: target_names.Names) -> list[Ta
     return out
 
 
+def check_parameters(parameters: tuple[ParameterSpec, ...]) -> None:
+    """Raises NotBuilt for a parameter the runner cannot pass yet: one of a type the mapping gives no plain Spark type."""
+    for p in parameters:
+        mapped = types.mapping(p.type)
+        if mapped is None or mapped.companion_column:
+            raise NotBuilt(f"{p.name} is of type {p.type.name}, which reconciliation cannot pass to a procedure yet",
+                           COMPANION_COLUMNS if mapped else WIDER_RECONCILIATION)
+
+
 def same_type(source: dict, target: dict) -> bool:
     """The type mapping, as comparison uses it: a source column's vocabulary type against the Spark type observed."""
     if "vocabulary" not in source or "spark" not in target:
@@ -87,7 +96,8 @@ class Runner:
     """A verification's PySpark side."""
 
     def __init__(self, project: pathlib.Path, module: str, function: str, tables: list[TargetTable], *,
-                 settings: pathlib.Path | None = None, errors: pathlib.Path | None = None, label: str = ""):
+                 settings: pathlib.Path | None = None, errors: pathlib.Path | None = None, label: str = "",
+                 parameters: list[dict] | None = None):
         jar = os.environ.get("MIGRT_SPARK_CATALOG_JAR")
         if not jar:
             raise RunnerFailed("MIGRT_SPARK_CATALOG_JAR is not set: the runner needs the catalog plugin the toolbox image "
@@ -103,6 +113,7 @@ class Runner:
         try:
             started = self._call({"op": "start", "warehouse": self.warehouse, "jar": jar, "label": label,
                         "module": module, "function": function, "state_table": STATE_TABLE,
+                        "parameters": parameters or [],
                         "settings": str(settings) if settings else None, "errors": str(errors) if errors else None,
                         "tables": [{"name": list(t.name), "columns": [list(c) for c in t.columns],
                                     "identity": t.identity} for t in tables]})

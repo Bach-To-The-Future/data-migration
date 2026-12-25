@@ -55,6 +55,16 @@ def _to_python(value):
     return str(value)
 
 
+def _value(reader, column: int):
+    """One column of the reader's current row as a Python value."""
+    import System  # pyright: ignore[reportMissingImports]  (a .NET namespace, loaded by pythonnet at run time)
+
+    try:
+        return _to_python(reader.GetValue(column))
+    except System.OverflowException:            # a decimal of more digits than System.Decimal holds
+        return decimal.Decimal(reader.GetSqlDecimal(column).ToString())
+
+
 class Connection:
     """One open connection. Use as a context manager."""
 
@@ -115,7 +125,7 @@ class Connection:
                 if first and reader.FieldCount:
                     names = [str(reader.GetName(i)) for i in range(reader.FieldCount)]
                     while reader.Read():
-                        rows.append({n: _to_python(reader.GetValue(i)) for i, n in enumerate(names)})
+                        rows.append({n: _value(reader, i) for i, n in enumerate(names)})
                     first = False
                 if not reader.NextResult():
                     break
@@ -149,7 +159,7 @@ class Connection:
                     names = [str(reader.GetName(i)) for i in range(reader.FieldCount)]
                     rows = []
                     while reader.Read():
-                        rows.append(tuple(_to_python(reader.GetValue(i)) for i in range(reader.FieldCount)))
+                        rows.append(tuple(_value(reader, i) for i in range(reader.FieldCount)))
                     result_sets.append((names, rows))
                     if describe:
                         columns.append([{"system_type": str(c.DataTypeName), "size": c.ColumnSize,
