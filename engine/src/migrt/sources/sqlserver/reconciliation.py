@@ -75,7 +75,8 @@ def _references(obj: CatalogObject) -> list[dict]:
 
 def _closure(snapshot: Snapshot, identity: str) -> _Closure:
     found = _Closure()
-    pending, seen = [identity], set()
+    reader = CatalogReader(snapshot, names.resolve)
+    pending, seen, written = [identity], set(), set()
     while pending:
         current = pending.pop()
         if current in seen:
@@ -87,6 +88,7 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
             if not (obj.has_fact("extractable") and obj.fact("extractable").value):
                 found.problems.append(f"{current} has no readable source text, so it cannot be recreated")
                 continue
+            written |= run_plan.written_by(reader, current)
             if obj.has_fact("references_unavailable") and obj.fact("references_unavailable").value:
                 found.problems.append(f"what {current} reads and writes is not known: "
                                       f"{obj.fact('references_unavailable').value}")
@@ -114,14 +116,17 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                 found.used |= reached
         elif obj.kind == "table":
             found.tables.append(current)
-            if why := _unfaithful(obj):
-                found.problems.append(why)
             for fk in obj.fact("foreign_keys").value if obj.has_fact("foreign_keys") else []:
                 if snapshot.has(fk["references"]):
                     pending.append(fk["references"])
-                else:
-                    found.problems.append(f"{current} has a foreign key to {fk['references']}, which is outside the "
-                                          "extraction: extract it to reconcile this artefact")
+    for table in sorted(written & set(found.tables)):               # a write checks the table's foreign keys
+        obj = snapshot.get(table)
+        if why := _unfaithful(obj):
+            found.problems.append(why)
+        found.problems += [f"{table} has a foreign key to {fk['references']}, which is outside the extraction: extract it "
+                           "to reconcile this artefact"
+                           for fk in (obj.fact("foreign_keys").value if obj.has_fact("foreign_keys") else [])
+                           if not snapshot.has(fk["references"])]
     found.tables.sort()
     found.modules.sort()
     return found
@@ -222,9 +227,10 @@ def _own_use(snapshot: Snapshot, identity: str) -> tuple[frozenset[str], set[str
     reached = set(members)
     for member in members:
         reached |= run_plan.everything_run(member, through)
-    used = {d for current in reached for d in (*_named(snapshot, current), *run_plan.written_by(reader, current))
-            if snapshot.has(d) and snapshot.get(d).kind == "table"}
-    return members, used
+    written = {d for current in reached for d in run_plan.written_by(reader, current)}
+    used = {d for current in reached for d in _named(snapshot, current)} | written
+    tables = {d for d in used if snapshot.has(d) and snapshot.get(d).kind == "table"}
+    return members, tables, written & tables
 
 
 def memory_optimized_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
@@ -236,7 +242,7 @@ def memory_optimized_use(snapshot: Snapshot, identity: str) -> NotReconcilableLo
     def optimized(found: str) -> bool:
         return snapshot.has(found) and snapshot.get(found).has_fact("memory_optimized", SOURCE)
 
-    members, used = _own_use(snapshot, identity)
+    members, used, _ = _own_use(snapshot, identity)
     declared = {r["resolved"] for member in members for r in _references(snapshot.get(member))
                 if r.get("namespace") == "type" and r["resolved"] and optimized(r["resolved"])}
     found = [f"its statements can reach the memory-optimized table {t}" for t in sorted(used) if optimized(t)]
@@ -257,9 +263,10 @@ def _unfaithful(table: CatalogObject) -> str | None:
 
 
 def unrecreatable_use(snapshot: Snapshot, identity: str) -> NotReconcilableLocally | None:
-    """Why `identity` cannot run in the sandbox for a table it uses that cannot be recreated as the client has it, or
-    None. It is known before anything runs, and so before what the artefact waits for."""
-    found = [why for t in sorted(_own_use(snapshot, identity)[1]) if (why := _unfaithful(snapshot.get(t)))]
+    """Why `identity` cannot run in the sandbox for a table it writes that cannot be recreated as the client has it, or
+    None. What only reads such a table runs: the table is created without the foreign keys that leave the extraction,
+    which only a write would check. It is known before anything runs, and so before what the artefact waits for."""
+    found = [why for t in sorted(_own_use(snapshot, identity)[2]) if (why := _unfaithful(snapshot.get(t)))]
     return NotReconcilableLocally("; ".join(found) + ".") if found else None
 
 
@@ -542,6 +549,8 @@ class Runner:
         name = self._name(table)
         out = []
         for i, fk in enumerate(table.fact("foreign_keys").value if table.has_fact("foreign_keys") else []):
+            if not self.snapshot.has(fk["references"]):     # of a table only read: nothing here would check it
+                continue
             parent = self._name(self.snapshot.get(fk["references"]))
             columns = ", ".join(shapes.quote(c) for c in fk["columns"])
             referenced = ", ".join(shapes.quote(c) for c in fk["referenced_columns"])

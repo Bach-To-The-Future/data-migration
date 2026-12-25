@@ -175,17 +175,16 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
 
     statuses[1] = verdict.PASSED if subject.layer1_passed else verdict.LAYER_FAILED
     failed_checks = None if subject.layer1_passed else {"layer": 1, "failures": list(subject.layer1_failures)}
-    if not subject.manual_items:     # what will not be run is decided before the code checks send it to repair
-        if subject.cannot_run is not None:
-            reason = str(subject.cannot_run)
-            notes.append({"text": reason, "waits_for": list(subject.cannot_run.waits_for)})
-            return build(verdict.NOT_RECONCILABLE_LOCALLY, reason, failed_checks)
-        if blocking := subject.blocking:
-            notes.extend(subject.waiting)
-            return build(verdict.BLOCKED_BY_DEPENDENCY, "What it runs has not all reached \"Reconciled\": "
-                                                        + "; ".join(blocking) + ".", failed_checks)
-    if not subject.layer1_passed:
+    if not subject.manual_items and subject.cannot_run is not None:    # no repair would let it run here
+        reason = str(subject.cannot_run)
+        notes.append({"text": reason, "waits_for": list(subject.cannot_run.waits_for)})
+        return build(verdict.NOT_RECONCILABLE_LOCALLY, reason, failed_checks)
+    if not subject.layer1_passed:    # its own defect, whatever it also waits for
         return build(verdict.FAILED, "Layer 1, the code checks, failed.", failed_checks)
+    if not subject.manual_items and (blocking := subject.blocking):
+        notes.extend(subject.waiting)
+        return build(verdict.BLOCKED_BY_DEPENDENCY, "What it runs has not all reached \"Reconciled\": "
+                                                    + "; ".join(blocking) + ".")
     if subject.manual_items:
         return build(verdict.NOT_TESTABLE, "The generated code holds manual work, so it cannot be reconciled: there is "
                                            "no partial reconciliation.")
