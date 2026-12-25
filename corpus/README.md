@@ -77,7 +77,9 @@ sandbox/
 
 AdventureWorks and WideWorldImporters are Microsoft's sample databases, MIT licensed. Their backups are downloaded on first build into `public/.cache/` and checked against the hashes in `public/backups.json`. Neither the backups nor the exported source is committed; the manifest lists every artefact so they can be referred to by name.
 
-A restore that raises an error, or leaves its database not online, is tried again from scratch, 3 attempts in all; what is left of the database is dropped first. A database found in any state but online is dropped and restored too. After the third failure the build fails. Each failed attempt saves SQL Server's error log, and it and the events are listed in `public/.diagnostics/restore-report.md`. CI shows them as warnings and in the job summary, and uploads the folder as an artifact.
+A restore that raises an error, or leaves its database not online, is tried again from scratch, 3 attempts in all; what is left of the database is dropped first. A database found in any state but online is dropped and restored too. After the third failure the build fails, and it fails at once if what is left cannot be dropped. The events are listed in `public/.diagnostics/restore-report.md`, and each failed attempt saves SQL Server's error log in a file of its own beside it. CI shows the events as warnings and in the job summary, and uploads the folder as an artifact.
+
+A server already holding a broken database may be reported unhealthy by Docker before the build reaches it, because the `sqlserver` healthcheck requires every database online. `python corpus/build.py --reset` clears that.
 
 ## The manifest
 

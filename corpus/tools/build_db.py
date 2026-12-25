@@ -81,13 +81,31 @@ def report(line):
         out.write(f"- {line}\n")
 
 
+def one_line(exc):
+    return " ".join(str(exc).split())
+
+
+def drop_broken(name, after=""):
+    """Drop a broken database, if any is left. A RuntimeError if it cannot be dropped."""
+    try:
+        conn = db.connect()
+        if database_state(conn, name):
+            # SINGLE_USER fails on a broken database; a plain DROP removes it.
+            db.execute(conn, f"DROP DATABASE [{name}]")
+        conn.close()
+    except pymssql.Error as exc:
+        message = f"{name}: could not drop the broken database{after}: {one_line(exc)}"
+        report(message)
+        raise RuntimeError(message) from exc
+
+
 def save_error_log(name, attempt):
     try:
         conn = db.connect()
         rows = db.query(conn, "EXEC sys.sp_readerrorlog")
         conn.close()
     except pymssql.Error as exc:
-        report(f"{name}: could not read SQL Server's error log after attempt {attempt}: {' '.join(str(exc).split())}")
+        report(f"{name}: could not read SQL Server's error log after attempt {attempt}: {one_line(exc)}")
         return
     text = "".join(f"{date}\t{process}\t{message}\n" for date, process, message in rows)
     (DIAGNOSTICS / f"{name}-attempt-{attempt}.errorlog.txt").write_text(text, encoding="utf-8")
@@ -107,11 +125,10 @@ def restore_public(force):
                 conn.close()
                 continue
             db.execute(conn, f"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}];")
-        elif state:
-            # SINGLE_USER fails on a broken database; a plain DROP removes it.
-            report(f"{name}: found in state {state}; dropping it and restoring")
-            db.execute(conn, f"DROP DATABASE [{name}]")
         conn.close()
+        if state and state != "ONLINE":
+            report(f"{name}: found in state {state}; dropping it and restoring")
+            drop_broken(name)
 
         for attempt in range(1, RESTORE_ATTEMPTS + 1):
             try:
@@ -121,7 +138,7 @@ def restore_public(force):
                 conn.close()
                 error = None if state == "ONLINE" else f"did not come online after restore: {state}"
             except pymssql.Error as exc:
-                error = " ".join(str(exc).split())
+                error = one_line(exc)
             if error is None:
                 if attempt > 1:
                     report(f"{name}: restored on attempt {attempt}")
@@ -129,10 +146,7 @@ def restore_public(force):
             report(f"{name}: restore attempt {attempt} of {RESTORE_ATTEMPTS} failed: {error}")
             save_error_log(name, attempt)
             # A failed restore can leave the connection dead and the database SUSPECT.
-            conn = db.connect()
-            if database_state(conn, name):
-                db.execute(conn, f"DROP DATABASE [{name}]")
-            conn.close()
+            drop_broken(name, f" after restore attempt {attempt} failed ({error})")
         else:
             raise RuntimeError(f"{name}: restore failed after {RESTORE_ATTEMPTS} attempts; last error: {error}")
 
