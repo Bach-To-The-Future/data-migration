@@ -1,7 +1,8 @@
 """The order of layers (spec "The testing module"): cheapest first, stopping at the first failure.
 
 Before them, an artefact without manual work that cannot run in the sandbox, or that runs something not "Reconciled",
-gets that outcome, and no runner is opened. The exception: where every dependency that blocks has passed every built
+gets that outcome, and no runner is opened; a failed code check comes before the second, as the artefact's own
+failure. The exception: where every dependency that blocks has passed every built
 layer, the artefact is run for information, which the "Blocked by a dependency" verdict records and which counts for
 nothing.
 
@@ -195,7 +196,7 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         run = verify(dataclasses.replace(subject, dependencies={}), open_source=open_source, open_target=open_target,
                      same_type=same_type, seeds=seeds, catalogue_versions=catalogue_versions)
         blocked = build(verdict.BLOCKED_BY_DEPENDENCY,
-                        f"{reason} It was run for information only, which counts for nothing. {run.reason}")
+                        f"{reason} A run was tried for information only, which counts for nothing: {run.reason}")
         information = {"outcome": run.outcome, "reason": run.reason,
                        "layers": [layer.to_json() for layer in run.layers], "notes": list(run.notes),
                        "evidence": run.evidence, "inputs": list(run.inputs)}

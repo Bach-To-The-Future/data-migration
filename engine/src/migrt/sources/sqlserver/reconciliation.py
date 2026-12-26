@@ -34,6 +34,7 @@ import re
 import time
 import uuid
 import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable
 
 from ...core import run_plan, writes
 from ...core.catalog import CatalogObject, CatalogReader, Snapshot
@@ -73,6 +74,10 @@ def _references(obj: CatalogObject) -> list[dict]:
     return obj.fact("references").value if obj.has_fact("references") else []
 
 
+def _foreign_keys_of(table: CatalogObject) -> list[dict]:
+    return table.fact("foreign_keys").value if table.has_fact("foreign_keys") else []
+
+
 def _closure(snapshot: Snapshot, identity: str) -> _Closure:
     found = _Closure()
     reader = CatalogReader(snapshot, names.resolve)
@@ -109,14 +114,14 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                     found.unbuilt.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
                                          "reconciliation does not recreate yet")
             if obj.kind == "procedure" and any(r.get("write") for r in _references(obj)):
-                made = writes.writes(lowering.lower_source(CatalogReader(snapshot, names.resolve), current))
+                made = writes.writes(lowering.lower_source(reader, current))
                 reached = writes.referencing(snapshot, made)
                 reached |= {t for t in writes.needed(snapshot, made)[0] if snapshot.has(t)}    # parents its checks read
                 pending += sorted(reached)
                 found.used |= reached
         elif obj.kind == "table":
             found.tables.append(current)
-            for fk in obj.fact("foreign_keys").value if obj.has_fact("foreign_keys") else []:
+            for fk in _foreign_keys_of(obj):
                 if snapshot.has(fk["references"]):
                     pending.append(fk["references"])
     for table in sorted(written & set(found.tables)):               # a write checks the table's foreign keys
@@ -125,8 +130,7 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
             found.problems.append(why)
         found.problems += [f"{table} has a foreign key to {fk['references']}, which is outside the extraction: extract it "
                            "to reconcile this artefact"
-                           for fk in (obj.fact("foreign_keys").value if obj.has_fact("foreign_keys") else [])
-                           if not snapshot.has(fk["references"])]
+                           for fk in _foreign_keys_of(obj) if not snapshot.has(fk["references"])]
     found.tables.sort()
     found.modules.sort()
     return found
@@ -187,6 +191,13 @@ def columns_not_described(table: CatalogObject) -> list[str]:
 def table_of(snapshot: Snapshot, identity: str) -> TableSpec:
     """One table, its columns in vocabulary types."""
     return _table_spec(snapshot.get(identity), snapshot)
+
+
+def keys_left_out(snapshot: Snapshot, tables: Iterable[str]) -> list[tuple[str, str]]:
+    """Each foreign key of `tables` that leaves the extraction, as (table, referenced table). The sandbox tables are
+    built, and their rows generated, without it."""
+    return [(t, fk["references"]) for t in sorted(tables) for fk in _foreign_keys_of(snapshot.get(t))
+            if not snapshot.has(fk["references"])]
 
 
 def tables_used(snapshot: Snapshot, identity: str) -> set[str]:

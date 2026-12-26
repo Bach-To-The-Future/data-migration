@@ -535,6 +535,8 @@ def test_what_only_reads_a_table_whose_reference_leaves_the_extraction_runs(shop
     assert v.outcome == "Not reconciled", v.to_json()
     assert [layer.status for layer in v.layers] == ["passed", "passed", "not built", "passed", "passed", "not built"], (
         v.to_json())
+    said = [n["text"] for n in v.notes if "outside the extraction" in n["text"]]
+    assert len(said) == 1 and shop("Orphan") in said[0] and shop("Gone") in said[0], v.notes
 
 
 @pytest.mark.parametrize("artefact, waits_for", [

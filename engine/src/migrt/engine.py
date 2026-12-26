@@ -375,7 +375,8 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those that,
     with what they call, write only tables the delivered project can describe: the others are "Not reconciled".
     Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
-    reconcilable locally", and one that runs something without a "Reconciled" verdict is "Blocked by a dependency". Where
+    reconcilable locally", one that fails the code checks is "Failed", and one that runs something without a
+    "Reconciled" verdict is "Blocked by a dependency". Where
     every verdict of what blocks it passes every built layer, it is run too, and the verdict records the result as
     `information`, which counts for nothing.
 
@@ -472,7 +473,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
                              carries_on=source_errors.carries_on(*call_tree) if procedure else frozenset(),
-                             unchecked=_unchecked_of_writes(call_tree) if procedure else (),
+                             unchecked=(*(_unchecked_of_writes(call_tree) if procedure else ()),
+                                        *_unchecked_keys(snapshot, tables)),
                              cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
                                          or source_reconciliation.unrecreatable_use(snapshot, identity)),
                              dependencies=waits_on, waiting=_without_verdicts(reader, waits_on), parameters=parameters,
@@ -541,6 +543,13 @@ def _without_verdicts(reader: CatalogReader, waits_on: dict[str, str | None]) ->
             out.append({"text": f"Reconciliation of {called} on its own is not built, so there is no verdict of "
                                 f"{', '.join(found)}.", "waits_for": list(tickets)})
     return tuple(out)
+
+
+def _unchecked_keys(snapshot: Snapshot, tables: CatalogSlice) -> tuple[dict, ...]:
+    """What is said of the foreign keys the sandbox tables are built without."""
+    left_out = source_reconciliation.keys_left_out(snapshot, (t.identity for t in tables.tables))
+    return tuple({"text": f"{table} has a foreign key to {references}, which is outside the extraction: the table was "
+                          "built and filled without it."} for table, references in left_out)
 
 
 def _descriptions(snapshot: Snapshot, artefacts: list[Artefact], adjusted: target_names.Names
