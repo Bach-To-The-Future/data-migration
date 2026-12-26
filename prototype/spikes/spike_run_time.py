@@ -29,9 +29,10 @@ def main() -> None:
         empty = empty_input(source.tables)
         empty.arguments.update({case.definition.table_parameter: "", "@PackedByPersonID": "1",
                                 "@InvoicedByPersonID": "1"})
-        with timings.of("static_check"):
-            source.observe(empty)
-            target.observe(empty)
+        for _ in range(REPEATS):
+            with timings.of("static_check"):
+                source.observe(empty)
+                target.observe(empty)
 
         for repeat in range(2):
             for index, test_input in enumerate(made_inputs):

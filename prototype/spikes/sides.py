@@ -185,6 +185,9 @@ class Target:
             self.timings.setdefault(f"{prefix}_{phase}", []).append(seconds)
         return Observation.from_json(answer["observation"]), answer
 
+    def ended(self) -> bool:
+        return self._process.poll() is not None
+
     def close(self) -> None:
         if self._process.poll() is None:
             try:

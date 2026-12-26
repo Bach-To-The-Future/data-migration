@@ -39,6 +39,7 @@ def main() -> None:
             test_input = common.inputs(case, source, visible[0], 0, "visible", iterations=iterations)
             run(test_input, "untraced")                          # warms both sides; not recorded
             run(test_input, "traced")
+            run(test_input, "traced_stmt")                       # so no recorded run carries an instrumentation
             for repeat in range(REPEATS):
                 order = ["untraced", "traced", "traced_cached", "traced_stmt"]
                 order = order[repeat % 4:] + order[:repeat % 4]

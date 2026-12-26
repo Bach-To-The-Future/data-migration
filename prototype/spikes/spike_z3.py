@@ -27,29 +27,29 @@ TICKS_A_DAY = 24 * 60 * 60 * 300
 
 # ---------------------------------------------------------------------------- three-valued logic
 
-class T:
+class Truth:
     """A T-SQL truth value: `t` it is TRUE, `f` it is FALSE, neither UNKNOWN."""
 
     def __init__(self, t, f):
         self.t, self.f = t, f
 
     def __and__(self, other):
-        return T(z3.And(self.t, other.t), z3.Or(self.f, other.f))
+        return Truth(z3.And(self.t, other.t), z3.Or(self.f, other.f))
 
     def __or__(self, other):
-        return T(z3.Or(self.t, other.t), z3.And(self.f, other.f))
+        return Truth(z3.Or(self.t, other.t), z3.And(self.f, other.f))
 
     def __invert__(self):
-        return T(self.f, self.t)
+        return Truth(self.f, self.t)
 
 
-def known(condition, *nulls) -> T:
+def known(condition, *nulls) -> Truth:
     present = z3.Not(z3.Or(*nulls)) if nulls else z3.BoolVal(True)
-    return T(z3.And(present, condition), z3.And(present, z3.Not(condition)))
+    return Truth(z3.And(present, condition), z3.And(present, z3.Not(condition)))
 
 
-def two_valued(condition) -> T:
-    return T(condition, z3.Not(condition))
+def two_valued(condition) -> Truth:
+    return Truth(condition, z3.Not(condition))
 
 
 class Encoding:
@@ -61,7 +61,7 @@ class Encoding:
         self.n += 1
         return f"{name}_{self.n}"
 
-    def integer(self, name: str, nullable: bool = True, low: int = 1, high: int = 9) -> "Value":
+    def integer(self, name: str, nullable: bool = True, low: int = -2**31, high: int = 2**31 - 1) -> "Value":
         value, null = z3.Int(self.fresh(name)), z3.Bool(self.fresh(name + "_null"))
         self.constraints += [value >= low, value <= high]
         if not nullable:
@@ -106,16 +106,16 @@ class Value:
     def __init__(self, v, null, literal):
         self.v, self.null, self.literal = v, null, literal
 
-    def eq(self, other) -> T:
+    def eq(self, other) -> Truth:
         return known(self.v == other.v, self.null, other.null)
 
-    def le(self, other) -> T:
+    def le(self, other) -> Truth:
         return known(self.v <= other.v, self.null, other.null)
 
-    def lt(self, other) -> T:
+    def lt(self, other) -> Truth:
         return known(self.v < other.v, self.null, other.null)
 
-    def is_null(self) -> T:
+    def is_null(self) -> Truth:
         return two_valued(self.null)
 
     def sql(self, model) -> str:
@@ -138,7 +138,7 @@ class String:
         text = "".join(chr(model.eval(c, model_completion=True).as_long()) for c in self.chars[:size])
         return "N'" + text.replace("'", "''") + "'"
 
-    def is_null(self) -> T:
+    def is_null(self) -> Truth:
         return two_valued(self.null)
 
 
@@ -146,7 +146,7 @@ def fold(c):
     return z3.If(z3.And(c >= 65, c <= 90), c + 32, c)
 
 
-def same(a: String, b: String) -> T:
+def same(a: String, b: String) -> Truth:
     """`=` under a case-insensitive collation: the shorter is padded with spaces."""
     width = max(len(a.chars), len(b.chars))
     return known(z3.And(*[fold(a.at(i)) == fold(b.at(i)) for i in range(width)]), a.null, b.null)
@@ -167,7 +167,7 @@ def concat(*parts: String) -> String:
     return String(chars, total, z3.BoolVal(False))
 
 
-def contains(value: String, part: String) -> T:
+def contains(value: String, part: String) -> Truth:
     """`value LIKE N'%' + part + N'%'`, for a part with no wildcard character."""
     places = []
     for start in range(len(value.chars) + 1):
@@ -177,7 +177,7 @@ def contains(value: String, part: String) -> T:
     return known(z3.Or(*places), value.null, part.null)
 
 
-def exists(rows: list, condition) -> T:
+def exists(rows: list, condition) -> Truth:
     return two_valued(z3.Or(*[z3.And(present, condition(row).t) for present, row in rows]))
 
 
@@ -318,7 +318,7 @@ def orders_of_customer(e: Encoding, text: str):
 
 def list_price_on(e: Encoding, text: str):
     product, history = e.integer("product", False), e.integer("history", False)
-    wanted, ordered = e.integer("wanted", False), e.moment("ordered", False)
+    wanted, ordered = e.integer("wanted"), e.moment("ordered")
     start, end = e.moment("start", False), e.moment("end")
     truth = (product.eq(history) & product.eq(wanted) & start.le(ordered)
              & ordered.le(otherwise(end, LAST_DAY)))

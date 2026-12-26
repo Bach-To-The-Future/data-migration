@@ -1,7 +1,7 @@
 """PROTOTYPE (issue #84): what the spikes share. Throwaway measurement code, not part of the tool.
 
 A case is one corpus procedure taken through the layers built so far: extraction, lowering and generation by the
-engine, then the engine's two reconciliation runners, with a hand conversion in place of the generated module (both
+engine, then the engine's two reconciliation runners, with hand-written code in place of the generated module (both
 procedures generate as manual work only) and the few things the engine cannot do yet worked around here, each listed in
 `WORKAROUNDS`.
 """
@@ -36,16 +36,17 @@ from migrt.targets.pyspark import descriptions, names as target_names  # noqa: E
 from migrt.targets.pyspark import reconciliation as target_reconciliation  # noqa: E402
 
 CLR_TYPES = ("geography", "geometry", "hierarchyid")
+# Ticket numbers stay in comments: these lines end up in every results file.
 WORKAROUNDS = (
-    "Both procedures generate as manual work only, so a hand conversion on migrt_spark stands in for generated code.",
+    "Both procedures generate as manual work only, so hand-written PySpark on migrt_spark stands in for generated code.",
     "Geography columns are left out of both sandboxes: the SQL Server runner cannot read them "
     "(Microsoft.SqlServer.Types is not in the toolbox).",
     "InvoiceCustomerOrders takes a memory-optimized table type, which the engine judges 'Not reconcilable locally'; "
     "the spike builds the type disk-based and passes it anyway.",
-    "Table descriptions carry keys and foreign keys, but no defaults, checks or triggers (issue #122).",
-    "Clock-derived columns are left out of the comparison (the clock window is issue #54).",
-    "The sandbox catalog cannot read an old version, so a rollback that restores a table fails (issue #298); the spikes "
-    "read it under the session catalog's name.",
+    "Table descriptions carry keys and foreign keys, but no defaults, checks or triggers.",                  # 122
+    "Clock-derived columns are left out of the comparison (the engine has no clock window yet).",             # 54
+    "The sandbox catalog cannot read an old version, so a rollback that restores a table fails; the spikes read it "
+    "under the session catalog's name.",                                                                     # 298
 )
 
 
@@ -77,7 +78,7 @@ class CaseDefinition:
     name: str
     database: str
     identity: str
-    module: str                              # the hand conversion in converted/
+    module: str                              # the hand-written module in hand_written/
     ignored: frozenset[str] = frozenset()    # clock-derived columns, by name
     table_parameter: str | None = None
 
@@ -134,7 +135,7 @@ class Case:
         return target_reconciliation.target_tables(kept, self.names)
 
     def _write_project(self) -> None:
-        """The hand conversion over the generated module, and descriptions of every table the runner holds."""
+        """The hand-written code over the generated module, and descriptions of every table the runner holds."""
         specs = []
         held = {self.names.table(t) for t in self.used}
         for identity in self.used:
@@ -150,9 +151,9 @@ class Case:
             specs.append(dataclasses.replace(spec, foreign_keys=tuple(
                 fk for fk in spec.foreign_keys if fk.references in held)))
         (self.out / descriptions.PATH).write_text(descriptions._render(specs, {}), encoding="utf-8")
-        converted = (HERE / "converted" / f"{self.definition.module}.py").read_text(encoding="utf-8")
-        self.generated_file.write_text(converted, encoding="utf-8", newline="\n")
-        self.converted_source = converted
+        source = (HERE / "hand_written" / f"{self.definition.module}.py").read_text(encoding="utf-8")
+        self.generated_file.write_text(source, encoding="utf-8", newline="\n")
+        self.module_source = source
 
     def close(self) -> None:
         engine.delete_engagement_data(self.engagement)
@@ -266,8 +267,8 @@ def stripped(observation: Observation, ignored: frozenset[str]) -> Observation:
 
 def differences(case: Case, expected: Observation, actual: Observation) -> list:
     expected, actual = stripped(expected, case.definition.ignored), stripped(actual, case.definition.ignored)
-    after = {k: v for k, v in expected.after_state.items() if k in actual.after_state}
-    expected = dataclasses.replace(expected, after_state=after)
+    missing = expected.after_state.keys() - actual.after_state.keys()
+    assert not missing, f"the target observed no state for {sorted(missing)}, so nothing would be compared there"
     return comparison.compare(expected, actual, same_type=target_reconciliation.same_type)
 
 

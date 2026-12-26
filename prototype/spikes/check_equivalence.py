@@ -1,4 +1,4 @@
-"""PROTOTYPE (issue #84): the spikes' own test. Each hand conversion must give what SQL Server gives on every visible
+"""PROTOTYPE (issue #84): the spikes' own test. Each hand-written module must give what SQL Server gives on every visible
 and hold-out seed, and its instrumented copy and traced run what the untraced ones give (the equivalence guard), with
 both sides taking the same number of checkpoints. A timing or a mutant kill means nothing otherwise.
 
@@ -12,10 +12,13 @@ import common
 import sides
 
 
+CHECKED: dict = {}
+
+
 def check(name: str) -> int:
     made = sides.open_sides(name)
     case, source, target = made.case, made.source, made.target
-    failures = 0
+    failures, seeds_run = 0, 0
     try:
         visible, holdout = common.seeds(case)
         for index, (seed, role) in enumerate([(s, "visible") for s in visible] + [(s, "holdout") for s in holdout]):
@@ -35,9 +38,12 @@ def check(name: str) -> int:
                 print("   ", str(difference.to_json())[:600])
             if actual.error:
                 print("    target error:", actual.error.text[:1500])
-            failures += bool(found or guard[0][1] or guard[1][1])
+            failures += bool(found or guard[0][1] or guard[1][1] or source_points != answer["checkpoints"])
+            seeds_run += 1
     finally:
         made.close()
+    CHECKED[name] = {"seeds": seeds_run, "failures": failures}
+    common.write("equivalence", {"cases": CHECKED})
     return failures
 
 
