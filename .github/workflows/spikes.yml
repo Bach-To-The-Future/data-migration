@@ -1,0 +1,70 @@
+# The early spikes' timings (issue #84, prototype/spikes/): started on demand, never part of a pull request's check.
+# Each job builds its own sandbox, so variants are compared only within a job. Each leaves its figures as an artifact.
+#
+# Start it from the Actions tab or with `gh workflow run spikes.yml --ref <branch>`. GitHub offers that only for a
+# workflow on the default branch, so pushing a branch named spike-run/** starts it too.
+name: Spikes
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["spike-run/**"]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: echo "tag=$(python3 tools/ci_paths.py image-tag)" >> "$GITHUB_OUTPUT"
+
+  spike:
+    name: ${{ matrix.name }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: equivalence, run: "python prototype/spikes/check_equivalence.py" }
+          - { name: run-time, run: "python prototype/spikes/spike_run_time.py" }
+          - { name: tracing, run: "python prototype/spikes/spike_tracing.py" }
+          - { name: mutation-1, run: "python prototype/spikes/spike_mutation.py", shard: "0/4" }
+          - { name: mutation-2, run: "python prototype/spikes/spike_mutation.py", shard: "1/4" }
+          - { name: mutation-3, run: "python prototype/spikes/spike_mutation.py", shard: "2/4" }
+          - { name: mutation-4, run: "python prototype/spikes/spike_mutation.py", shard: "3/4" }
+          - { name: validator, run: "python prototype/spikes/spike_validator.py" }
+          - { name: z3, run: "pip install -q z3-solver==4.15.4.0 && python prototype/spikes/spike_z3.py" }
+          - { name: host, run: "python prototype/spikes/spike_host.py" }
+    env:
+      TOOLBOX_IMAGE: ghcr.io/bach-to-the-future/data-migration-toolbox:${{ needs.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the sandbox
+        uses: ./.github/actions/sandbox
+
+      - name: Run the spike
+        env:
+          SPIKE: ${{ matrix.run }}
+          SPIKE_SHARD: ${{ matrix.shard }}
+        run: >
+          docker compose -f sandbox/docker-compose.yml --profile tools run --no-deps --rm -T
+          -e SPIKE_SHARD -e GITHUB_RUN_ID -e RUNNER_NAME tools sh -c "$SPIKE"
+
+      - name: Upload the figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.name }}
+          path: spike-results/
+          if-no-files-found: ignore
+          overwrite: true
