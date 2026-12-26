@@ -45,6 +45,7 @@ def main() -> None:
                 result["inputs"].append({
                     "index": index, "repeat": repeat, "seconds": time.perf_counter() - started,
                     "source_seconds": source_seconds, "target": answer["timings"],
+                    "within": answer["within"], "jobs": answer["jobs"],
                     "error": expected.error.number if expected.error else None, "differences": len(found)})
 
         # Reloading every table, as built, against reloading only what the last run wrote. Alternating, same input.

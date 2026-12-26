@@ -237,6 +237,9 @@ def run_time(data: dict, mutants: dict, per_size: dict) -> str:
     target_phase = {p: median(i["target"][p] for i in data["inputs"])
                     for p in ("load", "session_open", "call", "session_close", "observe")}
 
+    broken_down = [i for i in data["inputs"] if "within" in i]
+    within = {k: median(i["within"].get(k, 0.0) for i in broken_down) for k in ("writes", "state_table")} \
+        if broken_down else {}
     setup = sum(phases[p] for p in ("extract_lower_generate_write", "source_setup", "target_setup"))
     absent = [rows for rows in VALIDATOR_SIZES if rows not in per_size]
     validator_input = sum(share * per_size.get(rows, max(per_size.values())) for rows, share in VALIDATOR_SIZES.items())
@@ -261,6 +264,9 @@ def run_time(data: dict, mutants: dict, per_size: dict) -> str:
         f"Per input, both sides, untraced: {spread(inputs)}; {differing} of {len(inputs)} differed. Generated side: "
         + ", ".join(f"{k} {v:.1f} s" for k, v in target_phase.items()) + ".",
         f"Per input, both sides, untraced and traced: {full:.1f} s against {untraced:.1f} s untraced.",
+        *([f"Of the call's {target_phase['call']:.0f} s: {within['writes']:.0f} s in the support library's write "
+           f"statements and {within['state_table']:.0f} s in its state table (which the first figure may contain); "
+           f"{median(i['jobs'] for i in broken_down):.0f} Spark jobs."] if within else []),
         "Seconds a checkpoint: " + ", ".join(f"{k} {median(v):.2f}" for k, v in checkpoint.items()) + ".",
         "Reload " + ", ".join(f"{k}: {spread(v)}" for k, v in reload.items()) + ".",
         f"One expression check, both sides: {expression:.2f} s.", "",
