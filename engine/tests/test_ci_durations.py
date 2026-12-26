@@ -506,3 +506,20 @@ def test_6_build_and_check_still_needs_the_same_jobs_and_decides_with_the_aggreg
     assert bare(scalar(header, "if") or "") in ("always()", "${{always()}}"), header
     results = [step for step in job_steps(job) if "python3 tools/ci_aggregate.py" in flat(scalar(step, "run") or "")]
     assert len(results) == 1, job
+
+
+# --- the jobs' time limits ------------------------------------------------------------------------------------------
+
+def job_limits(name: str) -> list[str]:
+    """The job's own `timeout-minutes` values (a step's limit is indented further, and is not the job's)."""
+    return re.findall(r"^    timeout-minutes:[ \t]*(\S+)[ \t]*(?:#.*)?$", job_header(workflow_jobs()[name]), flags=re.M)
+
+
+def test_1_a_shard_job_may_run_for_180_minutes():
+    assert job_limits("slow-tests") == ["180"]
+
+
+@pytest.mark.parametrize("job, minutes", [
+    ("plan", "10"), ("toolbox-image", "60"), ("checks", "120"), ("durations", "10"), ("build-and-check", "10")])
+def test_2_every_other_job_keeps_its_limit(job, minutes):
+    assert job_limits(job) == [minutes]
