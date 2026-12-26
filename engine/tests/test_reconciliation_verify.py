@@ -325,3 +325,16 @@ def test_an_environment_with_a_version_unknown_is_never_called_identical():
     found = verdict.compare_rerun(record, again_with(failed, environment=record.environment))
     assert found.outcome_changed and not found.identical_environment and found.unknown == ("sql_server_image",)
     assert "not known" in found.statement
+
+
+def test_a_run_for_information_that_opened_nothing_is_not_said_to_have_run():
+    def unbuilt():
+        raise layers.NotBuilt("This is not built.", ("#999",))
+
+    made = subject(procedure=True, dependencies={"Db.s.uspCallee": "Not reconciled"},
+                   layers_passed=frozenset({"Db.s.uspCallee"}))
+    v = layers.verify(made, open_source=never_opened, open_target=unbuilt, same_type=same_type,
+                      seeds=layers.seeds_for("nothing"), catalogue_versions=VERSIONS)
+    assert v.outcome == "Blocked by a dependency" and v.ran_on == {}, v.to_json()
+    assert "was run" not in v.reason and "This is not built." in v.reason, v.reason
+    assert "information only" in v.reason and "counts for nothing" in v.reason, v.reason
