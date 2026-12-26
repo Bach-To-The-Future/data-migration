@@ -27,7 +27,7 @@ sys.path[:0] = [str(ROOT / "engine" / "src"), str(HERE)]
 from migrt import engine  # noqa: E402
 from migrt.core import control_db  # noqa: E402
 from migrt.core.testing import comparison, generator  # noqa: E402
-from migrt.core.testing.inputs import CatalogSlice, TableRows, TestInput, empty_input  # noqa: E402,F401
+from migrt.core.testing.inputs import CatalogSlice, TableRows, TestInput  # noqa: E402
 from migrt.core.testing.layers import seeds_for  # noqa: E402
 from migrt.core.testing.observation import Observation, ResultSet  # noqa: E402
 from migrt.sources.sqlserver import reconciliation as source_reconciliation  # noqa: E402

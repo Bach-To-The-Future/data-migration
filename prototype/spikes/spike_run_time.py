@@ -7,6 +7,7 @@ import time
 
 import common
 import sides
+from migrt.core.testing.inputs import empty_input
 
 REPEATS = 3
 
@@ -25,7 +26,7 @@ def main() -> None:
             with timings.of("generate_input"):
                 made_inputs.append(common.inputs(case, source, seed, index, role))
 
-        empty = common.empty_input(source.tables)
+        empty = empty_input(source.tables)
         empty.arguments.update({case.definition.table_parameter: "", "@PackedByPersonID": "1",
                                 "@InvoicedByPersonID": "1"})
         with timings.of("static_check"):
