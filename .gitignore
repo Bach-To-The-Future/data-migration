@@ -5,3 +5,4 @@ corpus/public/export/
 corpus/public/.diagnostics/
 __pycache__/
 .snapshots/
+spike-results/
