@@ -211,10 +211,10 @@ def _named(snapshot: Snapshot, identity: str) -> list[str]:
     return [r["resolved"] for r in _references(snapshot.get(identity)) if r.get("resolved")]
 
 
-def _own_use(snapshot: Snapshot, identity: str) -> tuple[frozenset[str], set[str]]:
-    """The members of `identity`'s cycle (itself alone outside one), and the tables they read or write themselves, also
-    through views, enabled triggers and foreign-key actions. What a procedure or function outside the cycle uses is its
-    own."""
+def _own_use(snapshot: Snapshot, identity: str) -> tuple[frozenset[str], set[str], set[str]]:
+    """The members of `identity`'s cycle (itself alone outside one), the tables they read or write themselves, also
+    through views, enabled triggers and foreign-key actions, and those of them they write. What a procedure or function
+    outside the cycle uses is its own."""
     reader = CatalogReader(snapshot, names.resolve)
 
     def runs(current: str) -> frozenset[str]:
