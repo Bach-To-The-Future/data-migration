@@ -372,10 +372,12 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
-    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those that call
-    no procedure and write only tables the delivered project can describe: the others are "Not reconciled".
+    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those that,
+    with what they call, write only tables the delivered project can describe: the others are "Not reconciled".
     Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
-    reconcilable locally", and one that runs something without a "Reconciled" verdict is "Blocked by a dependency".
+    reconcilable locally", and one that runs something without a "Reconciled" verdict is "Blocked by a dependency". Where
+    every verdict of what blocks it passes every built layer, it is run too, and the verdict records the result as
+    `information`, which counts for nothing.
 
     `dependencies` are the verdicts already reached for what the artefact runs. One counts only if it is of that artefact,
     on the same snapshot and under the current fingerprint. The members of the artefact's call cycle are not waited
@@ -385,11 +387,14 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     snapshot = control_db.load_snapshot(dsn, snapshot.id)   # reconcile what was stored
     versions = _differences().versions()
     told: dict[str, str | None] = {}
+    passes: dict[str, bool] = {}
     for found in dependencies:
         if found.snapshot == snapshot.id and verdict_definition.is_valid(found, versions):
             if told.get(found.artefact, verdict_definition.RECONCILED) == verdict_definition.RECONCILED:
                 told[found.artefact] = found.outcome        # of several, one that is not "Reconciled" stands
-    return _reconcile_snapshot(engagement, dsn, snapshot, artefact, pathlib.Path(out_dir), sandbox, None, told)
+            passes[found.artefact] = passes.get(found.artefact, True) and verdict_definition.passes_built_layers(found)
+    return _reconcile_snapshot(engagement, dsn, snapshot, artefact, pathlib.Path(out_dir), sandbox, None, told,
+                               frozenset(d for d, passed in passes.items() if passed))
 
 
 def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.Path, sandbox: Sandbox) -> ReconcileResult:
@@ -411,7 +416,8 @@ def rerun(engagement: Engagement, verdict_path: pathlib.Path, out_dir: pathlib.P
     dsn = _control(engagement)
     snapshot = control_db.load_snapshot(dsn, record.snapshot)
     again = _reconcile_snapshot(engagement, dsn, snapshot, record.artefact, pathlib.Path(out_dir), sandbox,
-                                layers.Seeds.recorded(record), record.dependencies)
+                                layers.Seeds.recorded(record), record.dependencies,
+                                frozenset(record.dependencies if record.information is not None else ()))
     ran_in = again.verdict.environment or current                 # what the re-run ran in, where a runner opened
     report = verdict_definition.compare_rerun(record, again.verdict, ran_in)   # raises RerunDefect, loudly
     again.verdict_path.with_suffix(".rerun.json").write_text(json.dumps(report.to_json(), indent=2, sort_keys=True) + "\n",
@@ -424,10 +430,11 @@ def _address(sandbox: Sandbox) -> shapes.SandboxAddress:
 
 
 def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, artefact: str, out_dir: pathlib.Path,
-                        sandbox: Sandbox, seeds: layers.Seeds | None, told: dict[str, str | None]) -> ReconcileResult:
+                        sandbox: Sandbox, seeds: layers.Seeds | None, told: dict[str, str | None],
+                        layers_passed: frozenset[str]) -> ReconcileResult:
     """Generate one artefact's delivered project from a stored snapshot and run the testing module's layers on it, with
     the given seeds, or with the ones drawn for this snapshot and artefact. `told` holds the outcomes known of what it
-    runs."""
+    runs, and `layers_passed` those of it whose verdicts pass every built layer."""
     differences = _differences()
     parts = {identity: value[:3] for identity, value in _name_parts(snapshot).items()}
     adjusted = target_names.Names(control_db.name_adjustments(dsn), parts)
@@ -441,8 +448,10 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     if built.ir.artefact_type not in ("view", "procedure"):
         raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
     procedure = built.ir.artefact_type == "procedure"
-    described = _descriptions(snapshot, [built.ir], adjusted)
     reader = CatalogReader(snapshot, names.resolve)
+    # The artefact and every procedure it calls, directly or further down: what running it writes and handles.
+    call_tree = [built.ir, *(lowering.lower_source(reader, m) for m in used_modules if reader.kind_of(m) == "procedure")]
+    described = _descriptions(snapshot, call_tree, adjusted)
 
     @functools.cache
     def dependencies_of(current: str) -> Sequence[str]:
@@ -462,11 +471,12 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     subject = layers.Subject(identity, snapshot.id, built.layer1.passed, tuple(built.layer1.failures),
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
-                             carries_on=source_errors.carries_on(built.ir) if procedure else frozenset(),
-                             unchecked=_unchecked_of_writes(built.ir) if procedure else (),
+                             carries_on=source_errors.carries_on(*call_tree) if procedure else frozenset(),
+                             unchecked=_unchecked_of_writes(call_tree) if procedure else (),
                              cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
                                          or source_reconciliation.unrecreatable_use(snapshot, identity)),
-                             dependencies=waits_on, waiting=_without_verdicts(reader, waits_on), parameters=parameters)
+                             dependencies=waits_on, waiting=_without_verdicts(reader, waits_on), parameters=parameters,
+                             layers_passed=layers_passed)
     # The project holds what the artefact reads and calls where it is run. One that is not is written without them:
     # what it waits for may not generate at all.
     others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
@@ -483,9 +493,6 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
         used = source_reconciliation.tables_used(snapshot, identity)        # or what a write's checks read
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     try:
-        if procedure and any(n.kind == "call_procedure" for n in built.ir.nodes()):
-            raise NotBuilt("Reconciliation of a procedure that calls a procedure is not built yet.",
-                           source_reconciliation.WIDER_RECONCILIATION)
         target_reconciliation.check_parameters(parameters)
         if procedure and described.not_reproduced:
             raise NotBuilt("Neither sandbox reproduces what the source does with a table this procedure's writes need: "
@@ -545,9 +552,9 @@ def _descriptions(snapshot: Snapshot, artefacts: list[Artefact], adjusted: targe
                                                            source_reconciliation.columns_not_described))
 
 
-def _unchecked_of_writes(artefact: Artefact) -> tuple[dict, ...]:
-    """What no layer checks yet about a procedure that writes a table."""
-    if not writes.writes(artefact):
+def _unchecked_of_writes(artefacts: list[Artefact]) -> tuple[dict, ...]:
+    """What no layer checks yet about a procedure that writes a table, itself or through what it calls."""
+    if not any(writes.writes(artefact) for artefact in artefacts):
         return ()
     return ({"text": "No input is generated to make a write break a constraint, so the errors the original raises for one "
                      "are reached only by chance.", "waits_for": list(layers.GENERATOR_WAITS_FOR)},

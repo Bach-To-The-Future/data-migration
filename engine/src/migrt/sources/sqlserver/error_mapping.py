@@ -50,10 +50,11 @@ def statement_numbers() -> set[int]:
             if isinstance(part["number"], int) and part.get("ends", entry.get("ends")) == "statement"}
 
 
-def carries_on(artefact: Artefact) -> frozenset[int]:
-    """The errors after which a procedure carries on where its conversion stops (ADR 0004): none where it handles errors,
-    else those that end only their statement, and its own RAISERROR's."""
-    nodes = list(artefact.nodes())
+def carries_on(*artefacts: Artefact) -> frozenset[int]:
+    """The errors after which a procedure carries on where its conversion stops (ADR 0004), given it and every procedure it
+    calls, directly or further down: none where any of them handles errors, else those that end only their statement, and
+    their own RAISERROR's."""
+    nodes = [node for artefact in artefacts for node in artefact.nodes()]
     if any(n.kind in ("try_catch", "last_statement_error")
            or (n.kind == "set_abort_on_error" and n.attrs["value"]) for n in nodes):
         return frozenset()
