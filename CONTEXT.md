@@ -246,6 +246,10 @@ _Avoid_: Traced original, debug build
 A copy of generated code with one small fault planted, which the tests must catch. One that is never caught is a survivor.
 _Avoid_: Fault injection (which suggests runtime faults)
 
+**Work budget**:
+The fixed, versioned amount of testing one verification may do, counted in runs rather than time, so the same inputs always get the same verdict. Only the mutant sample and the number of the final validator's inputs shrink to fit it. A clock limit is only a safety stop, and what it stops is an incomplete test.
+_Avoid_: Time budget (for the amount tested), timeout
+
 **Verdict**:
 The testing module's judgement of one artefact: a result for each layer of checks and one overall outcome, with the evidence behind it. No LLM takes part in it and nobody can change it.
 _Avoid_: Test result, status (which is what the conversion report shows a reader)
