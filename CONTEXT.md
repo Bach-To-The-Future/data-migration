@@ -311,6 +311,10 @@ _Avoid_: Dry run, quick run
 **Sandbox**:
 A disposable instance of a source and a target that the tool controls fully. Reconciliation runs on it with synthetic data, and procedure result shapes are described on it.
 
+**Sandbox fault**:
+A failure of the sandbox itself, not of the original or the generated code, that survives its limited retries. The artefact's verdict is "Not tested: sandbox fault": it is not converted, is not sent to repair, and is tested again on the next run.
+_Avoid_: Infrastructure error, flaky test, failed conversion
+
 **Result shape**:
 The columns of a procedure's first result set, or of a view or function. A procedure's is described in the sandbox, or taken from the client administrator's export, because the extractor's login never holds `EXECUTE`. One that SQL Server cannot describe is recorded as "could not be described", with the reason.
 

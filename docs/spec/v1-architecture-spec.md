@@ -224,6 +224,7 @@ In v1 the **operator** is a delivery engineer. Hosting, sign-in, licensing and b
    | Repair: size of one tool result | 4,000 tokens; code cuts a longer one and the result says so | [#76](https://github.com/Bach-To-The-Future/data-migration/issues/76) | [#65](https://github.com/Bach-To-The-Future/data-migration/issues/65) |
    | Repair: hold-out disclosure rounds per artefact | 2, then manual work | [#76](https://github.com/Bach-To-The-Future/data-migration/issues/76) | [#65](https://github.com/Bach-To-The-Future/data-migration/issues/65) |
    | Applicable lessons in one call | 5 | [#76](https://github.com/Bach-To-The-Future/data-migration/issues/76) | [#69](https://github.com/Bach-To-The-Future/data-migration/issues/69) |
+   | Sandbox: attempts at what fails with a sandbox fault | 3: the first, and up to 2 retries, each rebuilding what failed from scratch | [#294](https://github.com/Bach-To-The-Future/data-migration/issues/294) | [#294](https://github.com/Bach-To-The-Future/data-migration/issues/294) |
    | Budget per artefact | not capped separately until set; bounded by the limits above at the top tier | [#76](https://github.com/Bach-To-The-Future/data-migration/issues/76) | [#67](https://github.com/Bach-To-The-Future/data-migration/issues/67) |
 
    Every patch that code does not reject is checked, so the visible-check limit is never below the patch limit. A running repair run checks the cost ceiling between its attempts ([section 8](#8-ai-steps)). Repair's no-progress stop is a rule, not a number ([section 9](#9-repair)). The agentic orchestrator's limits are set when it returns ([section 11](#11-the-orchestrator-interface)).
@@ -815,7 +816,7 @@ Decided in: [What makes an agent loop checkpointed and replayable?][t5], [What o
 - **A model's decision cannot be regenerated, only recorded and read back.** Identical inputs may produce different outputs, and the models used reject sampling parameters. So replay comes from the run catalog, never from asking again: an agentic run is resumable and replayable, but a fresh run is not reproducible.
 - **The run catalog records,** per artefact, append-only and in order: content hashes of every input a step read; the model sent and the model that answered; the prompt version; each model response exactly as returned, including tool calls; each tool call's input and result; the run plan; every orchestrator action, as intent before it runs and with its result after; the representation documents; hashes of produced files; transaction start versions; scratch tables to clean up.
 - **Idempotent steps.** Results are stored by a hash of their inputs. A crash between doing the work and recording it re-runs the step and gets the same stored result: execution is at least once, the effect exactly once.
-- **Resuming** an interrupted run replays its recorded decisions, including the agent's model responses, up to the interruption, then continues live.
+- **Resuming** an interrupted run replays its recorded decisions, including the agent's model responses, up to the interruption, then continues live. The exception is a "Not tested: sandbox fault" verdict: it is recorded but never replayed or kept as the result of its inputs, so the artefact is tested again.
 - **Caching.** Every cache key includes the representation format version, the catalog facts read, the context builder version, the prompt and model versions, the candidate variant, tier and attempt, the library version and the test definition's fingerprint, as the relevant step requires. On a warm re-run the plain pipeline's decisions are deterministic; the agent's calls hit the cache only when their whole context matches, so an agent's steps cache poorly across runs.
 - **The shared benchmark cache never holds an orchestrator's calls.** It holds the baseline's step results ([Build Commitments](#build-commitments)); an orchestrator's own calls always run live in a benchmark and count in its cost. In a normal run they are cached like any other call.
 - **Prompt caching** at the provider is a discount on a repeated prefix, not a result cache. The result cache is the tool's own, in the engagement's control database.
@@ -922,6 +923,7 @@ A table of business areas is added when a run spans several. At scale, each grou
 | Blocked by a testing-module defect | Not run | Blocked by a testing-module defect |
 | Not reconcilable locally | Not run | Not reconcilable locally: (reason) |
 | Not reconcilable: incomplete observation | Not run | Not reconcilable: incomplete observation |
+| Not tested: sandbox fault | Not run | Not tested: sandbox fault |
 | Not testable: contains manual work | Not run | Contains manual work |
 | (recognised artefact type) | Not run | Recognised, not converted |
 | Not reconciled (preview run) | Not run | Not reconciled |
@@ -933,7 +935,7 @@ A table of business areas is added when a run spans several. At scale, each grou
 | Status | Sign-off group |
 |---|---|
 | Converted | Converted and checked |
-| Failed, Failed final validation, Weakly tested, Blocked by a testing-module defect, Not validated, Not reconcilable: incomplete observation, Awaiting final validation | Not converted yet (our work) |
+| Failed, Failed final validation, Weakly tested, Blocked by a testing-module defect, Not validated, Not reconcilable: incomplete observation, Not tested: sandbox fault, Awaiting final validation | Not converted yet (our work) |
 | Blocked by (callee) | Waiting on another item |
 | Contains manual work; Not reconcilable locally | By what stands in the way (below) |
 | Recognised, not converted | Manual work |
@@ -1133,9 +1135,12 @@ Neither runner compares anything.
 | Not testable: contains manual work | Lists the manual items. Code checks still run on what was generated; there is no partial reconciliation |
 | Not reconcilable locally | It cannot run in the sandbox, with the reason, and no remote tier ran it |
 | Not reconcilable: incomplete observation | A fallback client lost results after an error on a deciding input |
+| Not tested: sandbox fault | A sandbox fault survived its retries, so nothing is known about the artefact. Neither a failure nor a limit: not converted, never sent to repair, never a repair attempt, and tested again on the next run (owner's decision, 26 December 2026) |
 | Not reconciled | A preview run: reconciliation was off |
 
 Flags beside a verdict: pre-existing issue; relies on an accepted dependency; relies on the single-writer assumption.
+
+**Sandbox faults** (owner's decision, 26 December 2026). A sandbox fault is a failure of the sandbox itself, never of the original or the generated code: creating or loading what a verification needs, describing a result shape, or a server, process or connection that fails or stops answering. It covers every such failure, not only one kind of object. The sandbox retries what failed a limited number of times ([the limits table](#2-architecture-engine-components-and-autonomy-levels)), rebuilding it from scratch, and the report lists each retry, also when a later attempt succeeded. An error raised by the original or by the generated code is never classed as a sandbox fault, however often it recurs, and what the sandbox refuses for what an object is stays "Not reconcilable locally". A verdict of "Not tested: sandbox fault" is never reused: the next run tests the artefact again, and it never stands over another verdict of that artefact. The same fault in final validation leaves a "Reconciled" artefact "Not validated: sandbox fault". Not built yet: [issue #294](https://github.com/Bach-To-The-Future/data-migration/issues/294).
 
 **"Converted"** means a verdict of "Reconciled" and a final validation result of "passed", whether reconciliation was on or not; in a preview run nothing is converted ([ADR 0012][adr12], [ADR 0013][adr13]).
 
