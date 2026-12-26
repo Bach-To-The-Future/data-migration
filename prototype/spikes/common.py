@@ -44,6 +44,8 @@ WORKAROUNDS = (
     "the spike builds the type disk-based and passes it anyway.",
     "Table descriptions carry keys and foreign keys, but no defaults, checks or triggers (issue #122).",
     "Clock-derived columns are left out of the comparison (the clock window is issue #54).",
+    "The sandbox catalog cannot read an old version, so a rollback that restores a table fails (issue #298); the spikes "
+    "read it under the session catalog's name.",
 )
 
 

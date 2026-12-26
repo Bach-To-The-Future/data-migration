@@ -121,6 +121,8 @@ def mutation(shards: list[dict]) -> tuple[str, dict]:
     per_input = statistics.fmean(m["seconds"] / m["inputs_run"] for m in mutants if m["inputs_run"])
     lines.append(f"Kills on the first input: {sum(m['killed_by'] == 0 for m in killed)}/{len(killed)}. "
                  f"Seconds per mutant per input: {per_input:.1f}.")
+    broken = [m for m in mutants if str(m["how"]).startswith("runner failed")]
+    lines.append(f"Kills that were the runner failing rather than a difference: {len(broken)}.")
     return "\n".join(lines), {"sample_minutes": mean * sample / 60, "sample": sample,
                               "survival": len(survivors) / len(mutants), "per_input": per_input}
 

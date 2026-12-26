@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import re
 import sys
 import time
 import traceback
@@ -14,11 +15,27 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 import migrt_spark
+from migrt_spark import deltaops
 from migrt.targets.pyspark import runner_process as base
 from migrt_spark.procedures import ProcedureResult
 
 MARK = base.MARK
 TOOL = sys.monitoring.DEBUGGER_ID
+
+
+def session_name(table: str) -> str:
+    """A three-part name as the session catalog holds it (ThreePartNames' encoding), which can read an old version."""
+    def encoded(part: str) -> str:
+        lower = part.lower()
+        return lower if re.fullmatch("[a-z0-9_]+", lower) and not lower.startswith("_x") else "_x" + lower.encode().hex()
+
+    catalog, schema, name = (encoded(p.strip("`")) for p in table.split("."))
+    return f"`spark_catalog`.`uc_{len(catalog)}_{catalog}_{schema}`.`{name}`"
+
+
+# Issue #298: a rollback reads the old version by the three-part name, which the sandbox's catalog cannot do.
+_missing_files = deltaops.missing_files
+deltaops.missing_files = lambda spark, table, version: _missing_files(spark, session_name(table), version)
 
 
 class Verification(base.Verification):
