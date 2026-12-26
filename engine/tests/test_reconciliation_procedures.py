@@ -207,15 +207,16 @@ def test_c1_a_procedure_with_a_parameter_passes_the_layers_that_are_built(databa
     assert v.outcome == "Not reconciled"
 
 
-def test_c8_a_caller_of_a_reconciled_procedure_says_what_it_waits_for(database, engagement, own, tmp_path):
-    """Blocked until what it calls is "Reconciled"; then calling a procedure is what is not built yet."""
+def test_c1_a_caller_of_a_reconciled_procedure_is_run_and_compared(database, engagement, own, tmp_path):
+    """Blocked until what it calls is "Reconciled"; then it runs as any procedure does."""
     from migrt import engine
 
     told = dataclasses.replace(own.verdict, outcome="Reconciled")
     v = engine.reconcile(engagement, helpers.source(), helpers.name("uspCaller"), tmp_path / "out", helpers.sandbox(),
                          dependencies=(told,)).verdict
     assert v.outcome == "Not reconciled", v.to_json()
-    assert [n for n in v.notes if n.get("waits_for") == ["#52"]], v.notes
+    assert statuses(v) == PASSING, v.to_json()
+    assert not [n for n in v.notes if n.get("waits_for") == ["#52"]], v.notes
     assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
 
 

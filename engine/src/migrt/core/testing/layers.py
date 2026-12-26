@@ -1,7 +1,9 @@
 """The order of layers (spec "The testing module"): cheapest first, stopping at the first failure.
 
 Before them, an artefact without manual work that cannot run in the sandbox, or that runs something not "Reconciled",
-gets that outcome, and no runner is opened.
+gets that outcome, and no runner is opened. The exception: where every dependency that blocks has passed every built
+layer, the artefact is run for information, which the "Blocked by a dependency" verdict records and which counts for
+nothing.
 
 1. Code checks: the target's, already run on the generated file; the verdict records their result.
 2. Static check: the generated code runs on empty tables built from the catalog; an error there, unless the original
@@ -109,6 +111,7 @@ class Subject:
     dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
     waiting: tuple[dict, ...] = ()                   # what is not built for those to have a verdict, said where it blocks
     parameters: tuple[ParameterSpec, ...] = ()       # a procedure's, in the order declared
+    layers_passed: frozenset[str] = frozenset()      # the dependencies whose verdicts pass every built layer
 
     @property
     def blocking(self) -> list[str]:
@@ -119,7 +122,10 @@ class Subject:
 
     @property
     def will_run(self) -> bool:
-        return self.layer1_passed and not self.manual_items and self.cannot_run is None and not self.blocking
+        """Whether anything runs: nothing blocks, or all that blocks passed every built layer (for information)."""
+        blocked = {d for d, outcome in self.dependencies.items() if outcome != verdict.RECONCILED}
+        return (self.layer1_passed and not self.manual_items and self.cannot_run is None
+                and blocked <= self.layers_passed)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -183,8 +189,17 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
         return build(verdict.FAILED, "Layer 1, the code checks, failed.", failed_checks)
     if not subject.manual_items and (blocking := subject.blocking):
         notes.extend(subject.waiting)
-        return build(verdict.BLOCKED_BY_DEPENDENCY, "What it runs has not all reached \"Reconciled\": "
-                                                    + "; ".join(blocking) + ".")
+        reason = "What it runs has not all reached \"Reconciled\": " + "; ".join(blocking) + "."
+        if not subject.will_run:
+            return build(verdict.BLOCKED_BY_DEPENDENCY, reason)
+        run = verify(dataclasses.replace(subject, dependencies={}), open_source=open_source, open_target=open_target,
+                     same_type=same_type, seeds=seeds, catalogue_versions=catalogue_versions)
+        blocked = build(verdict.BLOCKED_BY_DEPENDENCY,
+                        f"{reason} It was run for information only, which counts for nothing. {run.reason}")
+        information = {"outcome": run.outcome, "reason": run.reason,
+                       "layers": [layer.to_json() for layer in run.layers], "notes": list(run.notes),
+                       "evidence": run.evidence, "inputs": list(run.inputs)}
+        return dataclasses.replace(blocked, information=information, ran_on=run.ran_on, environment=run.environment)
     if subject.manual_items:
         return build(verdict.NOT_TESTABLE, "The generated code holds manual work, so it cannot be reconciled: there is "
                                            "no partial reconciliation.")

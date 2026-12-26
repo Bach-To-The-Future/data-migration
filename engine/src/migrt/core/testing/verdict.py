@@ -69,6 +69,9 @@ class Verdict:
     environment: dict = dataclasses.field(default_factory=dict)
     # What it was told about what the artefact runs: identity -> the supplied outcome that counted, else None.
     dependencies: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    # A run of an artefact that stays "Blocked by a dependency", which counts for nothing: "outcome", "reason", "layers",
+    # "notes", "evidence" and "inputs". None where it was not run so.
+    information: dict | None = None
 
     def to_json(self) -> str:
         return json.dumps({"artefact": self.artefact, "snapshot": self.snapshot, "outcome": self.outcome,
@@ -78,7 +81,7 @@ class Verdict:
                            "seeds": {k: list(v) for k, v in self.seeds.items()}, "ran_on": self.ran_on,
                            "evidence": self.evidence, "notes": list(self.notes),
                            "manual_items": list(self.manual_items), "environment": self.environment,
-                           "dependencies": self.dependencies},
+                           "dependencies": self.dependencies, "information": self.information},
                           sort_keys=True, ensure_ascii=False, indent=2)
 
     @staticmethod
@@ -88,11 +91,23 @@ class Verdict:
                        tuple(Layer.from_json(layer) for layer in data["layers"]), data["fingerprint"], data["definition"],
                        {role: tuple(values) for role, values in data["seeds"].items()}, data["ran_on"], data["evidence"],
                        tuple(data["notes"]), tuple(data["manual_items"]), tuple(data["inputs"]),
-                       data.get("environment", {}), data.get("dependencies", {}))
+                       data.get("environment", {}), data.get("dependencies", {}),
+                       data.get("information"))
 
 
-# The rules that decide an outcome before anything runs: manual work, what cannot run locally, what is waited for.
-DECIDED_BEFORE_RUNNING = 1
+def passes_built_layers(found: Verdict) -> bool:
+    """Whether nothing built speaks against the artefact: it is "Reconciled", or every layer in the verdict, or in the run
+    for information of a blocked one, is passed or not built, with nothing else keeping it from "Reconciled"."""
+    outcome, statuses = found.outcome, [layer.status for layer in found.layers]
+    if outcome == BLOCKED_BY_DEPENDENCY and found.information:
+        outcome, statuses = found.information["outcome"], [layer["status"] for layer in found.information["layers"]]
+    return found.outcome == RECONCILED or (outcome == NOT_RECONCILED
+                                           and all(status in (PASSED, NOT_BUILT) for status in statuses))
+
+
+# The rules that decide an outcome before anything runs: manual work, what cannot run locally, what is waited for, and what is
+# run for information all the same.
+DECIDED_BEFORE_RUNNING = 2
 
 
 def definition(catalogue_versions: dict) -> dict:
@@ -169,7 +184,7 @@ def environment_differences(recorded: dict, current: dict) -> tuple[tuple[dict, 
 
 
 def _result(found: Verdict) -> tuple:
-    return found.outcome, found.layers, found.inputs, found.evidence
+    return found.outcome, found.layers, found.inputs, found.evidence, found.information
 
 
 def compare_rerun(record: Verdict, again: Verdict, environment: dict | None = None) -> Rerun:

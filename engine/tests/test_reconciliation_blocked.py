@@ -262,6 +262,15 @@ def assert_blocked(v, told):
             assert (outcome or "no verdict") in v.reason, v.reason
     assert "#" not in v.reason and not any("#" in n["text"] for n in v.notes)
     nothing_ran(v)
+    assert v.information is None, v.to_json()
+
+
+def assert_blocked_and_run(v, told):
+    """Blocked, with the run kept as information only."""
+    assert v.outcome == BLOCKED and v.dependencies == told, v.to_json()
+    assert v.information is not None and v.information["outcome"] == "Not reconciled", v.to_json()
+    assert v.inputs == () and v.evidence is None, v.to_json()
+    assert not [layer for layer in v.layers if layer.number > 1 and layer.status != "not run"], v.to_json()
 
 
 # ---------------------------------------------------------------- 1: what is run blocks
@@ -296,8 +305,10 @@ def test_c1_with_a_reconciled_verdict_for_every_dependency_it_goes_on_as_before(
     assert v.dependencies == {shop(n): RECONCILED for n in runs}, v.to_json()
     if artefact == "vTop":          # reading a view and calling a function are not manual work
         assert v.outcome == "Not reconciled" and not v.manual_items, v.to_json()
-    if artefact == "uspTop":        # as before: a procedure that calls a procedure waits for wider reconciliation
-        assert v.outcome == "Not reconciled" and any(n.get("waits_for") == ["#52"] for n in v.notes), v.to_json()
+    if artefact == "uspTop":        # a procedure that calls procedures is run as any other
+        assert v.outcome == "Not reconciled" and not any(n.get("waits_for") == ["#52"] for n in v.notes), v.to_json()
+        assert [layer.status for layer in v.layers] == ["passed", "passed", "not built", "passed", "passed",
+                                                        "not built"], v.to_json()
 
 
 @pytest.mark.parametrize("changes, counted", [
@@ -311,7 +322,11 @@ def test_c1_with_a_reconciled_verdict_for_every_dependency_it_goes_on_as_before(
 def test_c1_only_a_reconciled_verdict_of_that_artefact_snapshot_and_definition_unblocks(shop_run, changes, counted):
     mid, leaf = reconciled(shop_run, "uspMid", "uspLeaf2")
     v = shop_run("uspTop", (leaf, dataclasses.replace(mid, **changes))).verdict
-    assert_blocked(v, {shop("uspMid"): counted, shop("uspLeaf2"): RECONCILED})
+    told = {shop("uspMid"): counted, shop("uspLeaf2"): RECONCILED}
+    if changes == {"outcome": "Not reconciled"}:       # its layers passed, so the caller is run for information
+        assert_blocked_and_run(v, told)
+    else:
+        assert_blocked(v, told)
 
 
 def test_c1_a_dependencys_own_real_verdict_is_named_by_its_outcome(shop_run):
@@ -319,7 +334,7 @@ def test_c1_a_dependencys_own_real_verdict_is_named_by_its_outcome(shop_run):
     real = shop_run("uspLeaf").verdict
     assert real.outcome == "Not reconciled" and real.dependencies == {}
     v = shop_run("uspMid", (real,)).verdict
-    assert_blocked(v, {shop("uspLeaf"): "Not reconciled"})
+    assert_blocked_and_run(v, {shop("uspLeaf"): "Not reconciled"})
     assert shop_run("uspMid", (verdict_for(real, real.artefact),)).verdict.outcome != BLOCKED
 
 
@@ -535,4 +550,4 @@ def test_a_blocked_verdict_says_what_is_not_built_for_what_it_waits_for(shop_run
 
 
 def test_the_test_definition_records_the_rules_that_decide_before_anything_runs(shop_run):
-    assert shop_run("uspLeaf").verdict.definition["decided_before_running"] == 1
+    assert shop_run("uspLeaf").verdict.definition["decided_before_running"] == 2
