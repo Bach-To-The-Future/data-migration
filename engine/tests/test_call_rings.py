@@ -82,6 +82,32 @@ def test_each_procedure_of_the_ring_generates_without_importing_the_other(corpus
         assert not any(line.startswith(("from generated", "import generated")) for line in generated.text.splitlines()), name
 
 
+SELF_CALLS = {
+    "procedure": ("uspAgain", "CREATE PROCEDURE sales.uspAgain @n int AS BEGIN\nIF @n > 0 BEGIN\nSET @n = @n - 1;\n"
+                              "EXEC sales.uspAgain @n = @n;\nEND\nEND", {}),
+    "scalar_function": ("fnDown", "CREATE FUNCTION sales.fnDown (@n int) RETURNS int AS BEGIN\n"
+                                  "RETURN CASE WHEN @n > 0 THEN sales.fnDown(@n - 1) ELSE 0 END;\nEND",
+                        {"returns": {"system_type": "int", "max_length": 4, "precision": 10, "scale": 0,
+                                     "collation": None, "nullable": True}}),
+}
+
+
+@pytest.mark.parametrize("kind", list(SELF_CALLS))
+def test_a_call_to_itself_is_manual_work_with_its_reason_and_the_ticket_that_builds_it(corpus_snapshot, kind):
+    """It is a ring of one. The catalog slice never lists an artefact among its own dependencies, and the code checks
+    accept the call all the same: a self-recursive artefact must not stop the run."""
+    from lowering_helpers import parameter
+    name, sql, more = SELF_CALLS[kind]
+
+    generated = generate_text(corpus_snapshot, sql, kind=kind, name=name, parameters=[parameter("@n")], **more)
+
+    [item] = generated.file.manual_items
+    assert "calls itself" in item.reason and f"RetailSample.sales.{name}" in item.reason and "#" not in item.reason
+    assert item.waits_for == ("#160",) and generated.file.fails_when_called
+    assert generated.layer1.passed, generated.layer1.failures
+    assert not any(line.startswith(("from generated", "import generated")) for line in generated.text.splitlines())
+
+
 def test_a_call_that_does_not_close_a_ring_is_still_an_import(corpus_snapshot):
     from lowering_helpers import parameter
     snapshot = project_of_two(corpus_snapshot)
