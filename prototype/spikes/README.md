@@ -19,14 +19,14 @@ Locally, inside the toolbox, a spike runs as `python prototype/spikes/<name>.py`
 
 | File | What it is |
 |---|---|
-| `check_equivalence.py` | The spikes' own test: each hand conversion gives what SQL Server gives, traced or not |
+| `check_equivalence.py` | The spikes' own test: each hand-written module gives what SQL Server gives, traced or not |
 | `common.py`, `sides.py`, `target_child.py` | The procedure taken through the engine as built, and both sandbox sides |
 | `trace_sql.py` | The instrumented copy of the original |
-| `converted/` | Hand conversions of the two subject procedures |
+| `hand_written/` | Hand-written PySpark for the two subject procedures |
 | `spike_*.py`, `mutate.py`, `select_predicates.py` | One per spike |
 | `report.py` | Figures to verdicts and estimates |
 
 ## Where it departs from the tool as built
 
-The generator converts neither subject procedure, so hand conversions stand in. `common.WORKAROUNDS` lists the rest, and
+The generator converts neither subject procedure, so hand-written code stands in. `common.WORKAROUNDS` lists the rest, and
 every results file repeats them.

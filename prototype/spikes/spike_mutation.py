@@ -43,7 +43,7 @@ def main() -> None:
         package = case.out / "mutants"
         package.mkdir()
         (package / "__init__.py").write_text("", encoding="utf-8")
-        all_mutants = mutate.mutants(case.converted_source, case.function)
+        all_mutants = mutate.mutants(case.module_source, case.function)
         result["pool"] = len(all_mutants)
         result["pool_by_group"] = collections.Counter(g for g, _, _ in all_mutants)
         order = _stratified(all_mutants, random.Random(84))[:SAMPLE]
@@ -51,13 +51,17 @@ def main() -> None:
             (package / f"m{number}.py").write_text(text, encoding="utf-8")
 
         def run(number: int, reload: str) -> dict:
+            nonlocal target
             started = time.perf_counter()
             ran, killed_by, how = 0, None, None
             for at, (test_input, want) in enumerate(zip(made_inputs, expected)):
                 try:
                     actual, _ = target.observe(test_input, reload=reload, module=f"mutants.m{number}")
-                except RuntimeError as failed:           # the mutant broke the runner: it is dead, and said so
+                except (RuntimeError, OSError) as failed:     # the mutant broke the runner: it is dead, and said so
                     ran, killed_by, how = ran + 1, at, "runner failed: " + str(failed)[:200]
+                    if target.ended():                        # the process died with it: the next mutant needs one
+                        target.close()
+                        made.target = target = sides.Target(case, source.sequences, timings)
                     break
                 ran += 1
                 found = common.differences(case, want, actual)

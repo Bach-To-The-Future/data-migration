@@ -1,4 +1,4 @@
-"""HAND CONVERSION (issue #84) of WideWorldImporters.Website.InvoiceCustomerOrders, standing in for generated code: the
+"""HAND-WRITTEN (issue #84) of WideWorldImporters.Website.InvoiceCustomerOrders, standing in for generated code: the
 generator leaves all of it as manual work. `# cp` lines are the checkpoints the tracing spike takes.
 
 `OrdersToInvoice` is a DataFrame of one column, OrderID."""

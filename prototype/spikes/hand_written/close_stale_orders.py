@@ -1,4 +1,4 @@
-"""HAND CONVERSION (issue #84) of RetailSample.sales.uspCloseStaleOrders, faithful form, standing in for generated code:
+"""HAND-WRITTEN (issue #84) of RetailSample.sales.uspCloseStaleOrders, faithful form, standing in for generated code:
 the generator does not build cursors yet (issue #124). `# cp` lines are the checkpoints the tracing spike takes."""
 from pyspark.sql import functions as F
 
