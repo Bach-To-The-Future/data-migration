@@ -9,6 +9,7 @@ import pytest
 
 from conftest import RUN, sa_connection
 from migrt.core.catalog import Fact, Snapshot
+from lowering_helpers import synthetic_module
 from migrt.core.testing import generator, layers
 from migrt.sources.sqlserver import reconciliation, shapes
 
@@ -121,7 +122,28 @@ def test_sqlclient_delivers_errors_as_messages_and_keeps_the_results_around_them
     assert found.messages == ["hello"]
 
 
-def test_a_table_whose_foreign_key_leaves_the_extraction_is_not_reconcilable_locally(corpus_snapshot):
+def with_writer(snapshot, table) -> tuple[Snapshot, str]:
+    """The snapshot with a procedure that deletes from `table`, and that procedure."""
+    database, schema, name = table.split(".")
+    reader, identity = synthetic_module(snapshot, f"CREATE PROCEDURE {schema}.uspWrite AS DELETE FROM {schema}.{name};",
+                                        kind="procedure", database=database, schema=schema, name="uspWrite")
+    made = reader.snapshot.get(identity)
+    wrote = Fact("skeleton", "references", [{"name": [schema, name], "resolved": table, "write": True}],
+                 made.facts[0].provenance)
+    return Snapshot.of(snapshot.source, [dataclasses.replace(o, facts=o.facts + (wrote,)) if o.identity == identity else o
+                                         for o in reader.snapshot.objects]), identity
+
+
+def assert_refused_to_the_writer_only(snapshot, table, why):
+    changed, writer = with_writer(snapshot, table)
+    before = databases_of_this_run()
+    with pytest.raises(layers.NotReconcilableLocally, match=why):
+        reconciliation.Runner(sandbox(), changed, writer)
+    assert databases_of_this_run() == before                # it refused before building anything
+    reconciliation.Runner(sandbox(), changed, VIEW).close()         # what only reads the table runs
+
+
+def test_a_table_whose_foreign_key_leaves_the_extraction_is_not_reconcilable_locally_for_a_writer(corpus_snapshot):
     product = corpus_snapshot.get("AdventureWorks2022.Production.Product")
     fks = [{**fk, "references": "AdventureWorks2022.Elsewhere.Missing"} if fk["name"].endswith("ProductModelID") else fk
            for fk in product.fact("foreign_keys").value]
@@ -129,17 +151,14 @@ def test_a_table_whose_foreign_key_leaves_the_extraction_is_not_reconcilable_loc
         Fact(f.area, f.name, fks, f.provenance) if f.name == "foreign_keys" else f for f in product.facts))
     snapshot = Snapshot.of(corpus_snapshot.source, [changed if o.identity == product.identity else o
                                                     for o in corpus_snapshot.objects])
-    before = databases_of_this_run()
-    with pytest.raises(layers.NotReconcilableLocally, match="AdventureWorks2022.Elsewhere.Missing"):
-        reconciliation.Runner(sandbox(), snapshot, VIEW)
-    assert databases_of_this_run() == before                # it refused before building anything
+    assert_refused_to_the_writer_only(snapshot, product.identity, "AdventureWorks2022.Elsewhere.Missing")
 
 
-def test_a_table_folder_extraction_could_not_recreate_faithfully_is_not_reconcilable_locally(corpus_snapshot):
+def test_a_table_folder_extraction_could_not_recreate_faithfully_is_not_reconcilable_locally_for_a_writer(
+        corpus_snapshot):
     culture = corpus_snapshot.get("AdventureWorks2022.Production.Culture")
     marked = dataclasses.replace(culture, facts=culture.facts + (
         Fact("skeleton", "recreatable", False, culture.fact("columns").provenance),))
     snapshot = Snapshot.of(corpus_snapshot.source, [marked if o.identity == culture.identity else o
                                                     for o in corpus_snapshot.objects])
-    with pytest.raises(layers.NotReconcilableLocally, match="Culture cannot be recreated faithfully"):
-        reconciliation.Runner(sandbox(), snapshot, VIEW)
+    assert_refused_to_the_writer_only(snapshot, culture.identity, "Culture cannot be recreated faithfully")
