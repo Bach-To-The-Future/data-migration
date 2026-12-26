@@ -70,7 +70,7 @@ On [issue #301](https://github.com/Bach-To-The-Future/data-migration/issues/301)
 - **The budget is an amount of work, not a time,** sized against 57 lane-minutes ([ADR 0030](0030-a-verifications-budget-is-an-amount-of-work-not-a-time.md)).
 - **Coverage leaves out only what is proven unreachable;** the final validator proves it with its own code.
 - **A Z3 solution found under a bound is accepted** once SQL Server confirms it, and never proves a branch infeasible.
-- **Before mutation testing is built,** the cost with expression faults batched into the expression checks is estimated. It is on [issue #57](https://github.com/Bach-To-The-Future/data-migration/issues/57): a third to 40% off mutation, still far over the budget.
+- **Before mutation testing is built,** the cost with expression faults batched into the expression checks is estimated. It is on [issue #57](https://github.com/Bach-To-The-Future/data-migration/issues/57): a third to 40% off mutation, still far over the budget. Whether to batch them is decided after [issue #304](https://github.com/Bach-To-The-Future/data-migration/issues/304) shows how fast a run can get; it is not built until then.
 
 ## Considered options
 
