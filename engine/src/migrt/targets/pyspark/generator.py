@@ -1016,7 +1016,10 @@ class Generator:
 
     def refuse_ring(self, node: Node, callee: str) -> None:
         """A call to an artefact that calls this one again, directly or through others, would make two files import each other,
-        which Python refuses at run time: it is manual work until a callee is imported where it is called."""
+        which Python refuses at run time: it is manual work until a callee is imported where it is called. An artefact
+        that calls itself is such a ring of one."""
+        if callee == self.artefact.identity:
+            raise Unsupported(node, f"{callee} calls itself, which is not generated yet", (untranslatable.CALL_RINGS,))
         if callee in self.dependencies.closing:
             raise Unsupported(node, f"{callee} calls this one again, directly or through others, and files that call each other "
                                     "would import each other, which is not generated yet", (untranslatable.CALL_RINGS,))
@@ -1026,9 +1029,9 @@ class Generator:
         callee = s.attrs["procedure"]
         if not self.collects:
             raise Unsupported(s, "a call in a trigger may give result sets, which would go nowhere", (untranslatable.TRIGGERS,))
+        self.refuse_ring(s, callee)
         if callee not in self.dependencies.generated or self.dependencies.kinds.get(callee) != "procedure":
             raise Unsupported(s, f"{callee} is a procedure that is not generated in this project, so there is nothing to call")
-        self.refuse_ring(s, callee)
         _, function = self.recorded_names.module(callee, "procedure")
         declared = s.attrs["declared_parameters"]
         names = self.callee_parameters(function, declared)
@@ -1643,10 +1646,10 @@ class Generator:
     @EXPRESSIONS("call_scalar_function")
     def expr_call_scalar_function(self, node: Node, grouped: dict) -> str:
         function = node.attrs["function"]
+        self.refuse_ring(node, function)
         if function not in self.dependencies.generated:
             raise Unsupported(node, f"{function} is a function that is not generated in this project, so there "
                                     "is nothing to import")
-        self.refuse_ring(node, function)
         local = self.callee(function, "scalar_function")
         return f"{local}({', '.join(['ss'] + [self.expr(x, grouped) for x in self.arguments(node)])})"
 

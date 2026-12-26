@@ -287,7 +287,7 @@ def check(artefact: Artefact, columns_of: Callable[[str], set[str]]) -> list[Fin
                 fail(node, f"names {named}, which is not among the dependencies")
         if node.kind in CALLS:
             called = node.attrs["procedure"] if node.kind == "call_procedure" else node.attrs["function"]
-            if called not in artefact.dependencies:
+            if called not in artefact.dependencies and called != artefact.identity:     # it may call itself
                 fail(node, f"calls {called}, which is not among the dependencies")
         if node.kind == "variable" and not in_scope(node, node.attrs["name"]):
             fail(node, f"{node.attrs['name']} is not in scope: it is neither a parameter nor a variable declared "
