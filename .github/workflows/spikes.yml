@@ -1,0 +1,70 @@
+# The early spikes' timings (issue #84, prototype/spikes/): started on demand, never part of a pull request's check.
+# Each job builds its own sandbox, so variants are compared only within a job. Each leaves its figures as an artifact.
+#
+# Start it from the Actions tab or with `gh workflow run spikes.yml --ref <branch>`. GitHub offers that only for a
+# workflow on the default branch, so pushing a branch named spike-run/** starts it too.
+name: Spikes
+
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Spikes to run, space-separated (prototype/spikes/jobs.py names them); all when empty"
+        required: false
+        default: ""
+  push:
+    branches: ["spike-run/**"]
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      matrix: ${{ steps.jobs.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        run: echo "tag=$(python3 tools/ci_paths.py image-tag)" >> "$GITHUB_OUTPUT"
+      - id: jobs
+        env:
+          ONLY: ${{ inputs.only }}
+          BRANCH: ${{ github.ref_name }}
+        run: python3 prototype/spikes/jobs.py >> "$GITHUB_OUTPUT"
+
+  spike:
+    name: ${{ matrix.name }}
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.image.outputs.matrix) }}
+    env:
+      TOOLBOX_IMAGE: ghcr.io/bach-to-the-future/data-migration-toolbox:${{ needs.image.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up the sandbox
+        uses: ./.github/actions/sandbox
+
+      - name: Run the spike
+        env:
+          SPIKE: ${{ matrix.run }}
+          SPIKE_SHARD: ${{ matrix.shard }}
+        run: >
+          docker compose -f sandbox/docker-compose.yml --profile tools run --no-deps --rm -T
+          -e SPIKE_SHARD -e GITHUB_RUN_ID -e RUNNER_NAME tools sh -c "$SPIKE"
+
+      - name: Upload the figures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-${{ matrix.name }}
+          path: spike-results/
+          if-no-files-found: ignore
+          overwrite: true
