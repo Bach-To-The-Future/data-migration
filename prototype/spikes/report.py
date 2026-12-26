@@ -119,10 +119,12 @@ def mutation(shards: list[dict]) -> tuple[str, dict]:
         for run in s["paired"]:
             paired[run["mutant"]][run["reload"]] = run["seconds"]
     pairs = [p for p in paired.values() if len(p) == 2]
-    ratio = sum(p["all"] for p in pairs) / sum(p["changed"] for p in pairs) if pairs else 1.0
+    ratio = sum(p["all"] for p in pairs) / sum(p["changed"] for p in pairs) if pairs else None
     sample = shards[0]["sample_total"]
     mean = statistics.fmean(m["seconds"] for m in mutants)
-    minutes = {"skipping reloads where it can": mean * sample / 60, "reloading everything (as built)": mean * ratio * sample / 60}
+    minutes = {"skipping reloads where it can": mean * sample / 60}
+    if ratio is not None:
+        minutes["reloading everything (as built)"] = mean * ratio * sample / 60
     verdicts = {k: "pass" if v <= 29 else "fail" if v > 57 else "unclear" for k, v in minutes.items()}
     verdict = verdicts["skipping reloads where it can"] if len(set(verdicts.values())) == 1 else "unclear"
     survivors = [m for m in mutants if m["killed_by"] is None]
@@ -143,7 +145,9 @@ def mutation(shards: list[dict]) -> tuple[str, dict]:
         f"{3600 / mean:.0f} mutants an hour on one lane ({1 / mean:.4f} a second). Per mutant per input: {per_input:.1f} s.",
         "Sample on one lane: " + ", ".join(f"{k} {v:.0f} min ({verdicts[k]})" for k, v in minutes.items()) + ".",
         "A reload is skipped only when the same input runs twice running, which is mostly the first input after a mutant "
-        f"it killed. Over {len(pairs)} mutants run both ways, reloading everything took {ratio:.2f} times as long.",
+        "it killed. " + (f"Over {len(pairs)} mutants run both ways, reloading everything took {ratio:.2f} times as long."
+                         if ratio is not None else
+                         "No mutant was run both ways; the run-time spike's reload figures compare the two."),
         f"A new process running one mutant on one input (today's runner starts one a verification): "
         f"{median(cold):.0f} s." if cold else "No cold-process sample.",
         f"Survivors on {VISIBLE} visible + {HOLDOUT} hold-out seeds: {len(survivors)}/{len(mutants)} "
@@ -284,6 +288,7 @@ def run_time(data: dict, mutants: dict, per_size: dict) -> str:
         f"- All {ARTEFACTS} procedures cost what this one does, which is at the 90th percentile in length, so the total "
         "leans high on that count.",
         f"- Lanes scale evenly to {LANES}; only up to 4 on one runner were measured.",
+        "- The parts come from different jobs, some from different runs, and runners differ by about 35%.",
         "- Layer 1's code checks cost nothing. No LLM step, repair, candidates, retries or unit-level checks are counted, "
         "so the total leans low on those.",
     ]
