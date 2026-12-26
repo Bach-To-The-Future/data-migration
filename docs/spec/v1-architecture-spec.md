@@ -1085,10 +1085,10 @@ Decided in: [ADR 0017][adr17] (the owner's free-tools rule), [Observe the ODBC d
 Decided in: [the architecture review][t35r], findings A14, A19 and A21.
 
 - **Placements.** The sandbox host runs, by default, on a **client-hosted VM**. A **vendor-hosted VM** is a supported alternative, with a data-handling statement for the client, because the catalog then holds the client's source and marked secrets outside their estate.
-- **Reference host.** Sized by the early spike. The review's estimate for 16 lanes is 96 to 128 GB of memory, 32 to 48 vCPUs and 0.5 to 1 TB of NVMe disk. Each lane needs its own Spark application, and there is one SQL Server container per 4 to 8 lanes.
+- **Reference host.** Sized by the early spike. The review's estimate for 16 lanes is 96 to 128 GB of memory, 32 to 48 vCPUs and 0.5 to 1 TB of NVMe disk. Each lane needs its own Spark application, and there is one SQL Server container per 4 to 8 lanes. The early spike ([ADR 0029][adr29]) measured one runner with 4 vCPUs and 16 GB: a lane with its Spark application took 2.2 to 2.7 GB of memory, 2 lanes ran 30% more inputs an hour than 1, and 4 ran no more than 2. The CPU ran out first, so the default parallelism is one lane per 2 vCPUs. More than 4 lanes, more than one SQL Server container and disk were not measured.
 - **Checks before any run.** A `doctor` command checks the images, memory, disk, Postgres, model-location retention and the extractor's grants.
 - **Volume.** Correctness is proven on small synthetic tables. Where an engagement has a target-side remote tier, an optional volume smoke run uses synthetic data scaled to the catalog's row counts. It reports run time per entry point and affects no verdict.
-- **Run time.** The review estimates about 1,900 sandbox lane-hours for 2,000 artefacts with every layer and both judges, within a factor of 3: about 5 days of wall-clock time on 16 lanes. The early spike measures the real figure before the expensive layers are built.
+- **Run time.** The review estimates about 1,900 sandbox lane-hours for 2,000 artefacts with every layer and both judges, within a factor of 3: about 5 days of wall-clock time on 16 lanes. The early spike measured it ([ADR 0029][adr29]): 32 lane-hours for one procedure at the 90th percentile in length, where this estimate allows 57 lane-minutes, because one run of its generated code takes about 150 seconds. What changes as a result is open, on [issue #301](https://github.com/Bach-To-The-Future/data-migration/issues/301).
 
 ## Testing Decisions
 
@@ -1250,7 +1250,7 @@ Decided in: [How do the inner checks work: statement tracing, expression checks 
 
 **Statement tracing.**
 
-- **Full tracing is the default.** If the early spike ([Build Commitments](#build-commitments)) shows it infeasible at scale, the fallback is: end-to-end comparison untraced on every input, one visible seed traced per artefact, and full tracing after a failure. Artefacts with raised or AI-produced regions keep full tracing in either case.
+- **Full tracing is the default.** If the early spike ([Build Commitments](#build-commitments)) shows it infeasible at scale, the fallback is: end-to-end comparison untraced on every input, one visible seed traced per artefact, and full tracing after a failure. Artefacts with raised or AI-produced regions keep full tracing in either case. The spike found full tracing about twice the cost of an untraced run ([ADR 0029][adr29]), so it stays the default.
 
 - **Coverage of the original** comes from Extended Events (`sp_statement_completed`) on the **uninstrumented** original, filtered to the verification's session and scratch database. It reports every statement executed in procedures, triggers and non-inlined functions, with offsets and row counts, and `IF` conditions as statements. A scalar function SQL Server 2019+ inlines produces no events: its body is covered in a separate run with inlining off, never the oracle, and the report says so.
 - **The instrumented copy** is made by the parser, never altering the original. Each checkpoint leaves SQL Server as user events (`sp_trace_generateevent`), which survive `ROLLBACK` and `XACT_ABORT` aborts; state is serialised with `SELECT … FOR JSON` in chunks of up to 8,000 bytes, and `@@ROWCOUNT` restored afterwards with `SELECT TOP (@saved)`. A user event leaves `@@ROWCOUNT`, `@@IDENTITY`, `SCOPE_IDENTITY()` and `@@TRANCOUNT` unchanged but resets `@@ERROR`, so where the next statement reads `@@ERROR` the checkpoint moves after that read.
@@ -1640,6 +1640,7 @@ A second Fable review checked the commit that applied these decisions and found 
 [t40]: https://github.com/Bach-To-The-Future/data-migration/issues/40
 [adr25]: ../adr/0025-a-live-server-is-the-only-source-of-its-databases-objects.md
 [adr27]: ../adr/0027-the-release-hold-out-is-selected-once-and-recorded.md
+[adr29]: ../adr/0029-the-early-spikes-tracing-is-affordable-mutation-testing-is-not.md
 [vocab-json]: ../spec-drafts/operation-vocabulary.json
 [r-perm]: ../research/extractor-permissions.md
 [r-replay]: ../research/replayable-agent-loops.md
