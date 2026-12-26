@@ -7,6 +7,7 @@ measurement run.
 ## Running
 
 Timings come from CI runners only: `gh workflow run spikes.yml --ref <branch>`, or push a branch named `spike-run/<any>`.
+`-f only="run-time z3"`, or a branch name ending `+run-time+z3`, starts just those.
 Each job builds its own sandbox and uploads its figures. Then:
 
     gh run download <run id> -D spike-run
@@ -25,6 +26,7 @@ Locally, inside the toolbox, a spike runs as `python prototype/spikes/<name>.py`
 | `hand_written/` | Hand-written PySpark for the two subject procedures |
 | `spike_*.py`, `mutate.py`, `select_predicates.py` | One per spike |
 | `report.py` | Figures to verdicts and estimates |
+| `jobs.py` | The jobs a run starts |
 
 ## Where it departs from the tool as built
 

@@ -7,6 +7,11 @@ name: Spikes
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Spikes to run, space-separated (prototype/spikes/jobs.py names them); all when empty"
+        required: false
+        default: ""
   push:
     branches: ["spike-run/**"]
 
@@ -20,10 +25,16 @@ jobs:
     timeout-minutes: 10
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      matrix: ${{ steps.jobs.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - id: tag
         run: echo "tag=$(python3 tools/ci_paths.py image-tag)" >> "$GITHUB_OUTPUT"
+      - id: jobs
+        env:
+          ONLY: ${{ inputs.only }}
+          BRANCH: ${{ github.ref_name }}
+        run: python3 prototype/spikes/jobs.py >> "$GITHUB_OUTPUT"
 
   spike:
     name: ${{ matrix.name }}
@@ -32,18 +43,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { name: equivalence, run: "python prototype/spikes/check_equivalence.py" }
-          - { name: run-time, run: "python prototype/spikes/spike_run_time.py" }
-          - { name: tracing, run: "python prototype/spikes/spike_tracing.py" }
-          - { name: mutation-1, run: "python prototype/spikes/spike_mutation.py", shard: "0/4" }
-          - { name: mutation-2, run: "python prototype/spikes/spike_mutation.py", shard: "1/4" }
-          - { name: mutation-3, run: "python prototype/spikes/spike_mutation.py", shard: "2/4" }
-          - { name: mutation-4, run: "python prototype/spikes/spike_mutation.py", shard: "3/4" }
-          - { name: validator, run: "python prototype/spikes/spike_validator.py" }
-          - { name: z3, run: "pip install -q z3-solver==4.15.4.0 && python prototype/spikes/spike_z3.py" }
-          - { name: host, run: "python prototype/spikes/spike_host.py" }
+      matrix: ${{ fromJSON(needs.image.outputs.matrix) }}
     env:
       TOOLBOX_IMAGE: ghcr.io/bach-to-the-future/data-migration-toolbox:${{ needs.image.outputs.tag }}
     steps:

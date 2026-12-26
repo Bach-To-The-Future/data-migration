@@ -15,7 +15,7 @@ from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
 import migrt_spark
-from migrt_spark import deltaops
+from migrt_spark import deltaops, state
 from migrt.targets.pyspark import runner_process as base
 from migrt_spark.procedures import ProcedureResult
 
@@ -43,14 +43,33 @@ class Verification(base.Verification):
         super().__init__(request)
         self.loaded: str | None = None               # the hash of the input the tables hold
         self.dirty: set[str] = set()                 # the targets written since
+        self.spent: dict[str, float] = {}            # seconds inside the support library, by what for
+        self.inside: set[str] = set()
         statement = migrt_spark.SessionState._statement
         verification = self
 
         def recording(ss, spec, event, body, touched=None):
             verification.dirty.add(spec.target)
-            return statement(ss, spec, event, body, touched)
+            return verification.timed("writes", statement, ss, spec, event, body, touched)
 
         migrt_spark.SessionState._statement = recording
+        for name in ("rows", "get", "put", "insert_if_absent", "update", "delete", "beat", "advance", "raise_to"):
+            setattr(state.StateTable, name, self.timing("state_table", getattr(state.StateTable, name)))
+
+    def timed(self, what: str, function, *args, **kwargs):
+        """Adds the call's seconds to `spent[what]`, once however deep calls of that kind nest."""
+        if what in self.inside:
+            return function(*args, **kwargs)
+        self.inside.add(what)
+        started = time.perf_counter()
+        try:
+            return function(*args, **kwargs)
+        finally:
+            self.spent[what] = self.spent.get(what, 0.0) + time.perf_counter() - started
+            self.inside.discard(what)
+
+    def timing(self, what: str, function):
+        return lambda *args, **kwargs: self.timed(what, function, *args, **kwargs)
 
     def load(self, test_input: dict, reload: str = "all") -> None:
         key = hashlib.sha256(json.dumps(test_input, sort_keys=True).encode()).hexdigest()
@@ -173,6 +192,9 @@ class Verification(base.Verification):
                 arguments[p["python_name"]] = base.to_python(p["spark_type"], given[p["name"]])
         checkpoints, spent = [], [0.0]
         self.failed_trace = None
+        self.spent = {}
+        context = self.spark.sparkContext
+        context.setJobGroup(f"call-{self.count}", "the generated call")
         started = time.perf_counter()
         try:
             if trace:
@@ -192,6 +214,9 @@ class Verification(base.Verification):
                 checkpoints, spent = self.failed_trace
         finally:
             timings["call"] = time.perf_counter() - started
+            jobs = len(context.statusTracker().getJobIdsForGroup(f"call-{self.count}"))
+            within = dict(self.spent)
+            context.setJobGroup("rest", "")
             observation["messages"] = list(ss.messages)
             started = time.perf_counter()
             ss.close()
@@ -204,6 +229,7 @@ class Verification(base.Verification):
         timings["observe"] = time.perf_counter() - started
         timings["checkpoints"] = spent[0]
         return {"observation": json.dumps(observation), "timings": timings, "checkpoints": len(checkpoints),
+                "within": within, "jobs": jobs,
                 "trace_bytes": len(json.dumps(checkpoints, default=str))}
 
 
