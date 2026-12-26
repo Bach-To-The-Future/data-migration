@@ -15,7 +15,8 @@ CI proves this on plain Docker Engine ([`.github/workflows/sandbox.yml`](../.git
 | Option | Effect |
 |---|---|
 | `--differences` | Also run the T-SQL versus Spark difference tests and rewrite `differences/results.*` |
-| `--reset` | Remove the SQL Server data volume first, for a clean server or a new collation |
+| `--reset` | Remove the SQL Server data volume first, for a clean server or a new collation. Postgres and its control databases are kept |
+| `--reset-postgres` | Remove the Postgres data volume first: every engagement's control database is lost. SQL Server is kept |
 | `--skip-public` | Build only the sample database; the manifest is not rewritten |
 | `--force-restore` | Restore AdventureWorks and WideWorldImporters again |
 | `--skip-smoke` | Do not run the sample artefacts after building |

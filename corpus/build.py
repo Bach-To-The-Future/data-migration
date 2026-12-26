@@ -3,6 +3,7 @@
     python corpus/build.py                  build everything
     python corpus/build.py --differences    also run the T-SQL versus Spark difference tests
     python corpus/build.py --reset          throw the SQL Server data volume away first
+    python corpus/build.py --reset-postgres throw the Postgres data volume, every control database, away first
 
 Needs Docker and Python 3.9+ on the host, nothing else. The work happens in
 the sandbox tools container (see sandbox/docker-compose.yml).
@@ -129,9 +130,19 @@ def report_restores(diagnostics):
             out.write(f"### Public database restores\n\n{text}\n")
 
 
+def remove_data(service, volume):
+    """Remove one server's data: its container, then its data volume. The other server and its data are left alone."""
+    config = subprocess.run(COMPOSE + ["config", "--format", "json"], stdout=subprocess.PIPE, text=True, check=True)
+    name = json.loads(config.stdout)["volumes"][volume]["name"]     # the project's name is part of it
+    run(COMPOSE + ["rm", "--stop", "--force", service])
+    run(["docker", "volume", "rm", "--force", name])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--reset", action="store_true", help="remove the SQL Server data volume first")
+    parser.add_argument("--reset-postgres", action="store_true",
+                        help="remove the Postgres data volume first: every control database is lost")
     parser.add_argument("--skip-public", action="store_true", help="skip AdventureWorks and WideWorldImporters")
     parser.add_argument("--force-restore", action="store_true", help="restore the public databases again")
     parser.add_argument("--skip-smoke", action="store_true", help="do not run the sample artefacts")
@@ -144,7 +155,9 @@ def main():
     CACHE.mkdir(parents=True, exist_ok=True)
 
     if args.reset:
-        run(COMPOSE + ["--profile", "tools", "down", "--volumes"])
+        remove_data("sqlserver", "sqlserver-data")
+    if args.reset_postgres:
+        remove_data("postgres", "postgres-data")
     run(COMPOSE + ["up", "--detach", "sqlserver", "postgres"])
     # CI pulls the toolbox from GitHub's container registry (TOOLBOX_IMAGE, issue #156) instead
     # of building it; anywhere else it is built here, as before.

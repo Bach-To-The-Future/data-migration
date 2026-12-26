@@ -12,7 +12,7 @@ The engine runs in the sandbox toolbox, which carries .NET, ScriptDom, Microsoft
 python corpus/build.py
 ```
 
-**A build blocked by a broken database** (a server already holding one may be reported unhealthy by Docker before the build reaches it) is cleared with `python corpus/build.py --reset`. That removes the sandbox's data volumes, SQL Server's and Postgres's both, so everything kept on those servers is lost; do not run it while another session is using the shared sandbox ([`docs/agents/worktrees.md`](../docs/agents/worktrees.md)).
+**A build blocked by a broken database** (a server already holding one may be reported unhealthy by Docker before the build reaches it) is cleared with `python corpus/build.py --reset`. That removes SQL Server's data volume only: everything kept on that server is lost, and Postgres, with the engagements' control databases, is kept (`--reset-postgres` removes those). Do not run either while another session is using the shared sandbox ([`docs/agents/worktrees.md`](../docs/agents/worktrees.md)).
 
 Then, for a preview run of one view:
 
