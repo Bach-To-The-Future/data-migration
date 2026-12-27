@@ -29,6 +29,7 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 | Defects and hardening of the shipped support library (`engine/src/migrt_spark/`); new helpers stay with the build tickets that own them | [#183](https://github.com/Bach-To-The-Future/data-migration/issues/183), which is top-level |
 | Something the spec or an ADR requires that a closed build ticket left unbuilt, outside the support library (typically found by a [drift report](design-reviews.md)) | [#225](https://github.com/Bach-To-The-Future/data-migration/issues/225) |
 | Client text the support library cannot yet reproduce: more collations, code pages and character forms, and warnings about them | [#262](https://github.com/Bach-To-The-Future/data-migration/issues/262) |
+| Work deferred from v1, each ticket with the trigger that brings it back | [#328](https://github.com/Bach-To-The-Future/data-migration/issues/328) |
 | Anything else | A new grouping parent for that kind |
 
 [#183](https://github.com/Bach-To-The-Future/data-migration/issues/183) is not a sub-issue of #35, by the owner's decision, so `python tools/tickets.py` does not list its tickets and does not check their edges for cycles. Run `python tools/tickets.py --parent 183` as well when looking for work. A ticket under #35 that one of them blocks still shows that blocker.
