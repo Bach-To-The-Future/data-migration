@@ -47,7 +47,6 @@ NOT_BUILT_NOTES = (
      "waits_for": ["#67"]},
 )
 GENERATOR_WAITS_FOR = ("#53",)
-AFFECTED_ROWS = (0, 1, 5)                    # how many rows a trigger's statement affects
 NO_TRIGGER_SHAPE = {"text": "A trigger has no described result shape, so the static check did not compare the output "
                             "shape."}
 ERROR_ONLY = {"text": "The original raised an error that it carries on after, where the generated code stops: only the "
@@ -254,8 +253,8 @@ def _driven(subject: Subject, notes: list[dict]) -> tuple[Dml, ...]:
     for event in subject.trigger.events:
         shape = None if table is None else generator.dml_shape(table, event)
         if shape is None:
-            notes.append({"text": f"{subject.trigger.table} has no key or column to make an {event} with, so the trigger "
-                                  f"was not run on {event}.", "waits_for": list(GENERATOR_WAITS_FOR)})
+            notes.append({"text": f"{subject.trigger.table} has no key or column to make {generator.a_statement(event)} "
+                                  f"with, so the trigger was not run on {event}.", "waits_for": list(GENERATOR_WAITS_FOR)})
         else:
             out.append(Dml(subject.trigger.table, event, *shape, ()))
     if not out:
@@ -282,7 +281,7 @@ def _static_check(subject: Subject, driven: tuple[Dml, ...], target: TargetRunne
                     if subject.procedure or subject.trigger else None)
         if expected is None or (expected.number, expected.severity) != (seen.error.number, seen.error.severity):
             statuses[2] = verdict.LAYER_FAILED
-            on = f" on an {given_input.dml.event} of 0 rows" if given_input.dml else ""
+            on = f" on {generator.a_statement(given_input.dml.event)} of 0 rows" if given_input.dml else ""
             raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
                                         f"tables{on}.", {"layer": 2, "text": seen.error.text})
         layer_notes[2].append({"text": f"The original raises error {expected.number} on empty tables too."})
@@ -326,10 +325,10 @@ def _observe_original(source: SourceRunner, test_input: TestInput) -> Observatio
                                                f"rows: {defect}") from None
 
 
-def _reconcile(subject: Subject, driven: tuple[Dml, ...], layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
-               target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict],
-               inputs: list[dict]) -> None:
-    statements = [(dml.event, count) for dml in driven for count in AFFECTED_ROWS]
+def _reconcile(subject: Subject, driven: tuple[Dml, ...], layer: int, role: str, chosen: tuple[int, ...],
+               source: SourceRunner, target: TargetRunner, same_type: comparison.SameType, statuses: dict,
+               notes: list[dict], inputs: list[dict]) -> None:
+    statements = [(dml.event, count) for dml in driven for count in verdict.AFFECTED_ROWS]
     for case in range(max(len(chosen), len(statements))):
         seed = chosen[case % len(chosen)]
         event, count = statements[case % len(statements)] if statements else (None, 0)
@@ -357,7 +356,7 @@ def _reconcile(subject: Subject, driven: tuple[Dml, ...], layer: int, role: str,
         differences = comparison.compare(*compared, same_type=same_type)
         if differences:
             statuses[layer] = verdict.LAYER_FAILED
-            on = f", on an {dml.event} of {len(dml.rows)} rows" if dml else ""
+            on = f", on {generator.a_statement(dml.event)} of {len(dml.rows)} rows" if dml else ""
             raise _Stop(verdict.FAILED, f"Layer {layer}, {LAYER_NAMES[layer]}, failed on seed {seed}{on}.",
                         {"layer": layer, "seed": seed, "role": role, "dimension": comparison.leading(differences),
                          "differences": [d.to_json() for d in differences], "input": made.input.to_json(),

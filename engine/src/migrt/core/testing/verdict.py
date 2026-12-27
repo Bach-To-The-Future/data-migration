@@ -26,6 +26,7 @@ PASSED, LAYER_FAILED, NOT_RUN, NOT_BUILT = "passed", "failed", "not run", "not b
 
 # The default seed counts (spec "Reconciliation", Seeds), versioned through the fingerprint.
 VISIBLE_SEEDS, HOLDOUT_SEEDS = 5, 3
+AFFECTED_ROWS = (0, 1, 5)                    # how many rows a trigger's statement affects
 # The tool's thresholds (spec "The testing module", Thresholds); the surviving-mutant threshold is calibrated later.
 THRESHOLDS = {"statement_coverage": 0.95, "branch_coverage": 0.90, "surviving_mutants": None}
 
@@ -116,6 +117,7 @@ def definition(catalogue_versions: dict) -> dict:
     return {
         "generator": generator.VERSION,
         "rows_per_table": generator.ROWS,
+        "affected_rows": list(AFFECTED_ROWS),
         "seed_counts": {"visible": VISIBLE_SEEDS, "holdout": HOLDOUT_SEEDS},
         "lesson_test_inputs": hashlib.sha256(b"[]").hexdigest(),
         "comparison_rules": comparison.VERSION,
