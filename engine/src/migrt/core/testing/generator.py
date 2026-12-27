@@ -22,6 +22,11 @@ parameter a value that is not NULL; the second leaves out every parameter with a
 nullable one; later ones mix per parameter. A value is often one of the generated rows', of a column named like the
 parameter first, else of its vocabulary type, so that filters on a parameter match rows.
 
+**A trigger's statement** (`trigger`, `event`, `count`) affects `count` rows. Inserted rows are drawn with the table's
+own, then held back from the load, so they meet the same keys, foreign keys and checks. An update or delete picks loaded
+rows by the table's first key whose columns are all given. An update draws new values for every column that is not in a
+key or a foreign key, not an identity and not computed. A delete takes rows nothing refers to first.
+
 Anything it cannot fill raises CannotGenerate with the reason; a column it fills with NULL only is noted. The same slice
 and seed always give the same input: each table draws from its own generator seeded by the seed and the table.
 """
@@ -35,7 +40,8 @@ import string
 from typing import Callable
 
 from ..ir import VType
-from .inputs import CatalogSlice, ColumnSpec, ParameterSpec, TableRows, TableSpec, TestInput, fraction_digits
+from .inputs import (CatalogSlice, ColumnSpec, Dml, ParameterSpec, TableRows, TableSpec, TestInput, TriggerSpec,
+                     fraction_digits)
 
 # Part of the test definition's fingerprint: change it whenever the inputs a seed gives change.
 VERSION = "minimal-3"
@@ -67,16 +73,80 @@ class Generated:
 
 
 def generate(tables: CatalogSlice, seed: int, *, role: str, accept: Accept, rows: int = ROWS,
-             parameters: tuple[ParameterSpec, ...] = (), case: int | None = None) -> Generated:
+             parameters: tuple[ParameterSpec, ...] = (), case: int | None = None,
+             trigger: TriggerSpec | None = None, event: str | None = None, count: int = 0) -> Generated:
     notes: list[dict] = []
     made: dict[str, list[Row]] = {}
     order = load_order(tables)
+    inserted: list[Row] = []
     for table in order:
-        made[table.identity] = _Table(table, random.Random(f"{seed}:{table.identity}"), made, notes).fill(rows, accept)
+        extra = count if trigger and event == "insert" and table.identity == trigger.table else 0
+        drawn = _Table(table, random.Random(f"{seed}:{table.identity}"), made, notes).fill(rows + extra, accept)
+        if extra:
+            drawn, inserted = drawn[:-extra], drawn[-extra:]
+        made[table.identity] = drawn
     filled = {t.identity: TableRows(_columns(t), tuple(tuple(r[c] for c in _columns(t)) for r in made[t.identity]))
               for t in order}
     arguments = _arguments(parameters, order, made, seed, case, notes)
-    return Generated(TestInput(seed, role, filled, arguments), notes)
+    dml = _dml(next(t for t in order if t.identity == trigger.table), event, count, seed, order, made, inserted, accept,
+               notes) if trigger and event else None
+    return Generated(TestInput(seed, role, filled, arguments, dml), notes)
+
+
+def dml_shape(table: TableSpec, event: str) -> tuple[tuple[str, ...], tuple[str, ...]] | None:
+    """The columns and key of the statement of `event` on `table`, or None where the table has none to make it with."""
+    given = tuple(c.name for c in table.columns if not c.computed and not c.identity)
+    if event == "insert":
+        return (given, ()) if given else None
+    key = next((k for k in table.keys if not any(table.column(c).computed for c in k)), None)
+    if key is None:
+        return None
+    if event == "delete":
+        return (), key
+    fixed = {c for k in table.keys for c in k} | {c for fk in table.foreign_keys for c in fk.columns}
+    changed = tuple(c for c in given if c not in fixed)
+    return (changed, key) if changed else None
+
+
+def _dml(table: TableSpec, event: str, count: int, seed: int, order: list[TableSpec], made: dict[str, list[Row]],
+         inserted: list[Row], accept: Accept, notes: list[dict]) -> Dml:
+    shape = dml_shape(table, event)
+    if shape is None:
+        raise CannotGenerate(f"{table.identity} has no key or column to make the {event} with")
+    columns, key = shape
+    rng = random.Random(f"{seed}:{table.identity}:{event}:{count}")
+    filler = _Table(table, rng, made, notes)
+    if event == "insert":
+        rows = [tuple(r[c] for c in columns) for r in inserted]
+    else:
+        loaded = [r for r in made[table.identity] if all(r[c] is not None for c in key)]
+        rng.shuffle(loaded)
+        if event == "delete":
+            def referred(row: Row) -> bool:
+                return any(all(child[c] == row[p] for c, p in zip(fk.columns, fk.referenced_columns))
+                           for other in order for fk in other.foreign_keys if fk.references == table.identity
+                           for child in made[other.identity])
+
+            loaded.sort(key=referred)
+            rows = [tuple(r[c] for c in key) for r in loaded[:count]]
+            if any(referred(r) for r in loaded[:count]):
+                filler.note(f"{table.identity}: too few rows are referred to by no other row, so a delete takes rows "
+                            "that are")
+        else:
+            filler.note(f"{table.identity}: every update names all of {', '.join(columns)}, so no update leaves one of "
+                        "them out")
+            rows = []
+            for _ in range(CHECK_ROUNDS):
+                if len(rows) >= count or not loaded:
+                    break
+                changed = [{**r, **{c: filler.value(table.column(c)) for c in columns}} for r in loaded]
+                failing = accept(table.identity, changed) if table.checks else [set()] * len(changed)
+                rows += [tuple(r[c] for c in (*key, *columns)) for r, failed in zip(changed, failing) if not failed]
+                loaded = [r for r, failed in zip(loaded, failing) if failed]
+            rows = rows[:count]
+    if len(rows) < count:
+        filler.note(f"{table.identity}: only {len(rows)} rows could be made for an {event} meant to affect {count}")
+    return Dml(table.identity, event, columns, key, tuple(rows))
 
 
 def _arguments(parameters: tuple[ParameterSpec, ...], order: list[TableSpec], made: dict[str, list[Row]], seed: int,

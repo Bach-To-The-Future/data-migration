@@ -9,13 +9,17 @@ mapping, and its keys, foreign keys and enabled check constraints. Nothing in it
 **Its own scratch database** for each verification, on the sandbox SQL Server, with the client database's collation and
 compatibility level, built from the catalog alone: schemas, the user types the tables use, the tables with their primary
 keys, unique constraints and indexes, check constraints and foreign keys, the database's sequences, and the originals of
-the artefact and of every view, function, synonym and procedure it uses. Triggers are not recreated yet. A database snapshot is taken once it is built, and the database is reverted to it before each
+the artefact and of every view, function, synonym and procedure it uses. Of triggers only the artefact's own is
+recreated, when it is one. A database snapshot is taken once it is built, and the database is reverted to it before each
 input; both are dropped when the runner is closed. An artefact that reads anything outside the extraction, or whose
 tables cannot all be recreated, is not reconcilable locally: nothing is stubbed (ADR 0014).
 
 **A procedure** is run by `EXEC`, and observed with every result set, its return value, its messages and errors, and the
 after-state of the tables it reads or writes, those a write's checks read and those referencing one it updates or
 deletes from.
+
+**A trigger** is fired by the input's one statement on its table, and observed like a procedure. It is disabled while the
+input's rows are loaded.
 
 **Parameters** are passed from variables of their types, declared with the input's values; one the input leaves out is
 not passed. The value each OUTPUT parameter that was passed ends with is read after the call.
@@ -39,7 +43,8 @@ from collections.abc import Iterable
 from ...core import run_plan, writes
 from ...core.catalog import CatalogObject, CatalogReader, Snapshot
 from ...core.ir import VType
-from ...core.testing.inputs import CatalogSlice, Check, ColumnSpec, ForeignKey, ParameterSpec, TableSpec, TestInput
+from ...core.testing.inputs import (CatalogSlice, Check, ColumnSpec, Dml, ForeignKey, ParameterSpec, TableSpec, TestInput,
+                                    TriggerSpec)
 from ...core.testing.layers import ClientDisagrees, NotBuilt, NotReconcilableLocally
 from ...core.testing.observation import Column, Failure, Observation, ResultSet
 from . import collations, lowering, names, parser, shape_export, shapes, types
@@ -88,12 +93,22 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
             continue
         seen.add(current)
         obj = snapshot.get(current)
-        if obj.kind in MODULE_KINDS:
-            found.modules.append(current)
+        if obj.kind in MODULE_KINDS or obj.kind == "trigger":
+            if obj.kind != "trigger":                 # a trigger is created after the tables, by the runner
+                found.modules.append(current)
             if not (obj.has_fact("extractable") and obj.fact("extractable").value):
                 found.problems.append(f"{current} has no readable source text, so it cannot be recreated")
                 continue
             written |= run_plan.written_by(reader, current)
+            made = []
+            if obj.kind == "trigger":
+                # The statement that fires it writes its table: an insert reads the parents, a delete the children.
+                spec = trigger_of(snapshot, current)
+                made = [(spec.table, event, None) for event in ("insert", "delete")
+                        if event == "insert" or event in spec.events]
+                pending.append(spec.table)
+                found.used.add(spec.table)
+                written.add(spec.table)
             if obj.has_fact("references_unavailable") and obj.fact("references_unavailable").value:
                 found.problems.append(f"what {current} reads and writes is not known: "
                                       f"{obj.fact('references_unavailable').value}")
@@ -113,8 +128,8 @@ def _closure(snapshot: Snapshot, identity: str) -> _Closure:
                 elif snapshot.get(target).kind != "sequence":           # every sequence is recreated
                     found.unbuilt.append(f"{current} reads {target}, a {snapshot.get(target).kind}, which "
                                          "reconciliation does not recreate yet")
-            if obj.kind == "procedure" and any(r.get("write") for r in _references(obj)):
-                made = writes.writes(lowering.lower_source(reader, current))
+            if obj.kind == "trigger" or obj.kind == "procedure" and any(r.get("write") for r in _references(obj)):
+                made += writes.writes(lowering.lower_source(reader, current))
                 reached = writes.referencing(snapshot, made)
                 reached |= {t for t in writes.needed(snapshot, made)[0] if snapshot.has(t)}    # parents its checks read
                 pending += sorted(reached)
@@ -169,6 +184,13 @@ def _columns_read(definition: str, known: set[str]) -> tuple[str, ...]:
 def slice_of(snapshot: Snapshot, identity: str) -> CatalogSlice:
     """The tables `identity` reads or writes, closed over foreign keys, as the blind generator sees them."""
     return CatalogSlice(tuple(_table_spec(snapshot.get(t), snapshot) for t in _closure(snapshot, identity).tables))
+
+
+def trigger_of(snapshot: Snapshot, identity: str) -> TriggerSpec:
+    """A trigger's table and events, as the testing module drives them."""
+    obj = snapshot.get(identity)
+    fired = obj.fact("events").value
+    return TriggerSpec(obj.fact("table").value, tuple(e for e in ("insert", "update", "delete") if e.upper() in fired))
 
 
 # The catalog's `table_behaviour` values, in words.
@@ -239,6 +261,8 @@ def _own_use(snapshot: Snapshot, identity: str) -> tuple[frozenset[str], set[str
     for member in members:
         reached |= run_plan.everything_run(member, through)
     written = {d for current in reached for d in run_plan.written_by(reader, current)}
+    if snapshot.get(identity).kind == "trigger":            # the statement that fires it writes its table
+        written.add(trigger_of(snapshot, identity).table)
     used = {d for current in reached for d in _named(snapshot, current)} | written
     tables = {d for d in used if snapshot.has(d) and snapshot.get(d).kind == "table"}
     return members, tables, written & tables
@@ -475,11 +499,12 @@ class Runner:
                           f"{described}")
             name = _q(tuple(snapshot.get(identity).fact('name_parts').value[1:]))
             self.procedure = snapshot.get(identity).kind == "procedure"
+            self.trigger = snapshot.get(identity).kind == "trigger"
             self._used = sorted(closure.used)
             if self.procedure:
                 self._procedure_name = name
                 self._parameters = list(zip(_parameter_columns(snapshot, identity), parameters_of(snapshot, identity)))
-            else:
+            elif not self.trigger:
                 self.query = f"SELECT * FROM {name}"
                 self._result_types = self._describe()
         except BaseException:
@@ -492,7 +517,10 @@ class Runner:
         wanted = closure.tables + closure.modules
         used_types = {c["user_type"] for t in closure.tables for c in self._columns[t].values() if c.get("user_type")}
         # And the types the modules' parameters are declared with.
-        used_types |= {r["resolved"] for m in closure.modules for r in _references(self.snapshot.get(m))
+        artefact = self.snapshot.get(self.identity)
+        trigger = artefact if artefact.kind == "trigger" else None
+        used_types |= {r["resolved"] for m in [*closure.modules, *([self.identity] if trigger else [])]
+                       for r in _references(self.snapshot.get(m))
                        if r.get("namespace") == "type" and r.get("resolved")}
         objects = [o for o in self.snapshot.objects if o.identity in set(wanted) | used_types
                    or (o.kind == "sequence" and o.identity.startswith(database + "."))]     # column defaults use them
@@ -507,6 +535,17 @@ class Runner:
             for table in closure.tables:
                 for statement in self._foreign_keys(self.snapshot.get(table)):
                     self._run(conn, statement, table)
+            if trigger:
+                failed = made.attempt(self.identity, lambda: shapes.creatable(trigger.fact("source_text").value),
+                                      **shapes._module_settings(trigger))
+                if failed is not None:
+                    raise NotReconcilableLocally(f"the sandbox could not recreate {self.identity}: {failed}")
+                conn.query(self._switch_trigger("DISABLE"))
+
+    def _switch_trigger(self, to: str) -> str:
+        schema, name = self.snapshot.get(self.identity).fact("name_parts").value[1:]
+        table = self._name(self.snapshot.get(trigger_of(self.snapshot, self.identity).table))
+        return f"{to} TRIGGER {_q((schema, name))} ON {table}"
 
     @staticmethod
     def _run(conn: Connection, statement: str, table: str) -> None:
@@ -654,11 +693,16 @@ class Runner:
         self._revert()
         with self._scratch.connect() as conn:
             self._load(conn, test_input)
+            if self.trigger:
+                conn.query(self._switch_trigger("ENABLE"))
             spid = int(conn.query("SELECT @@SPID AS spid")[0]["spid"])
             events = _Events(self._master, spid)
             try:
                 if self.procedure:
-                    return self._observe_procedure(conn, events, test_input.arguments)
+                    return self._observe_module(conn, events, *self._call(test_input.arguments))
+                if self.trigger:
+                    assert test_input.dml is not None
+                    return self._observe_module(conn, events, self._statement_of(test_input.dml), [])
                 found = conn.execute(self.query)
                 counted = events.row_counts(self.query)
             finally:
@@ -687,8 +731,34 @@ class Runner:
         call = f"EXEC @{RETURNED} = {self._procedure_name} {', '.join(passed)}".rstrip() + ";"
         return "\n".join([*declared, call, f"SELECT {', '.join(selected)};"]), outputs
 
-    def _observe_procedure(self, conn: Connection, events: "_Events", arguments: dict) -> Observation:
-        query, outputs = self._call(arguments)
+    def _statement_of(self, dml: Dml) -> str:
+        """The one statement that fires a trigger, affecting the rows `dml` gives."""
+        name = self._name(self.snapshot.get(dml.table))
+        columns = self._columns[dml.table]
+        given = ", ".join(shapes.quote(c) for c in dml.columns)
+        if dml.event == "insert":
+            if not dml.rows:
+                return f"INSERT INTO {name} ({given}) SELECT {given} FROM {name} WHERE 1 = 0;"
+            values = ", ".join("(" + ", ".join(literal(columns[c], v) for c, v in zip(dml.columns, row)) + ")"
+                               for row in dml.rows)
+            return f"INSERT INTO {name} ({given}) VALUES {values};"
+        matches = ["(" + " AND ".join(f"{shapes.quote(c)} = {literal(columns[c], v)}" for c, v in zip(dml.key, row)) + ")"
+                   for row in dml.rows]
+        where = " OR ".join(matches) or "1 = 0"
+        if dml.event == "delete":
+            return f"DELETE FROM {name} WHERE {where};"
+        assigned = []
+        for i, column in enumerate(dml.columns, start=len(dml.key)):
+            declared = columns[column]
+            # A CASE of bare NULLs has no type, so a NULL is given the column's.
+            cases = " ".join(f"WHEN {match} THEN "
+                             + (f"CAST(NULL AS {_declared(declared)})" if row[i] is None else literal(declared, row[i]))
+                             for match, row in zip(matches, dml.rows))
+            assigned.append(f"{shapes.quote(column)} = " + (f"CASE {cases} END" if cases else shapes.quote(column)))
+        return f"UPDATE {name} SET {', '.join(assigned)} WHERE {where};"
+
+    def _observe_module(self, conn: Connection, events: "_Events", query: str,
+                        outputs: list[tuple[str, VType]]) -> Observation:
         found = conn.execute(query, describe=True)
         conn.query(END)
         statements = events.module_statements()

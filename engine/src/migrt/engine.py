@@ -8,11 +8,12 @@ snapshot in the engagement's control database with the name adjustments it exten
 lowering, the checker, generation, layer-1 checks, the delivered project (layout, manifest, settings,
 representation rules) and the report data, which lists every SSIS package and SQL Agent job as manual work.
 
-Reconciliation of one view (`reconcile`): the same extraction and generation, then the testing module's layers, with
+Reconciliation of one artefact (`reconcile`): the same extraction and generation, then the testing module's layers, with
 the SQL Server side in its own scratch database on the sandbox and the PySpark side in its own Spark session.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime
 import functools
@@ -372,8 +373,9 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     generated code in its own Spark session. Writes the verdict to report/verdicts/<identity>.json under out_dir.
 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
-    blind, from the catalog alone. Views and procedures are reconciled so far, and of procedures those that,
-    with what they call, write only tables the delivered project can describe: the others are "Not reconciled".
+    blind, from the catalog alone. Views, procedures and triggers are reconciled so far, and of procedures those that,
+    with what they call, write only tables the delivered project can describe: the others are "Not reconciled". So is
+    every trigger, since the project cannot describe a table with one.
     Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
     reconcilable locally", one that fails the code checks is "Failed", and one that runs something without a
     "Reconciled" verdict is "Blocked by a dependency". Where
@@ -446,9 +448,11 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     closing = closing_calls(snapshot, project_kinds)
     built = _generate_artefact(snapshot, artefact, differences, adjusted, project_kinds, closing)
     identity = built.ir.identity
-    if built.ir.artefact_type not in ("view", "procedure"):
-        raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views and procedures are reconciled so far")
+    if built.ir.artefact_type not in ("view", "procedure", "trigger"):
+        raise ValueError(f"{identity} is a {built.ir.artefact_type}; only views, procedures and triggers are reconciled "
+                         "so far")
     procedure = built.ir.artefact_type == "procedure"
+    trigger = built.ir.artefact_type == "trigger"
     reader = CatalogReader(snapshot, names.resolve)
     # The artefact and every procedure it calls, directly or further down: what running it writes and handles.
     call_tree = [built.ir, *(lowering.lower_source(reader, m) for m in used_modules if reader.kind_of(m) == "procedure")]
@@ -478,7 +482,8 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                              cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
                                          or source_reconciliation.unrecreatable_use(snapshot, identity)),
                              dependencies=waits_on, waiting=_without_verdicts(reader, waits_on), parameters=parameters,
-                             layers_passed=layers_passed)
+                             layers_passed=layers_passed,
+                             trigger=source_reconciliation.trigger_of(snapshot, identity) if trigger else None)
     # The project holds what the artefact reads and calls where it is run. One that is not is written without them:
     # what it waits for may not generate at all.
     others = [_generate_artefact(snapshot, m, differences, adjusted, project_kinds, closing)
@@ -491,9 +496,10 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
-    if procedure:           # the generator fills what foreign keys reach; the target runs over what is read or written
+    if procedure or trigger:        # the generator fills what foreign keys reach; the target runs over what is read or written
         used = source_reconciliation.tables_used(snapshot, identity)        # or what a write's checks read
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
+    target_tables, cannot = [], None
     try:
         target_reconciliation.check_parameters(parameters)
         if procedure and described.not_reproduced:
@@ -504,9 +510,13 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
             raise NotBuilt("The delivered project cannot describe a table this procedure's writes need: "
                            + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_carried.items())) + ".",
                            target_reconciliation.TABLE_DESCRIPTIONS)
-        target_tables, cannot = target_reconciliation.target_tables(ran_over, adjusted), None
+        if trigger:
+            with contextlib.suppress(NotBuilt):     # what refuses the trigger is said first
+                target_tables = target_reconciliation.target_tables(ran_over, adjusted)
+            raise _trigger_refused(reader, identity)
+        target_tables = target_reconciliation.target_tables(ran_over, adjusted)
     except NotBuilt as refused:
-        target_tables, cannot = [], refused
+        cannot = refused
 
     def open_target() -> target_reconciliation.Runner:
         if cannot is not None:
@@ -528,7 +538,23 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                            snapshot.id)
 
 
-# The kinds `reconcile` gives no verdict of their own yet, so that what runs one stays blocked.
+def _trigger_refused(reader: CatalogReader, identity: str) -> NotBuilt:
+    """Why a trigger is not run on both sides."""
+    table = reader.value(identity, "table")
+    if not reader.value(identity, "enabled"):
+        return NotBuilt(f"{identity} is disabled, so no statement on {table} fires it.", ())
+    if reader.kind_of(table) == "view":
+        return NotBuilt(f"{identity} is a trigger on the view {table}, which reconciliation does not run yet.",
+                        target_reconciliation.WIDER_RECONCILIATION)
+    enabled = sorted(t for t in reader.triggers_on(table) if reader.value(t, "enabled"))
+    if len(enabled) > 1:
+        return NotBuilt(f"{table} has more than one enabled trigger ({', '.join(enabled)}), and reconciliation does not "
+                        "run them together yet.", target_reconciliation.WIDER_RECONCILIATION)
+    return NotBuilt(f"The delivered project cannot describe a table with a trigger yet: {table} has the trigger "
+                    f"{identity}.", target_reconciliation.TABLE_DESCRIPTIONS)
+
+
+# The kinds `reconcile` gives no "Reconciled" verdict of their own yet, so that what runs one stays blocked.
 NO_VERDICT_YET = ((("scalar_function", "inline_function", "table_function"), "a function", ("#282",)),
                   (("trigger",), "a trigger", ("#52",)))
 
