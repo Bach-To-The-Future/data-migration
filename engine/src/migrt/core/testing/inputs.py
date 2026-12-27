@@ -88,28 +88,51 @@ class TableRows:
 
 
 @dataclasses.dataclass(frozen=True)
+class TriggerSpec:
+    table: str                                   # the table whose statements fire it
+    events: tuple[str, ...]                      # of "insert", "update", "delete", in that order
+
+
+@dataclasses.dataclass(frozen=True)
+class Dml:
+    """The one statement that fires a trigger. An insert gives `columns` and a row of values for each; an update's rows are
+    the values of `key` then the new values of `columns`; a delete's rows are the values of `key`."""
+    table: str
+    event: str
+    columns: tuple[str, ...]
+    key: tuple[str, ...]
+    rows: tuple[tuple[str | None, ...], ...]
+
+
+@dataclasses.dataclass(frozen=True)
 class TestInput:
     """One input: the seed it was generated from, its role ("visible" or "holdout" for a seed, "static" for the static
-    check's empty tables), the rows of each table, in the order they load (parents before children), and the arguments
-    by parameter name; a parameter left out has none."""
+    check's empty tables), the rows of each table, in the order they load (parents before children), the arguments
+    by parameter name (a parameter left out has none), and for a trigger the statement to run on the loaded tables."""
     __test__ = False                             # not a pytest class
 
     seed: int
     role: str
     tables: dict[str, TableRows]
     arguments: dict[str, str | None] = dataclasses.field(default_factory=dict)
+    dml: Dml | None = None
 
     def to_json(self) -> str:
         return json.dumps({"seed": self.seed, "role": self.role, "arguments": self.arguments,
                            "tables": [{"table": name, "columns": list(t.columns), "rows": [list(r) for r in t.rows]}
-                                      for name, t in self.tables.items()]}, ensure_ascii=False)
+                                      for name, t in self.tables.items()],
+                           **({"dml": dataclasses.asdict(self.dml)} if self.dml else {})}, ensure_ascii=False)
 
     @staticmethod
     def from_json(text: str) -> "TestInput":
         data = json.loads(text)
+        dml = data.get("dml")
+        if dml:
+            dml = Dml(dml["table"], dml["event"], tuple(dml["columns"]), tuple(dml["key"]),
+                      tuple(tuple(r) for r in dml["rows"]))
         return TestInput(data["seed"], data["role"],
                          {t["table"]: TableRows(tuple(t["columns"]), tuple(tuple(r) for r in t["rows"]))
-                          for t in data["tables"]}, data.get("arguments", {}))
+                          for t in data["tables"]}, data.get("arguments", {}), dml)
 
 
 def fraction_digits(t: VType) -> int:

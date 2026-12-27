@@ -9,7 +9,8 @@ engine: only Spark, Delta, the support library the delivered project imports, an
   session state as a job would, with the project's table descriptions and identity counters that continue from the
   loaded rows; call the entry point; return the observation in canonical text: a DataFrame as one result
   set, a procedure, called with the input's arguments, as its result sets, return code and OUTPUT parameters
-  passed, with the messages and every table's after-state.
+  passed, with the messages and every table's after-state. An input with a statement (a trigger's) runs it through the
+  write wrappers instead of calling the entry point, and the descriptions fire the triggers.
 - `stop`: stop Spark and end.
 """
 from __future__ import annotations
@@ -159,6 +160,39 @@ class Verification:
         return {"columns": [{"name": f.name, "type": {"spark": f.dataType.simpleString()}} for f in fields],
                 "rows": [[canonical(v) for v in row] for row in rows]}
 
+    def statement(self, dml: dict):
+        """The input's statement, as a call of session state's write wrapper."""
+        from pyspark.sql import functions as F
+
+        table = next(t for t in self.tables if t["identity"] == dml["table"])
+        name, ddl = quoted(table["name"]), {n: d for n, d, _ in table["columns"]}
+        columns, key, rows = dml["columns"], dml["key"], dml["rows"]
+        if dml["event"] == "insert":
+            schema = ", ".join(f"{quoted([c])} {ddl[c]}" for c in columns)
+            frame = self.spark.createDataFrame(
+                [tuple(to_python(ddl[c], v) for c, v in zip(columns, row)) for row in rows], schema)
+            return lambda ss: ss.insert(name, frame)
+
+        def value(column: str, text):
+            return F.unhex(F.lit(text)) if ddl[column] == "binary" else F.lit(text).cast(ddl[column])
+
+        matches, where = [], F.lit(False)
+        for row in rows:
+            match = F.lit(True)
+            for column, text in zip(key, row):
+                match = match & (F.col(quoted([column])) == value(column, text))
+            matches.append(match)
+            where = where | match
+        if dml["event"] == "delete":
+            return lambda ss: ss.delete(name, where=where)
+        assigned = {}
+        for i, column in enumerate(columns, start=len(key)):
+            new = F.col(quoted([column]))
+            for match, row in reversed(list(zip(matches, rows))):
+                new = F.when(match, value(column, row[i])).otherwise(new)
+            assigned[column] = new
+        return lambda ss: ss.update(name, set=assigned, where=where)
+
     def observe(self, test_input: dict) -> dict:
         import migrt_spark
         from migrt_spark.procedures import ProcedureResult
@@ -166,19 +200,22 @@ class Verification:
 
         self.load(test_input)
         self.count += 1
+        write = self.statement(test_input["dml"]) if test_input.get("dml") else None
         observation: dict = {"result_sets": [], "error": None, "messages": [], "row_counts": [],
                              "output_parameters": {}, "return_value": None, "after_state": {}}
         ss = migrt_spark.SessionState.open(self.spark.newSession(), job=f"reconcile-{self.request['label']}",
                                            run=f"input-{self.count}", state_table=self.request["state_table"],
                                            tables=self.described,
                                            settings=self.request["settings"], errors=self.request["errors"])
-        unobservable, procedure = None, False
+        unobservable, procedure = None, write is not None
         given = test_input["arguments"]
         passed = [p for p in self.request["parameters"] if p["name"] in given]
         arguments = {p["python_name"]: to_python(p["spark_type"], given[p["name"]]) for p in passed}
         try:
-            result = self.entry(ss, **arguments)
-            if isinstance(result, DataFrame):
+            result = write(ss) if write else self.entry(ss, **arguments)
+            if write:
+                pass
+            elif isinstance(result, DataFrame):
                 observation["result_sets"].append(self.result_set(result))
             elif isinstance(result, ProcedureResult):
                 procedure = True
@@ -200,7 +237,7 @@ class Verification:
                                     "text": f"{type(failure).__name__}: {failure}"}
             observation["result_sets"] = []
             # a procedure that raised may have written first; only a view or a table function says it returns a DataFrame
-            procedure = self.entry.__annotations__.get("return") not in ("DataFrame", DataFrame)
+            procedure = write is not None or self.entry.__annotations__.get("return") not in ("DataFrame", DataFrame)
         finally:
             observation["messages"] = list(ss.messages)
             ss.close()

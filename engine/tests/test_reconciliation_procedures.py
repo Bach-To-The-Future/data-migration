@@ -225,11 +225,9 @@ def test_c8_a_procedure_with_manual_work_stays_not_testable(database, engagement
     assert v.outcome == "Not testable: contains manual work" and v.manual_items
 
 
-def test_c8_a_trigger_and_a_batch_are_still_refused(database, engagement, tmp_path):
+def test_c8_a_batch_is_still_refused(database, engagement, tmp_path):
     from migrt import engine
 
-    with pytest.raises(ValueError, match="trigger"):
-        reconciled_early(engagement, tmp_path / "trigger", helpers.name("trAudit"))
     files = tmp_path / "files"
     files.mkdir()
     (files / "count.sql").write_text("SELECT COUNT(*) FROM s.Item;\n", encoding="utf-8")

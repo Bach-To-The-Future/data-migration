@@ -11,6 +11,9 @@ nothing.
    raises the same one, shows the code is broken. Its result's columns are compared with the original's described shape (names exactly, types through the mapping).
 3. Expression checks: not built.
 4. End-to-end reconciliation on the visible seeds: each input generated blind, run on both sides, compared.
+   A trigger's inputs each run one statement on its table: every event it fires on, affecting 0, 1 and 5 rows, spread
+   over the seeds (a seed is used again where there are more of these than seeds). The static check runs each event's
+   statement with no row.
 5. The same on the hold-out seeds.
 6. Mutation testing: not built.
 
@@ -24,7 +27,7 @@ import hashlib
 from typing import Callable, Protocol
 
 from . import comparison, generator, verdict
-from .inputs import CatalogSlice, ParameterSpec, TestInput, empty_input
+from .inputs import CatalogSlice, Dml, ParameterSpec, TestInput, TriggerSpec, empty_input
 from .observation import Column, Observation, ResultSet
 
 LAYER_NAMES = {1: "code checks", 2: "static check", 3: "expression checks", 4: "reconciliation on visible seeds",
@@ -44,6 +47,9 @@ NOT_BUILT_NOTES = (
      "waits_for": ["#67"]},
 )
 GENERATOR_WAITS_FOR = ("#53",)
+AFFECTED_ROWS = (0, 1, 5)                    # how many rows a trigger's statement affects
+NO_TRIGGER_SHAPE = {"text": "A trigger has no described result shape, so the static check did not compare the output "
+                            "shape."}
 ERROR_ONLY = {"text": "The original raised an error that it carries on after, where the generated code stops: only the "
                       "error was compared, not the result sets or the tables after it."}
 OUTPUTS_NOT_COMPARED = {"text": "The original raised an error, so the output parameters of that input were not "
@@ -113,6 +119,7 @@ class Subject:
     waiting: tuple[dict, ...] = ()                   # what is not built for those to have a verdict, said where it blocks
     parameters: tuple[ParameterSpec, ...] = ()       # a procedure's, in the order declared
     layers_passed: frozenset[str] = frozenset()      # the dependencies whose verdicts pass every built layer
+    trigger: TriggerSpec | None = None               # a trigger's table and events
 
     @property
     def blocking(self) -> list[str]:
@@ -213,11 +220,12 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
 
     try:
         target = runner(open_target, "target")
-        _static_check(subject, target, original, same_type, statuses, layer_notes)
+        driven = _driven(subject, notes)
+        _static_check(subject, driven, target, original, same_type, statuses, layer_notes)
         statuses[3] = verdict.NOT_BUILT
         source = original()
         for layer, role, chosen in ((4, "visible", seeds.visible), (5, "holdout", seeds.holdout)):
-            _reconcile(subject, layer, role, chosen, source, target, same_type, statuses, notes, inputs)
+            _reconcile(subject, driven, layer, role, chosen, source, target, same_type, statuses, notes, inputs)
         statuses[6] = verdict.NOT_BUILT
     except _Stop as stop:
         return build(stop.outcome, stop.reason, stop.evidence)
@@ -237,23 +245,50 @@ def verify(subject: Subject, *, open_source: Callable[[], SourceRunner], open_ta
                                          f"{unchecked}.")
 
 
-def _static_check(subject: Subject, target: TargetRunner, original: Callable[[], SourceRunner],
-                  same_type: comparison.SameType, statuses: dict, layer_notes: dict) -> None:
+def _driven(subject: Subject, notes: list[dict]) -> tuple[Dml, ...]:
+    """For a trigger, the statement of each event that can be driven, with no row yet; an event left out is noted."""
+    if subject.trigger is None:
+        return ()
+    table = subject.tables.table(subject.trigger.table)
+    out = []
+    for event in subject.trigger.events:
+        shape = None if table is None else generator.dml_shape(table, event)
+        if shape is None:
+            notes.append({"text": f"{subject.trigger.table} has no key or column to make an {event} with, so the trigger "
+                                  f"was not run on {event}.", "waits_for": list(GENERATOR_WAITS_FOR)})
+        else:
+            out.append(Dml(subject.trigger.table, event, *shape, ()))
+    if not out:
+        raise NotBuilt(f"No statement can be made on {subject.trigger.table} to fire the trigger.", GENERATOR_WAITS_FOR)
+    return tuple(out)
+
+
+def _static_check(subject: Subject, driven: tuple[Dml, ...], target: TargetRunner,
+                  original: Callable[[], SourceRunner], same_type: comparison.SameType, statuses: dict,
+                  layer_notes: dict) -> None:
     empty = empty_input(subject.tables)
     if subject.parameters:
         given = _generate(CatalogSlice(()), 0, role="static", accept=lambda table, rows: [set() for _ in rows],
                           parameters=subject.parameters, case=1)      # parameters with a default are left to it
         empty = dataclasses.replace(empty, arguments=given.input.arguments)
-    seen = target.observe(empty)
-    if seen.error is not None:
-        # An error the original procedure raises on the same empty tables is not the generated code being broken.
-        expected = _observe_original(original(), empty).error if subject.procedure else None
+    seen = Observation()
+    for given_input in [dataclasses.replace(empty, dml=dml) for dml in driven] or [empty]:    # several for a trigger
+        seen = target.observe(given_input)
+        if seen.error is None:
+            continue
+        # An error the original procedure or trigger raises on the same empty tables is not the generated code being
+        # broken.
+        expected = (_observe_original(original(), given_input).error
+                    if subject.procedure or subject.trigger else None)
         if expected is None or (expected.number, expected.severity) != (seen.error.number, seen.error.severity):
             statuses[2] = verdict.LAYER_FAILED
+            on = f" on an {given_input.dml.event} of 0 rows" if given_input.dml else ""
             raise _Stop(verdict.FAILED, "Layer 2, the static check, failed: the generated code raised an error on empty "
-                                        "tables.", {"layer": 2, "text": seen.error.text})
+                                        f"tables{on}.", {"layer": 2, "text": seen.error.text})
         layer_notes[2].append({"text": f"The original raises error {expected.number} on empty tables too."})
-    if subject.shape is None:
+    if subject.trigger:
+        layer_notes[2].append(NO_TRIGGER_SHAPE)
+    elif subject.shape is None:
         layer_notes[2].append({"text": "The original's result shape could not be described, so the static check did "
                                        "not compare the output shape."})
     elif subject.procedure and not (subject.shape and seen.result_sets):
@@ -291,19 +326,25 @@ def _observe_original(source: SourceRunner, test_input: TestInput) -> Observatio
                                                f"rows: {defect}") from None
 
 
-def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
+def _reconcile(subject: Subject, driven: tuple[Dml, ...], layer: int, role: str, chosen: tuple[int, ...], source: SourceRunner,
                target: TargetRunner, same_type: comparison.SameType, statuses: dict, notes: list[dict],
                inputs: list[dict]) -> None:
-    for case, seed in enumerate(chosen):
-        made = _generate(subject.tables, seed, role=role, accept=source.accept, parameters=subject.parameters, case=case)
+    statements = [(dml.event, count) for dml in driven for count in AFFECTED_ROWS]
+    for case in range(max(len(chosen), len(statements))):
+        seed = chosen[case % len(chosen)]
+        event, count = statements[case % len(statements)] if statements else (None, 0)
+        made = _generate(subject.tables, seed, role=role, accept=source.accept, parameters=subject.parameters, case=case,
+                         trigger=subject.trigger, event=event, count=count)
+        dml = made.input.dml
+        fired = {"event": dml.event, "rows": len(dml.rows)} if dml else {}
         for note in made.notes:
             if note not in notes:
                 notes.append(note)
         inputs.append({"seed": seed, "role": role,
-                       "sha256": hashlib.sha256(made.input.to_json().encode("utf-8")).hexdigest()})
+                       "sha256": hashlib.sha256(made.input.to_json().encode("utf-8")).hexdigest(), **fired})
         expected = _observe_original(source, made.input)
         actual = target.observe(made.input)
-        if subject.procedure and expected.error is not None and UNCOUNTED not in notes:
+        if (subject.procedure or subject.trigger) and expected.error is not None and UNCOUNTED not in notes:
             notes.append(UNCOUNTED)
         if (expected.error is not None and OUTPUTS_NOT_COMPARED not in notes
                 and any(p.output and p.name in made.input.arguments for p in subject.parameters)):
@@ -316,7 +357,8 @@ def _reconcile(subject: Subject, layer: int, role: str, chosen: tuple[int, ...],
         differences = comparison.compare(*compared, same_type=same_type)
         if differences:
             statuses[layer] = verdict.LAYER_FAILED
-            raise _Stop(verdict.FAILED, f"Layer {layer}, {LAYER_NAMES[layer]}, failed on seed {seed}.",
+            on = f", on an {dml.event} of {len(dml.rows)} rows" if dml else ""
+            raise _Stop(verdict.FAILED, f"Layer {layer}, {LAYER_NAMES[layer]}, failed on seed {seed}{on}.",
                         {"layer": layer, "seed": seed, "role": role, "dimension": comparison.leading(differences),
                          "differences": [d.to_json() for d in differences], "input": made.input.to_json(),
                          "expected": expected.to_json(), "actual": actual.to_json()})
