@@ -161,3 +161,49 @@ def test_c5_a_statement_is_in_the_inputs_document_under_dml_and_reads_back():
     assert json.loads(made.to_json())["dml"] == {"table": "Db.s.T", "event": "update", "columns": ["Qty"],
                                                  "key": ["Id"], "rows": [["1", "7"], ["2", None]]}
     assert inputs.TestInput.from_json(made.to_json()) == made
+
+
+# ---------------------------------------------------------------- what a statement must not do
+
+PARENT = TableSpec("Db.s.Parent", (column("Id"), column("V")), keys=(("Id",),))
+CHILD = TableSpec("Db.s.Child", (column("Id"), column("ParentId")), keys=(("Id",),),
+                  foreign_keys=(ForeignKey(("ParentId",), "Db.s.Parent", ("Id",)),))
+
+
+def test_a_delete_takes_rows_no_other_row_refers_to_so_the_trigger_runs():
+    """A delete of a row that is referred to fails before the trigger, on both sides, and the two would agree."""
+    source, target = Side(PARENT.identity, SOURCE_TYPE, SOURCE_ENVIRONMENT), Side(PARENT.identity, TARGET_TYPE,
+                                                                                  TARGET_ENVIRONMENT)
+    subject = layers.Subject("Db.s.tr", "snapshot-1", True, (), (), None, CatalogSlice((PARENT, CHILD)),
+                             trigger=inputs.TriggerSpec(PARENT.identity, ("delete",)))
+    v = layers.verify(subject, open_source=lambda: source, open_target=lambda: target, same_type=same_type,
+                      seeds=layers.seeds_for("Db.s.tr"), catalogue_versions=VERSIONS)
+    assert covered(v, "visible") == every(("delete",)) and covered(v, "holdout") == every(("delete",)), v.inputs
+    for test_input in statements(source):
+        dml = test_input.dml
+        assert dml is not None
+        loaded = test_input.tables[CHILD.identity]
+        referred = {r[loaded.columns.index("ParentId")] for r in loaded.rows}
+        assert not {r[0] for r in dml.rows} & referred, dml
+    assert any("foreign key" in n["text"] and PARENT.identity in n["text"] for n in v.notes), v.notes
+
+
+def test_an_update_is_left_out_where_no_key_of_not_null_columns_tells_rows_apart():
+    """The support library cannot update such a table's rows for a trigger: that is manual work, not a difference."""
+    table = TableSpec("Db.s.Loose", (ColumnSpec("Code", INT, nullable=True), column("N")), keys=(("Code",),))
+    v, _, _ = run(table, EVERY)
+    assert covered(v, "visible") == every(("insert", "delete")), v.inputs
+    assert any("update" in n["text"] and table.identity in n["text"] for n in v.notes), v.notes
+
+
+def test_the_row_counts_of_a_triggers_statements_are_part_of_the_test_definition():
+    v, _, _ = run(PARCEL, ("insert",))
+    assert v.definition["affected_rows"] == [0, 1, 5]
+
+
+def test_the_notes_of_a_trigger_read_as_sentences():
+    v, _, _ = run(LINK, EVERY)
+    assert any("an update" in n["text"] for n in v.notes), v.notes
+    v, _, _ = run(HEAP, EVERY)
+    assert any("a delete" in n["text"] for n in v.notes), v.notes
+    assert not any("an delete" in n["text"] for n in v.notes), v.notes

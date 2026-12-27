@@ -13,7 +13,6 @@ the SQL Server side in its own scratch database on the sandbox and the PySpark s
 """
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import datetime
 import functools
@@ -375,7 +374,7 @@ def reconcile(engagement: Engagement, source: SqlServerSource | None, artefact: 
     No LLM takes part: the verdict is computed by deterministic code from observations, and the test data is generated
     blind, from the catalog alone. Views, procedures and triggers are reconciled so far, and of procedures those that,
     with what they call, write only tables the delivered project can describe: the others are "Not reconciled". So is
-    every trigger, since the project cannot describe a table with one.
+    a trigger that would otherwise be run, since the project cannot describe a table with one.
     Before anything runs, an artefact holding manual work is "Not testable", one that cannot run in the sandbox is "Not
     reconcilable locally", one that fails the code checks is "Failed", and one that runs something without a
     "Reconciled" verdict is "Blocked by a dependency". Where
@@ -477,7 +476,7 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                              tuple(f"{m.id}: {m.reason}" for m in built.file.manual_items),
                              source_reconciliation.shape_of(snapshot, identity), tables, procedure=procedure,
                              carries_on=source_errors.carries_on(*call_tree) if procedure else frozenset(),
-                             unchecked=(*(_unchecked_of_writes(call_tree) if procedure else ()),
+                             unchecked=(*(_unchecked_of_writes(call_tree) if procedure or trigger else ()),
                                         *_unchecked_keys(snapshot, tables)),
                              cannot_run=(source_reconciliation.memory_optimized_use(snapshot, identity)
                                          or source_reconciliation.unrecreatable_use(snapshot, identity)),
@@ -496,7 +495,7 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
     module = built.file.relative_path.removesuffix(".py").replace("/", ".")
     function = built.file.functions[0]
     ran_over = tables
-    if procedure or trigger:        # the generator fills what foreign keys reach; the target runs over what is read or written
+    if procedure or trigger:    # the generator fills what foreign keys reach; the target runs over what is read or written
         used = source_reconciliation.tables_used(snapshot, identity)        # or what a write's checks read
         ran_over = CatalogSlice(tuple(t for t in tables.tables if t.identity in used))
     target_tables, cannot = [], None
@@ -511,9 +510,13 @@ def _reconcile_snapshot(engagement: Engagement, dsn: str, snapshot: Snapshot, ar
                            + "; ".join(f"{t} has {what}" for t, what in sorted(described.not_carried.items())) + ".",
                            target_reconciliation.TABLE_DESCRIPTIONS)
         if trigger:
-            with contextlib.suppress(NotBuilt):     # what refuses the trigger is said first
+            refused = _trigger_refused(reader, identity)
+            try:
                 target_tables = target_reconciliation.target_tables(ran_over, adjusted)
-            raise _trigger_refused(reader, identity)
+            except NotBuilt as also:                # both are said
+                raise NotBuilt(f"{refused.reason} {also.reason}.",
+                               tuple(dict.fromkeys((*refused.waits_for, *also.waits_for)))) from None
+            raise refused
         target_tables = target_reconciliation.target_tables(ran_over, adjusted)
     except NotBuilt as refused:
         cannot = refused
@@ -560,14 +563,14 @@ NO_VERDICT_YET = ((("scalar_function", "inline_function", "table_function"), "a 
 
 
 def _without_verdicts(reader: CatalogReader, waits_on: dict[str, str | None]) -> tuple[dict, ...]:
-    """What is not built for the artefacts waited for to have a verdict at all."""
+    """What is not built for the artefacts waited for to have a "Reconciled" verdict at all."""
     out = []
     for kinds, called, tickets in NO_VERDICT_YET:
         found = [d for d, outcome in waits_on.items()
                  if outcome != verdict_definition.RECONCILED and reader.kind_of(d) in kinds]
         if found:
-            out.append({"text": f"Reconciliation of {called} on its own is not built, so there is no verdict of "
-                                f"{', '.join(found)}.", "waits_for": list(tickets)})
+            out.append({"text": f"No verdict of {called} can be \"Reconciled\" yet, so what runs "
+                                f"{', '.join(found)} stays blocked.", "waits_for": list(tickets)})
     return tuple(out)
 
 
