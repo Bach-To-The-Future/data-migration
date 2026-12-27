@@ -231,7 +231,7 @@ Running an artefact and its conversion on the same data and comparing the result
 _Avoid_: Validation (too broad), testing
 
 **Observation**:
-What one execution of an artefact produced, in a form shared by every source and target: result sets, output parameters, return value, row counts, any error raised, messages printed, and the state afterwards of every table it wrote, directly or through triggers and foreign-key actions, and of every table it read, so that a write only the generated code makes is seen.
+What one execution of an artefact produced, in a form shared by every source and target: result sets, output parameters, return value, row counts, any error raised, messages printed, and the state afterwards of every table it wrote, directly or through triggers and foreign-key actions, and of every table it read, so that a write only the generated code makes is seen. It includes the identity counter each written table is left with.
 _Avoid_: Result, output
 
 **Checkpoint**:
