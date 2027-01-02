@@ -1519,7 +1519,7 @@ class _Replay:
         if obj.kind in ("view", "inline_function"):
             facts.append(Fact("skeleton", "result_shape_unavailable",
                               "a view's or inline function's columns come from a server's metadata; from a file they "
-                              "are described in the sandbox (issue #41)", p))
+                              "are described in the sandbox", p))
         if obj.kind == "table_function":
             body = f.ReturnType.DeclareTableVariableBody
             shape = [{k: v for k, v in c.items() if k != "collation"} for c in self.declared_columns(obj, body, s)]

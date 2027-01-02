@@ -3,11 +3,11 @@
 The standard check for a refactor that must not change output (engine/README.md): capture before, change the code,
 capture after, compare. A capture holds the development corpus only: the release hold-out is never generated (issue #38,
 ADR 0027), so the check does not cover it, and only `--release-review`, for release reviewers, captures it. A capture holds,
-for each artefact of the three corpus databases that it takes, everything generation
+for each artefact of the three corpus databases and of the sample's batch scripts that it takes, everything generation
 returns for it: the generated file's text, its links and spans, the manual items, assumptions, caveats, settings,
 the layer-1 result and the artefact's entry in the report data; or, for an artefact generation fails on, the error.
 
-    capture   runs in the sandbox toolbox (it extracts the corpus from the sandbox SQL Server):
+    capture   runs in the sandbox toolbox (it extracts the corpus from the sandbox SQL Server and reads the batch folder):
         docker compose -f sandbox/docker-compose.yml --profile tools run --no-deps --rm -T tools \\
             python tools/generation_snapshot.py capture .snapshots/before
     compare   needs only the standard library, so it runs anywhere:
@@ -16,7 +16,8 @@ the layer-1 result and the artefact's entry in the report data; or, for an artef
 **A capture in which an artefact failed to generate is a failed capture**, unless the failure is one of the expected ones
 recorded in `generation_snapshot_expected_failures.json` with the error it gives. So is one that holds nothing, one in
 which every artefact failed (expected or not), one in which a recorded failure now generates, and one that did not
-finish. `capture` says so and exits 1, keeping what it wrote so the errors can be read. A capture starts in an empty
+finish. So is one that misses a converted artefact the corpus manifest lists in its scope: nothing is generated then.
+`capture` says so and exits 1, keeping what it wrote so the errors can be read. A capture starts in an empty
 directory.
 
 `compare` exits 0 if the two directories hold the same files with the same bytes, 1 otherwise, naming every file that
@@ -27,18 +28,18 @@ never called identical. Capture twice on the same code and compare to check the 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import json
-import os
 import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "corpus" / "tools"))
+sys.path[:0] = [str(ROOT / "corpus" / "tools"), str(ROOT / "tools")]
 import membership                                                       # noqa: E402  (found on the path just added)
+from corpus_blockers import CONVERTED_TYPES, extract_corpus             # noqa: E402
 
 SCOPE_FILE = "scope.txt"          # in each capture: whose artefacts it holds
-DATABASES = ["RetailSample", "AdventureWorks2022", "WideWorldImporters"]
 INDEX = "index.json"
 EXPECTED = ROOT / "tools" / "generation_snapshot_expected_failures.json"
 SHOWN_LINES = 12          # lines of a text difference shown per file
@@ -97,29 +98,44 @@ def chosen(identities: list[str], members, scope: str) -> list[str]:
     return [i for i in identities if members.within(i, scope)]
 
 
+def missing_from(identities: list[str], members, scope: str) -> list[str]:
+    """The converted artefacts the manifest lists in `scope` that none of the catalog `identities` is."""
+    found = set()
+    for identity in identities:
+        with contextlib.suppress(membership.MembershipError):       # one the manifest does not list is `chosen`'s to refuse
+            found.add(membership.name_of(members.entry_of(identity)))
+    listed = {membership.name_of(e): f"batch:{e['name']}.sql" if e["type"] == "batch" else membership.name_of(e)
+              for e in members.entries if e["tier"] == "converted" and e["type"] in CONVERTED_TYPES}
+    return sorted(name for name, identity in listed.items() if members.within(identity, scope) and name not in found)
+
+
 def capture(out: pathlib.Path, scope: str = "development") -> str:
     """Generate every artefact of the corpus in `scope` that the engine generates, and write one JSON file for each to `out`."""
     expected = expected_failures()
     if out.exists() and any(out.iterdir()):
         raise CaptureFailed(f"{out} is not empty: capture into a new or empty directory")
-    sys.path[:0] = [str(ROOT / "engine" / "src"), str(ROOT / "engine" / "tests")]
+    sys.path[:0] = [str(ROOT / "engine" / "src")]
     import dataclasses
 
-    from generation_helpers import names_for      # the recorded name rules for a snapshot, with no control database
-
     from migrt import engine
-    from migrt.sources.sqlserver import extractor
+    from migrt.core import name_adjustments
+    from migrt.targets.pyspark import names as target_names
 
     out.mkdir(parents=True, exist_ok=True)
-    address = extractor.ServerAddress(os.environ.get("MSSQL_HOST", "sqlserver"), 1433, "migration_extractor",
-                                      os.environ["MIGRT_EXTRACTOR_PASSWORD"])
-    snapshot = extractor.extract(address, DATABASES)
+    snapshot = extract_corpus()
     members = membership.Membership.load()
     every = sorted(o.identity for o in snapshot.objects if o.kind in engine.GENERATED_KINDS)
+    missing = missing_from(every, members, scope)       # before `chosen`: a renamed batch script is also an unlisted one
+    if missing:
+        raise CaptureFailed("\n".join(f"{name} is listed in the corpus manifest and is missing from the corpus"
+                                      for name in missing))
     project_kinds = engine._project_kinds(snapshot, every)      # the project holds all; only what is in scope is generated
     identities = chosen(every, members, scope)
     closing = engine.closing_calls(snapshot, project_kinds)
-    names = names_for(snapshot, {})
+    parts = engine._name_parts(snapshot)                        # as a run names them, batch scripts included
+    recorded = {key: name_adjustments.extend(target_names.RULES[key[0]], found, {})      # with no control database
+                for key, found in target_names.scopes(list(parts.values())).items()}
+    names = target_names.Names(recorded, {identity: value[:3] for identity, value in parts.items()})
     differences = engine._differences()
 
     index = {}

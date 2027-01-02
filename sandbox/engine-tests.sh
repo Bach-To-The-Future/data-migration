@@ -81,7 +81,16 @@ if [ "$mode" = fast ]; then
         echo "engine-tests: cannot find where this branch left '$base'. Fetch it (git fetch), name another with --base, or run everything with --all." >&2
         exit 2
     fi
-    changed="$( { git -C "$root" diff --name-only --no-renames "$fork"; git -C "$root" ls-files --others --exclude-standard; } | sort -u)"
+    # Each listing is taken by itself: through a pipe its failure would be lost, and the files it names with it.
+    if ! differing="$(git -C "$root" diff --name-only --no-renames "$fork")"; then
+        echo "engine-tests: 'git diff' failed (its message is above), so what this branch changes is unknown. Fix it, or run everything with --all." >&2
+        exit 2
+    fi
+    if ! untracked="$(git -C "$root" ls-files --others --exclude-standard)"; then
+        echo "engine-tests: 'git ls-files' failed (its message is above), so what this branch changes is unknown. Fix it, or run everything with --all." >&2
+        exit 2
+    fi
+    changed="$(printf '%s\n%s\n' "$differing" "$untracked" | sort -u)"
 fi
 
 compose="$(dirname "$0")/docker-compose.yml"

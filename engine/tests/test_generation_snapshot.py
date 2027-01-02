@@ -4,9 +4,11 @@ capture, and a failed or unfinished capture is refused, never compared: two capt
 generation does.
 
 The comparison needs no server, so it runs on the host. The capture half runs in the sandbox toolbox against the corpus."""
+import dataclasses
 import importlib.util
 import json
 import pathlib
+import re
 
 import pytest
 
@@ -273,3 +275,147 @@ def test_the_capture_command_fails_when_one_artefact_does(tmp_path, monkeypatch,
     assert code == 1 and "failed capture" in said and f"{broken} failed to generate" in said
     assert "a failure made for the test" in said
     refused(tmp_path / "capture", tmp_path / "capture")
+
+
+# ---------------------------------------------------------------- every kind of artefact is captured, the batches too
+
+@pytest.mark.slow
+def test_1_a_capture_holds_every_generated_artefact_and_a_change_to_a_batch_s_code_is_a_difference(tmp_path,
+                                                                                                   monkeypatch):
+    from migrt import engine
+
+    # What the corpus holds, from its manifest and its folder of batch scripts, less the release hold-out.
+    entries = json.loads(membership.MANIFEST.read_text(encoding="utf-8"))["artefacts"]
+    held = {e["name"] for e in entries if e["set"] == membership.HOLD_OUT}
+    schema_objects = {f"{e['database']}.{e['name']}".casefold() for e in entries
+                      if e["tier"] == "converted" and e["type"] != "batch" and e["set"] != membership.HOLD_OUT}
+    folder = TOOL.parents[1] / "corpus" / "sample" / "artefacts" / "batches"
+    batches = sorted(p.stem for p in folder.glob("*.sql") if p.stem not in held)
+    assert len(batches) >= 4
+
+    snapshot.capture(tmp_path / "before")
+
+    index = json.loads((tmp_path / "before" / snapshot.INDEX).read_text(encoding="utf-8"))
+    captured = {i.removeprefix("batch:").rpartition("/")[2].removesuffix(".sql"): i
+                for i in index if i.startswith("batch:")}
+    assert sorted(captured) == batches, sorted(captured)
+    assert {i.casefold() for i in index if not i.startswith("batch:")} == schema_objects
+    assert "RetailSample.sales.vOrderTotals" in index                  # a key of an artefact captured before, as it was
+    for identity in captured.values():
+        record = json.loads((tmp_path / "before" / snapshot.record_name(identity)).read_text(encoding="utf-8"))
+        assert index[identity] == "generated" and record["file"]["text"].strip(), identity
+
+    changed = captured["load_price_staging"]
+    real = engine._generate_artefact
+
+    def generating_other_code(snapshot_, identity, *args):
+        built = real(snapshot_, identity, *args)
+        if identity != changed:
+            return built
+        file = dataclasses.replace(built.file, text=built.file.text + "# a change made for the test\n")
+        return dataclasses.replace(built, file=file)
+
+    monkeypatch.setattr(engine, "_generate_artefact", generating_other_code)
+    snapshot.capture(tmp_path / "after")
+
+    [difference] = snapshot.compare(tmp_path / "before", tmp_path / "after")
+    assert difference.startswith(snapshot.record_name(changed)), difference
+    assert snapshot.main(["compare", str(tmp_path / "before"), str(tmp_path / "after")]) == 1
+
+
+# ---------------------------------------------------------------- a capture that misses an artefact is a failed one
+
+def extracting_without(monkeypatch, lost: list[str], renamed: dict[str, str] | None = None) -> None:
+    """The extraction, with the artefacts in `lost` gone from it and those in `renamed` under another identity, as when a
+    file of the corpus is deleted or renamed."""
+    from migrt.sources.sqlserver import extractor
+
+    real = extractor.build
+    gone = {i.casefold() for i in lost}
+    other = {old.casefold(): new for old, new in (renamed or {}).items()}
+
+    def build(*args, **kwargs):
+        found = real(*args, **kwargs)
+        objects = tuple(dataclasses.replace(o, identity=other.get(o.identity.casefold(), o.identity))
+                        for o in found.objects if o.identity.casefold() not in gone)
+        assert len(objects) == len(found.objects) - sum(o.identity.casefold() in gone for o in found.objects)
+        return dataclasses.replace(found, objects=objects)
+
+    monkeypatch.setattr(extractor, "build", build)
+
+
+def a_trigger(held_out: bool) -> tuple[str, str]:
+    """One trigger of the manifest (nothing imports a trigger): its name, and its catalog identity."""
+    entries = json.loads(membership.MANIFEST.read_text(encoding="utf-8"))["artefacts"]
+    entry = min((e for e in entries if e["type"] == "trigger" and (e["set"] == membership.HOLD_OUT) == held_out),
+                key=lambda e: (e["database"], e["name"]))
+    return entry["name"], f"{entry['database']}.{entry['name']}"
+
+
+def names_it(text: str, name: str) -> bool:
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text, re.IGNORECASE) is not None
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("renamed", [False, True], ids=["a batch deleted", "a batch renamed"])
+def test_5_a_capture_that_misses_an_artefact_is_failed_and_refused(tmp_path, monkeypatch, capsys, renamed):
+    from migrt import engine
+
+    batch = "batch:RetailSample/sales_by_region_report.sql"
+    trigger_name, trigger = a_trigger(held_out=False)
+    held_name, held = a_trigger(held_out=True)                       # out of the scope, so never named
+    if renamed:
+        extracting_without(monkeypatch, [trigger, held], {batch: "batch:RetailSample/region_totals_v2.sql"})
+    else:
+        extracting_without(monkeypatch, [batch, trigger, held])
+    broken = "RetailSample.sales.vOrderTotals"                        # fails to generate, as recorded: it is not missing
+    listed = {broken: {"error": "a failure made for the test", "why": "a test's expected failure"}}
+    monkeypatch.setattr(snapshot, "expected_failures", lambda *_: listed)
+    real = engine._generate_artefact
+
+    def failing(snapshot_, identity, *args):
+        if identity == broken:
+            raise RuntimeError("a failure made for the test")
+        return real(snapshot_, identity, *args)
+
+    monkeypatch.setattr(engine, "_generate_artefact", failing)
+    out = tmp_path / "capture"
+
+    code = snapshot.main(["capture", str(out)])
+
+    said = capsys.readouterr().out
+    assert code == 1 and "failed capture" in said, said
+    for missing in ("sales_by_region_report", trigger_name):
+        assert names_it(said, missing), said
+    assert not names_it(said, "vOrderTotals"), said
+    assert not names_it(said, held_name) and not membership.Membership.load().mentions_held_out(said)
+
+    # compared as the command is, by a process that did not make the capture: it knows only what the directory holds
+    fresh = importlib.util.spec_from_file_location("generation_snapshot_later", TOOL)
+    assert fresh is not None and fresh.loader is not None
+    later = importlib.util.module_from_spec(fresh)
+    fresh.loader.exec_module(later)
+    monkeypatch.setattr(later, "expected_failures", lambda *_: listed)
+    assert later.main(["compare", str(out), str(out)]) == 2
+    assert "identical" not in capsys.readouterr().out
+
+
+@pytest.mark.slow
+def test_5_only_a_missing_artefact_of_the_requested_scope_is_named(tmp_path, monkeypatch):
+    from migrt import engine
+
+    trigger_name, trigger = a_trigger(held_out=False)
+    held_name, held = a_trigger(held_out=True)
+    extracting_without(monkeypatch, ["batch:RetailSample/customer_dedup.sql", trigger, held])
+
+    def generating_nothing(*args):                                     # no held-out artefact is ever generated
+        raise RuntimeError("not generated in this test")
+
+    monkeypatch.setattr(engine, "_generate_artefact", generating_nothing)
+
+    with pytest.raises(snapshot.CaptureFailed) as failed:
+        snapshot.capture(tmp_path / "capture", "hold-out")
+
+    said = str(failed.value)
+    assert names_it(said, held_name), "the missing artefact of the scope is not named"
+    assert not names_it(said, trigger_name) and not names_it(said, "customer_dedup"), "one outside the scope is named"

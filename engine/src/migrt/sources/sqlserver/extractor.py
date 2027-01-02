@@ -526,7 +526,7 @@ def check_version(props: dict) -> None:
                                 f"Server itself is (spec section 16). Nothing was read.")
     major = int(str(props["ProductVersion"]).split(".")[0])
     if major not in SUPPORTED_MAJOR_VERSIONS:
-        when = "before 2017 is not built yet (issue #74)" if major < 14 else "is not a listed version"
+        when = "before 2017 is not built yet" if major < 14 else "is not a listed version"
         raise UnsupportedServer(f"SQL Server {props['ProductVersion']}: extraction from a version {when} "
                                 f"(spec section 16). Nothing was read.")
 
