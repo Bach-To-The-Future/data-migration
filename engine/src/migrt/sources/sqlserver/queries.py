@@ -37,6 +37,8 @@ PIVOT_AGGREGATES = {"SUM": "sum", "AVG": "average", "MIN": "minimum", "MAX": "ma
 # Why a read of a global temp table that nothing in the artefact creates is manual work.
 GLOBAL_NOT_CREATED = ("the global temp table {0} is not created by any statement before this one in the artefact: it "
                       "depends on another session, so it is manual work")
+GLOBAL_KEPT = ("the global temp table {0} is not in scope here: a statement that creates it is kept as written, so it "
+               "declares nothing")
 
 
 class Queries(Expressions):
@@ -577,9 +579,16 @@ class Queries(Expressions):
             attrs["hints"] = hints
         return Node("read_table", self.span(ref), None, attrs)
 
+    def refuse_unmade_global(self, ref, name: str) -> None:
+        """Nothing reads or writes a global temp table that only a statement kept as written creates."""
+        if name.casefold() in self.unmade_global_tables and name.casefold() not in self.temp_tables:
+            raise Opaque(ref, GLOBAL_KEPT.format(name))
+
     def temp_table_reference(self, ref, parts: tuple[str, ...], alias: str) -> Node:
         base = parts[-1]
         found = self.temp_tables.get(base.casefold()) if len(parts) == 1 else None
+        if found is None:
+            self.refuse_unmade_global(ref, base)
         if is_global_temp_table(base):
             if found is None:       # made by another session: nothing here creates it, so this read is manual work
                 node = self.external(ref, ".".join(parts), GLOBAL_NOT_CREATED.format(".".join(parts)), alias)
@@ -609,7 +618,8 @@ class Queries(Expressions):
         name = str(ref.Variable.Name)
         found = self.row_sets.get(name.casefold())
         if found is None:
-            raise Opaque(ref, f"{name} is not a table variable declared before this point in its batch")
+            raise Opaque(ref, f"{name} is not a table variable declared before this point in its batch: it may "
+                                  "have been declared by a definition kept as written, or in another batch")
         declared, columns = found
         alias = str(ref.Alias.Value) if ref.Alias is not None else declared
         self.register(ref, Relation(alias, dict(columns), None))

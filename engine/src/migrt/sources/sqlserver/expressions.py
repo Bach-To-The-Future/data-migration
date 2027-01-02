@@ -120,6 +120,7 @@ class Expressions:
         self.variables: dict[str, tuple[str, VType]] = {}     # parameters and declared variables, by folded name
         self.row_sets: dict[str, tuple[str, dict[str, VType]]] = {}       # table variables
         self.temp_tables: dict[str, tuple[str, dict[str, VType]]] = {}   # temp tables that may exist here
+        self.unmade_global_tables: set[str] = set()   # global temp tables whose creating statement is kept as written
         self.xml_namespaces: list[str] = []
 
     # ------------------------------------------------------------------ helpers
@@ -1172,7 +1173,7 @@ class Expressions:
             (value,) = self.args(e, params, 1)
             function = self.one(e, "frame_value", value.value_type, [value],
                                 {"end": "first" if name == "FIRST_VALUE" else "last"})
-        elif name in AGGREGATES:
+        elif name in AGGREGATES and hasattr(self, "fn_" + name.lower()):
             function = getattr(self, "fn_" + name.lower())(e, params)
         else:
             raise Opaque(e, f"{name} OVER (...) is not lowered yet")

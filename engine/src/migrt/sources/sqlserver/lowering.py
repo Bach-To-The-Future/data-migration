@@ -124,10 +124,13 @@ class Lowering(Errors):
         else:
             body = "table_function_body"
             declared = return_type.DeclareTableVariableBody
-            attrs.update(form="multi_statement", return_variable=str(declared.VariableName.Value))
-            attrs["returns"] = [{"name": str(c.ColumnIdentifier.Value), "type": self.data_type(c.DataType).to_json()}
-                                for c in declared.Definition.ColumnDefinitions]
-            self.declare_return_variable(declared)
+            attrs.update(form="multi_statement", return_variable=str(declared.VariableName.Value), returns=[])
+            try:
+                self.declare_return_variable(declared)       # first: it refuses a column that has no type to read
+                attrs["returns"] = [{"name": str(c.ColumnIdentifier.Value), "type": self.data_type(c.DataType).to_json()}
+                                    for c in declared.Definition.ColumnDefinitions]
+            except Opaque as opaque:
+                children.append(as_role(self.opaque_statement(declared, opaque.reason, opaque.unlowered), "statement"))
             children += self.statements(statement)
         return Node(body, self.span(statement), None, attrs, children)
 
