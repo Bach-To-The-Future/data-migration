@@ -14,11 +14,16 @@ lies inside a fragment is named in that fragment's reason; the others are named 
 The body is the one the artefact's type has, with the fragments as its statements: a script has one `batch` per `GO`
 (a `GO` with a count, which runs its batch that many times, is kept as the batch's `separator`), and a view or an
 inline function, which is one query with no boundary a lexer can find, is one fragment, its `query`.
+
+Where the lexer cannot read the text to its end (an unclosed quote or comment, say), nothing from there on is written:
+a secret in it may be unmarked. The fragment says where that part is, and parser messages, which may quote it, are
+withheld.
 """
 from __future__ import annotations
 
 import bisect
 import dataclasses
+import re
 
 from ...core import scopes, secrets, vocabulary
 from ...core.catalog import CatalogReader
@@ -100,6 +105,11 @@ def divide_text(tokens: list[parser.Token], text: str) -> list[Batch]:
         if t.kind in ("space", "end"):
             i += 1
             continue
+        if t.kind == "unread":                     # a piece of its own, which is not written
+            settle()
+            pieces.append(Piece(t.offset, t.end))
+            i += 1
+            continue
         if t.kind == "go":
             found = _separator_end(tokens, i, text)
             if found is not None:
@@ -131,7 +141,7 @@ def divide_text(tokens: list[parser.Token], text: str) -> list[Batch]:
 
 class _Lines:
     def __init__(self, text: str):
-        self.starts = [0] + [i + 1 for i, c in enumerate(text) if c == "\n"]
+        self.starts = [0] + [m.end() for m in re.finditer(r"\r\n|\r|\n", text)]     # the lines the parser counts
 
     def position(self, offset: int) -> tuple[int, int]:
         line = bisect.bisect_right(self.starts, offset)
@@ -150,7 +160,12 @@ def lower_unparsed(reader: CatalogReader, identity: str, text: str, compatibilit
         raise ValueError(f"{identity} is a {artefact_type}, which has no body to divide")
     marked = [secrets.SecretSpan.from_json(s) for s in reader.value(identity, "secrets") if s["fact"] == "source_text"]
     lines = _Lines(text)
-    batches = divide_text(parser.tokens(text, compatibility_level, quoted_identifier), text)
+    tokens = parser.tokens(text, compatibility_level, quoted_identifier)
+    batches = divide_text(tokens, text)
+    stop = next((t.offset for t in tokens if t.kind == "unread"), len(text))   # nothing from here on is written
+    file = reader.value(identity, "file") if reader.has_fact(identity, "file") else identity
+    unread = (f"the lexer cannot read {file} from line {lines.position(stop)[0]} on, so nothing from there is written "
+              "here: convert that part from the file") if stop < len(text) else None
     settings: set[str] = set()
     placed: set[int] = set()
 
@@ -158,28 +173,33 @@ def lower_unparsed(reader: CatalogReader, identity: str, text: str, compatibilit
 
     def quoted(message: str) -> str:
         """A parser message quotes the source near the error: a marked secret in it is masked like the text is."""
+        if unread:
+            return "(message withheld: it may quote the part not written)"
         for index, span in enumerate(ordered):
             value = text[span.start:span.end]
             if value and value in message:
                 name = secrets.setting_name(identity, index)
                 message = message.replace(value, secrets.placeholder(name))
                 settings.add(name)
-        return message
+        return " ".join(message.splitlines())       # it goes into a one-line comment of the generated file
 
     def fragment(piece: Piece, role: str) -> Node:
         span = lines.span(piece.start, piece.end)
         inside = [e for e in errors if (span.start_line, span.start_column) <= (e.line, e.column)
                   <= (span.end_line, span.end_column)]
         placed.update(id(e) for e in inside)
-        reason = REASON + "".join(f"; the parser reported at L{e.line}:{e.column}: {quoted(e.message)}" for e in inside)
-        shown, used = secrets.mask(text[piece.start:piece.end], marked, prefix=identity, offset=piece.start)
+        cut = piece.end > stop
+        reason = (f"the artefact did not parse, and {unread}" if cut else REASON) + "".join(
+            f"; the parser reported at L{e.line}:{e.column}: {quoted(e.message)}" for e in inside)
+        shown, used = secrets.mask(text[piece.start:min(piece.end, stop)], marked, prefix=identity, offset=piece.start)
         settings.update(used)
+        shown = shown or "(not written)"
         return Node("opaque_fragment", span, UNKNOWN, {"reason": reason, "text": shown, "scope_barrier": True,
                                                        "references": []}, role=role)
 
     attrs: dict = {"options": [], "ansi_nulls": bool(reader.value(identity, "ansi_nulls", SOURCE)),
                    "quoted_identifier": bool(reader.value(identity, "quoted_identifier", SOURCE)), "name": identity}
-    assumptions = [UNKNOWNS]
+    assumptions = [UNKNOWNS] + ([f"Part of the artefact is missing here: {unread}."] if unread else [])
     whole = lines.span(0, len(text))
     if artefact_type == "query_batch":
         children = []
