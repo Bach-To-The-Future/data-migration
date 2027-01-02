@@ -62,8 +62,7 @@ def _value(fragment, text: str):
     if kind == "NullLiteral":
         return None
     if kind == "UnaryExpression" and _name(fragment.Expression) == "IntegerLiteral":
-        return int(re.sub(r"[\s()]", "", text[int(fragment.StartOffset):int(fragment.StartOffset) +
-                                              int(fragment.FragmentLength)]))
+        return int(re.sub(r"[\s()]", "", text[slice(*parser.bounds(fragment))]))
     if kind == "VariableReference":
         return ("variable", str(fragment.Name))
     raise _Unreadable(f"an expression ({kind})")
@@ -88,8 +87,8 @@ def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
 
     def visit(f) -> None:
         # The visitor is called once per type in a node's hierarchy: keep each call once.
-        if _name(f) == "ExecuteSpecification" and (int(f.StartOffset), int(f.FragmentLength)) not in seen:
-            seen.add((int(f.StartOffset), int(f.FragmentLength)))
+        if _name(f) == "ExecuteSpecification" and parser.bounds(f) not in seen:
+            seen.add(parser.bounds(f))
             calls.append(f)
     parser.walk(parsed.tree, visit)
     jobs: dict[str, ScriptedJob] = {}

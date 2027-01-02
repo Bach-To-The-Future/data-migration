@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import dataclasses
 
-from .parser import Parsed, walk
+from .parser import Parsed, bounds, position, walk
 
 OWN_NAME = {"CreateViewStatement": "SchemaObjectName", "AlterViewStatement": "SchemaObjectName",
             "CreateOrAlterViewStatement": "SchemaObjectName", "CreateFunctionStatement": "Name",
@@ -61,7 +61,7 @@ def _parts(schema_object_name) -> tuple[str, ...]:
 
 
 def _key(fragment) -> tuple[int, int]:
-    return int(fragment.StartOffset), int(fragment.FragmentLength)
+    return bounds(fragment)
 
 
 def _aliases(from_clause) -> dict[str, tuple[int, int]]:
@@ -130,11 +130,11 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
         if kind == "FunctionCall" and f.CallTarget is not None and _name(f.CallTarget) == "MultiPartIdentifierCallTarget":
             calls.append(f)
         if kind == "OpenQueryTableReference":
-            external.append(Found((_value(f.LinkedServer) or "",), "object", int(f.StartLine), int(f.StartColumn),
+            external.append(Found((_value(f.LinkedServer) or "",), "object", *position(f),
                                   "linked server (OPENQUERY)"))
         if kind in ("OpenRowsetTableReference", "AdHocTableReference", "BulkOpenRowset"):
             external.append(Found(({"AdHocTableReference": "OPENDATASOURCE"}.get(kind, "OPENROWSET"),), "object",
-                                  int(f.StartLine), int(f.StartColumn),
+                                  *position(f),
                                   "ad hoc connection (OPENROWSET or OPENDATASOURCE)"))
 
     walk(parsed.tree, visit)
@@ -162,11 +162,11 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
         schema = parts[-2] if len(parts) >= 2 else "sys"
         if namespace == "type" and schema.casefold() == "sys" and base.casefold() in system_types:
             continue
-        found.append(Found(parts, namespace, int(f.StartLine), int(f.StartColumn), write=key in writes))
+        found.append(Found(parts, namespace, *position(f), write=key in writes))
     for call in calls:
         target = [str(i.Value) for i in call.CallTarget.MultiPartIdentifier.Identifiers]
         if len(target) == 1 and (target[0].casefold() in local or target[0].casefold() not in schemas):
             continue   # a method call on a column or alias, such as Location.STDistance(...)
-        found.append(Found((*target, str(call.FunctionName.Value)), "object", int(call.StartLine), int(call.StartColumn)))
+        found.append(Found((*target, str(call.FunctionName.Value)), "object", *position(call)))
     found += external
     return sorted(set(found), key=lambda r: (r.line, r.column, r.parts))

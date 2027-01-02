@@ -24,7 +24,7 @@ from ...core.catalog import CatalogReader
 from ...core.ir import UNKNOWN, Node, VType
 from . import collations, names
 from . import types as T
-from .parser import Parsed, walk
+from .parser import Parsed, bounds, walk
 
 AGGREGATES = {"COUNT", "COUNT_BIG", "SUM", "AVG", "MIN", "MAX", "STDEV", "STDEVP", "VAR", "VARP", "STRING_AGG",
               "GROUPING", "GROUPING_ID", "CHECKSUM_AGG", "APPROX_COUNT_DISTINCT"}
@@ -135,7 +135,8 @@ class Expressions:
         return text
 
     def text_of(self, fragment) -> str:
-        return self.source(int(fragment.StartOffset), int(fragment.FragmentLength))
+        start, end = bounds(fragment)
+        return self.source(start, end - start)
 
     def span(self, fragment):
         return self.parsed.span(fragment)
@@ -152,8 +153,8 @@ class Expressions:
 
         def visit(f):
             kind = type_name(f)
-            if kind.endswith(("TableHint", "OptimizerHint")) and int(f.StartOffset) not in seen:
-                seen.add(int(f.StartOffset))
+            if kind.endswith(("TableHint", "OptimizerHint")) and bounds(f)[0] not in seen:
+                seen.add(bounds(f)[0])
                 hints.append(self.query_hint(f) if kind.endswith("OptimizerHint") else self.text_of(f))
             if kind == "ColumnReferenceExpression" and str(f.ColumnType) == "Regular":
                 reads.add(".".join(str(i.Value) for i in f.MultiPartIdentifier.Identifiers))
@@ -188,10 +189,10 @@ class Expressions:
         def visit(f):
             kind = type_name(f)
             if kind in ("ScalarSubquery", "QueryDerivedTable"):
-                skip.append((int(f.StartOffset), int(f.StartOffset) + int(f.FragmentLength)))
+                skip.append(bounds(f))
             elif kind == "FunctionCall" and f.CallTarget is None and f.OverClause is None \
                     and str(f.FunctionName.Value).upper() in AGGREGATES:
-                calls.append(int(f.StartOffset))
+                calls.append(bounds(f)[0])
         walk(fragment, visit)
         return any(not any(a <= offset < b for a, b in skip) for offset in calls)
 
@@ -381,8 +382,8 @@ class Expressions:
     def literal(self, e, type_: VType, value) -> Node:
         """A constant. One inside a marked secret lowers to its named setting, never to the literal (spec section 3)."""
         node = self.node("literal", e, type_, {"value": value})
-        start = int(e.StartOffset)
-        overlapping = secrets.mask(self.parsed.text[start:start + int(e.FragmentLength)], self.secrets,
+        start, end = bounds(e)
+        overlapping = secrets.mask(self.parsed.text[start:end], self.secrets,
                                    prefix=self.identity, offset=start)[1]
         if overlapping:
             self.settings.update(overlapping)
