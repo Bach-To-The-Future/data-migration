@@ -12,7 +12,8 @@ and property elements (format 3, 2008).
 A package saved with "encrypt all" (protection levels 3 and 4) cannot be inventoried without
 its key; it is recorded as present, with the reason, and is manual work like any other.
 Likely secrets are marked: every connection string whole, every value the package marks
-sensitive, and the T-SQL patterns in the SQL and the variables' values.
+sensitive, every variable or precedence-constraint expression that names a credential, and the
+T-SQL patterns in the SQL, the variables' values and the other expressions.
 """
 from __future__ import annotations
 
@@ -208,6 +209,9 @@ def inventory(text: str) -> Inventory:
         mark("tasks", secrets.in_text(t["sql"] or ""), row, "sql")
     for row, c in enumerate(reader.components):
         mark("components", secrets.in_text(c["sql"] or ""), row, "sql")
+    for fact, entries in (("variables", variables), ("precedence_constraints", reader.precedence)):
+        for row, entry in enumerate(entries):
+            mark(fact, secrets.in_expression(entry["expression"] or ""), row, "expression")
 
     sql, tables = [], []
     for row, t in enumerate(reader.tasks):
