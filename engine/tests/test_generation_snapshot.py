@@ -364,19 +364,27 @@ def test_5_a_capture_that_misses_an_artefact_is_failed_and_refused(tmp_path, mon
     batch = "batch:RetailSample/sales_by_region_report.sql"
     trigger_name, trigger = a_trigger(held_out=False)
     held_name, held = a_trigger(held_out=True)                       # out of the scope, so never named
+    # One of each other type, none of which another artefact uses: no failure to generate can name it.
+    others = ["ref.vActiveCustomers", "ref.fnSafeRatio", "ref.uspUpsertCustomer"]      # view, function, procedure
+    lost = [trigger, held, *(f"RetailSample.{name}" for name in others)]
     if renamed:
-        extracting_without(monkeypatch, [trigger, held], {batch: "batch:RetailSample/region_totals_v2.sql"})
+        extracting_without(monkeypatch, lost, {batch: "batch:RetailSample/region_totals_v2.sql"})
     else:
-        extracting_without(monkeypatch, [batch, trigger, held])
+        extracting_without(monkeypatch, [batch, *lost])
     broken = "RetailSample.sales.vOrderTotals"                        # fails to generate, as recorded: it is not missing
     listed = {broken: {"error": "a failure made for the test", "why": "a test's expected failure"}}
     monkeypatch.setattr(snapshot, "expected_failures", lambda *_: listed)
     real = engine._generate_artefact
+    others_failed = []                     # failures of generation beyond the made one, whose messages could name anything
 
     def failing(snapshot_, identity, *args):
         if identity == broken:
             raise RuntimeError("a failure made for the test")
-        return real(snapshot_, identity, *args)
+        try:
+            return real(snapshot_, identity, *args)
+        except Exception:
+            others_failed.append(identity)
+            raise
 
     monkeypatch.setattr(engine, "_generate_artefact", failing)
     out = tmp_path / "capture"
@@ -385,8 +393,9 @@ def test_5_a_capture_that_misses_an_artefact_is_failed_and_refused(tmp_path, mon
 
     said = capsys.readouterr().out
     assert code == 1 and "failed capture" in said, said
-    for missing in ("sales_by_region_report", trigger_name):
+    for missing in ("sales_by_region_report", trigger_name, *others):
         assert names_it(said, missing), said
+    assert not others_failed                          # so it is no generation error that names them
     assert not names_it(said, "vOrderTotals"), said
     assert not names_it(said, held_name) and not membership.Membership.load().mentions_held_out(said)
 
@@ -396,7 +405,11 @@ def test_5_a_capture_that_misses_an_artefact_is_failed_and_refused(tmp_path, mon
     later = importlib.util.module_from_spec(fresh)
     fresh.loader.exec_module(later)
     monkeypatch.setattr(later, "expected_failures", lambda *_: listed)
-    assert later.main(["compare", str(out), str(out)]) == 2
+    try:
+        refused_with = later.main(["compare", str(out), str(out)])
+    except SystemExit as stopped:                      # a capture that left no directory is refused by the parser
+        refused_with = stopped.code
+    assert refused_with == 2
     assert "identical" not in capsys.readouterr().out
 
 
