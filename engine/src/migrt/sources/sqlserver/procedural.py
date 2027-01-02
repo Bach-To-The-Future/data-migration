@@ -42,12 +42,13 @@ from __future__ import annotations
 
 import copy
 import re
+from decimal import Decimal
 
 from ...core.ir import Node, VType
 from ...core.scopes import is_global_temp_table
 from . import collations, names
 from . import types as T
-from .expressions import UNLOWERED, Opaque, Relation, as_role, type_name
+from .expressions import UNLOWERED, Opaque, Relation, as_role, type_name, unwrapped
 from .parser import walk
 from .queries import GLOBAL_NOT_CREATED, Queries
 
@@ -93,6 +94,17 @@ def _fills(node: Node, target: VType) -> bool:
     return held == int(target.length())
 
 
+def _signed(expression) -> int:
+    """The value of a number written with or without a sign, as an IDENTITY seed or increment is."""
+    expression = unwrapped(expression)
+    if type_name(expression) == "UnaryExpression" and str(expression.UnaryExpressionType) == "Negative":
+        return -_signed(expression.Expression)
+    value = Decimal(str(expression.Value))             # a decimal identity column's may be written `1.`
+    if value != int(value):
+        raise Opaque(expression, "an IDENTITY seed or increment that is not a whole number is not lowered yet")
+    return int(value)
+
+
 class Procedural(Queries):
     return_type: VType | None = None          # what a scalar function returns, set while lowering its body
 
@@ -111,6 +123,7 @@ class Procedural(Queries):
     def statement(self, s) -> list[Node]:
         kind = type_name(s)
         method = getattr(self, "s_" + kind, None)
+        declared = dict(self.variables), dict(self.row_sets), dict(self.temp_tables)
         try:
             if method is not None:
                 return method(s)
@@ -123,6 +136,10 @@ class Procedural(Queries):
                 return [self.schema_change(s)]
             raise Opaque(s, f"{kind} is not lowered yet: it is kept as written")
         except Opaque as opaque:
+            self.variables, self.row_sets, self.temp_tables = declared     # kept as written, it declares nothing
+            made = s.SchemaObjectName if kind == "CreateTableStatement" else s.Into if kind == "SelectStatement" else None
+            if made is not None and is_global_temp_table(str(made.BaseIdentifier.Value)):
+                self.unmade_global_tables.add(str(made.BaseIdentifier.Value).casefold())
             return [self.opaque_statement(s, opaque.reason, opaque.unlowered)]
 
     def schema_change(self, s) -> Node:
@@ -274,8 +291,8 @@ class Procedural(Queries):
         return out
 
     def s_SetVariableStatement(self, s) -> list[Node]:
-        if s.Variable is None or s.CursorDefinition is not None:
-            raise Opaque(s, "SET of a cursor or a property is not lowered yet")
+        if s.Variable is None or s.CursorDefinition is not None or s.Identifier is not None:
+            raise Opaque(s, "SET of a cursor, a property or a method call is not lowered yet")
         name = str(s.Variable.Name)
         found = self.variables.get(name.casefold())
         if found is None:
@@ -316,6 +333,8 @@ class Procedural(Queries):
             name = str(cd.ColumnIdentifier.Value)
             if cd.DefaultConstraint is not None or cd.ComputedColumnExpression is not None or cd.GeneratedAlways is not None:
                 raise Opaque(cd, f"column {name}: a default, a computed column or a generated column is not lowered yet")
+            if cd.DataType is None:                   # a bare `timestamp`
+                raise Opaque(cd, f"column {name}: a column written without a data type is not lowered yet")
             column_label = collations.Label(str(cd.Collation.Value), collations.COLUMN) if cd.Collation is not None else label
             t = self.data_type(cd.DataType, label=column_label)
             nullable, in_key = None, False
@@ -339,8 +358,8 @@ class Procedural(Queries):
             identity = None
             if cd.IdentityOptions is not None:
                 options = cd.IdentityOptions
-                identity = {"seed": int(str(options.IdentitySeed.Value)) if options.IdentitySeed is not None else 1,
-                            "increment": int(str(options.IdentityIncrement.Value))
+                identity = {"seed": _signed(options.IdentitySeed) if options.IdentitySeed is not None else 1,
+                            "increment": _signed(options.IdentityIncrement)
                             if options.IdentityIncrement is not None else 1}
             if tempdb and T.is_string(t) and cd.Collation is None:
                 self.assumptions.add(TEMPDB_ASSUMPTION)
@@ -455,7 +474,8 @@ class Procedural(Queries):
             name = str(ref.Variable.Name)
             found = self.row_sets.get(name.casefold())
             if found is None:
-                raise Opaque(ref, f"{name} is not a table variable declared before this point in its batch")
+                raise Opaque(ref, f"{name} is not a table variable declared before this point in its batch: it may "
+                                  "have been declared by a definition kept as written, or in another batch")
             columns = dict(found[1])
             return "row_set", found[0], columns, list(columns)
         if kind != "NamedTableReference":
@@ -466,6 +486,8 @@ class Procedural(Queries):
             raise Opaque(ref, "writing through a linked server is not lowered yet")
         if parts[-1].startswith("#"):
             found = self.temp_tables.get(parts[-1].casefold()) if len(parts) == 1 else None
+            if found is None:
+                self.refuse_unmade_global(ref, parts[-1])
             if found is None and is_global_temp_table(parts[-1]):
                 raise Opaque(ref, GLOBAL_NOT_CREATED.format(".".join(parts)))
             if found is None:
@@ -691,13 +713,19 @@ class Procedural(Queries):
         return source, alias, kind, target, values, output
 
     def target_in(self, target, source: Node) -> tuple[str, Node]:
-        """Which row source of the FROM clause an UPDATE or DELETE target names (an alias, or the table's name)."""
+        """Which row source of the FROM clause an UPDATE or DELETE target names (an alias, or the table's name).
+        Only the row sources FROM joins count: one inside a derived table or a subquery is not in scope there."""
+        def joined(node: Node) -> list[Node]:
+            if node.kind not in ("join", "lateral_join"):
+                return [node]
+            return [n for c in node.children if c.role in ("left", "right") for n in joined(c)]
+
         if type_name(target) == "VariableTableReference":
             wanted = str(target.Variable.Name).casefold()
-            matches = [n for n in source.walk() if n.kind == "read_table" and n.attrs.get("row_set", "").casefold() == wanted]
+            matches = [n for n in joined(source) if n.kind == "read_table" and n.attrs.get("row_set", "").casefold() == wanted]
         else:
             parts = tuple(str(i.Value) for i in target.SchemaObject.Identifiers)
-            matches = [n for n in source.walk() if n.kind == "read_table" and len(parts) == 1
+            matches = [n for n in joined(source) if n.kind == "read_table" and len(parts) == 1
                        and self.fold(n.attrs.get("alias", "")) == self.fold(parts[0])]
             if not matches:
                 resolved = None
@@ -706,7 +734,7 @@ class Procedural(Queries):
                         resolved = self.reader.resolve(parts, dict(self.name_context, kinds={"table", "view"}))
                     except names.AmbiguousName:
                         resolved = None
-                matches = [n for n in source.walk() if n.kind == "read_table" and (
+                matches = [n for n in joined(source) if n.kind == "read_table" and (
                     (resolved and n.attrs.get("table") == resolved) or
                     (parts[-1].startswith("#") and (n.attrs.get("temp_table") or n.attrs.get("global_temp_table")
                                                     or "").casefold() == parts[-1].casefold()))]
