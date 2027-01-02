@@ -626,15 +626,16 @@ def _extraction_degradations(findings: dict) -> list[dict]:
         for role in (folder_source.NOT_READ, folder_source.DID_NOT_PARSE):
             files = [f["file"] for f in folder["files"] if f["role"] == role]
             if files:
-                out.append({"kind": "reduced coverage", "where": ", ".join(files),
-                            "text": f"Files {role}: nothing in them is in the catalog."})
+                what = ("nothing in them is in the catalog" if role == folder_source.NOT_READ else
+                        "each is a query batch whose references are not known")
+                out.append({"kind": "reduced coverage", "where": ", ".join(files), "text": f"Files {role}: {what}."})
         if folder["superseded"]:
             out.append({"kind": "reduced coverage", "where": f"{len(folder['superseded'])} statements and files",
                         "text": "Superseded by the live server, the only source of its databases' objects (ADR "
                                 "0025): not replayed, each listed with its reason."})
         if folder["not_replayed"]:
             out.append({"kind": "reduced coverage", "where": f"{len(folder['not_replayed'])} statements",
-                        "text": "Data-definition statements not replayed, each listed with its reason."})
+                        "text": "Statements not replayed, each listed with its reason."})
         if folder["lost_without_a_server"]:
             out.append({"kind": "reduced coverage", "where": "every database read from folders alone",
                         "text": "Lost without a server: " + "; ".join(folder["lost_without_a_server"]) + "."})

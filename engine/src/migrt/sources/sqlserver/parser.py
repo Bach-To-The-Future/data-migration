@@ -114,8 +114,8 @@ def parse(identity: str, text: str, compatibility_level: int, quoted_identifier:
 
 @dataclasses.dataclass(frozen=True)
 class Token:
-    """A lexical token of the text, found without parsing it. `kind` is `go`, `semicolon`, `space`, `comment`, `end`
-    or `other`."""
+    """A lexical token of the text, found without parsing it. `kind` is `go`, `semicolon`, `space`, `comment`, `end`,
+    `other`, or `unread`: all the text from where the lexer could not read on."""
     kind: str
     offset: int
     text: str
@@ -138,13 +138,16 @@ def tokens(text: str, compatibility_level: int, quoted_identifier: bool) -> list
     kinds = {scriptdom.TSqlTokenType.Go: "go", scriptdom.TSqlTokenType.Semicolon: "semicolon",
              scriptdom.TSqlTokenType.WhiteSpace: "space", scriptdom.TSqlTokenType.SingleLineComment: "comment",
              scriptdom.TSqlTokenType.MultilineComment: "comment", scriptdom.TSqlTokenType.EndOfFile: "end"}
-    found, at = [], 0
+    found, at, units = [], 0, 0
     for t in stream:           # the tokens tile the text, so offsets are counted in its characters (.NET counts UTF-16 units)
+        if t.Offset != units:
+            break              # the lexer could not read on
         piece = str(t.Text) if t.Text is not None else ""
         found.append(Token(kinds.get(t.TokenType, "other"), at, piece))
         at += len(piece)
-    if at != len(text):
-        raise ValueError(f"the lexer's tokens cover {at} of the text's {len(text)} characters")
+        units += len(piece) + _astral(piece)
+    if at < len(text):         # what the lexer cannot read is one token
+        found.append(Token("unread", at, text[at:]))
     return found
 
 

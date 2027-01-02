@@ -8,7 +8,7 @@ statements' targets), user-defined types, schema-qualified scalar function calls
 OPENQUERY, OPENROWSET and OPENDATASOURCE as external references. Not references: the
 module's own name, a trigger's table (held as the trigger's `table` fact), names the module
 creates (SELECT INTO, CREATE TABLE), temp tables, table variables, common table expressions,
-aliases, a trigger's `inserted` and `deleted`, system data types, and methods called on a
+aliases (each only where it is in scope), a trigger's `inserted` and `deleted`, system data types, and methods called on a
 column, such as XML's nodes().
 
 A reference is marked `write` where the name is what an INSERT, UPDATE, DELETE, MERGE or
@@ -64,19 +64,23 @@ def _key(fragment) -> tuple[int, int]:
     return bounds(fragment)
 
 
-def _aliases(from_clause) -> dict[str, tuple[int, int]]:
-    """The table names a statement's FROM clause gives an alias, by the alias folded: not those of its subqueries."""
+def _aliases(from_clause) -> dict[str, tuple[int, int] | None]:
+    """A statement's FROM clause's aliases, folded, each with the table name it stands for (None for a derived
+    table, function or variable): not those of its subqueries."""
     found = {}
     pending = [] if from_clause is None else list(from_clause.TableReferences)
     while pending:
         ref = pending.pop()
         kind = _name(ref)
-        if kind in ("QualifiedJoin", "UnqualifiedJoin"):
+        if kind == "OdbcQualifiedJoinTableReference":
+            pending.append(ref.TableReference)
+        elif kind in ("QualifiedJoin", "UnqualifiedJoin"):
             pending += [ref.FirstTableReference, ref.SecondTableReference]
         elif kind == "JoinParenthesisTableReference":
             pending.append(ref.Join)
-        elif kind == "NamedTableReference" and ref.Alias is not None and ref.SchemaObject is not None:
-            found[str(ref.Alias.Value).casefold()] = _key(ref.SchemaObject)
+        elif getattr(ref, "Alias", None) is not None:
+            named = kind == "NamedTableReference" and ref.SchemaObject is not None
+            found[str(ref.Alias.Value).casefold()] = _key(ref.SchemaObject) if named else None
     return found
 
 
@@ -86,7 +90,10 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
     names: list = []                          # (SchemaObjectName fragment, namespace)
     excluded: set[tuple[int, int]] = set()
     types: set[tuple[int, int]] = set()      # names of user-defined types
-    local: set[str] = set()                   # CTE names and aliases, folded
+    ctes: set[tuple[str, int, int]] = set()   # each CTE name, folded, and where it is in scope
+    aliases: set[tuple[str, int, int]] = set()   # each alias, folded, and where what declares it is
+    selections: set[tuple[int, int]] = set()     # the queries and data modifications an alias is seen within
+    hints: list = []                          # the names table hints in OPTION (...) give
     calls: list = []                          # FunctionCall fragments with a call target
     in_from: set[tuple[int, int]] = set()     # names of table-valued function calls in FROM
     external: list[Found] = []
@@ -116,12 +123,20 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
             types.add(_key(f.Name))
         if kind == "SelectStatement" and f.Into is not None:
             excluded.add(_key(f.Into))
-        if kind == "CommonTableExpression":
-            local.add(str(f.ExpressionName.Value).casefold())
+        if getattr(f, "WithCtesAndXmlNamespaces", None) is not None:
+            for cte in f.WithCtesAndXmlNamespaces.CommonTableExpressions:
+                ctes.add((str(cte.ExpressionName.Value).casefold(), _key(cte)[0], _key(f)[1]))
+        if kind == "TableHintsOptimizerHint" and f.ObjectName is not None:
+            hints.append(f.ObjectName)
         if kind.endswith("TableReference") or kind == "QueryDerivedTable":
             alias = getattr(f, "Alias", None)
             if alias is not None:
-                local.add(str(alias.Value).casefold())
+                aliases.add((str(alias.Value).casefold(), *_key(f)))
+        if kind in ("QuerySpecification", "InsertSpecification", "UpdateSpecification", "DeleteSpecification",
+                    "MergeSpecification"):
+            selections.add(_key(f))
+        if kind == "MergeSpecification" and f.TableAlias is not None:
+            aliases.add((str(f.TableAlias.Value).casefold(), *_key(f.Target)))
         if kind in ("InsertSpecification", "UpdateSpecification", "DeleteSpecification", "MergeSpecification"):
             if f.Target is not None and _name(f.Target) == "NamedTableReference":
                 targets.append((f.Target.SchemaObject, getattr(f, "FromClause", None)))
@@ -138,10 +153,25 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
                                   "ad hoc connection (OPENROWSET or OPENDATASOURCE)"))
 
     walk(parsed.tree, visit)
+    # An alias is in scope throughout the smallest query or data modification around what declares it.
+    visible = set(ctes)
+    for name, start, end in aliases:
+        around = [(s, e) for s, e in selections if s <= start and end <= e]
+        visible.add((name, *min(around, key=lambda b: b[1] - b[0], default=(start, end))))
+
+    def in_scope(name: str, at: int, names=visible) -> bool:
+        return any(n == name.casefold() and start <= at < end for n, start, end in names)
+
     writes = set()
     for target, from_clause in targets:
         alias = "" if target.SchemaIdentifier is not None else str(target.BaseIdentifier.Value).casefold()
-        writes.add(_aliases(from_clause).get(alias, _key(target)))
+        from_aliases = _aliases(from_clause)
+        if alias in from_aliases:
+            excluded.add(_key(target))
+        writes.add(from_aliases.get(alias) or _key(target))
+    declared = {name for name, _, _ in ctes | aliases}
+    excluded |= {_key(h) for h in hints   # a hint names a table source by its exposed name
+                 if h.SchemaIdentifier is None and str(h.BaseIdentifier.Value).casefold() in declared}
 
     found: list[Found] = []
     for f in names:
@@ -154,9 +184,9 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
             continue
         namespace = "type" if key in types else "object"
         if len(parts) == 1 and namespace == "object":
-            if base.casefold() in local or (in_trigger and base.casefold() in PSEUDO_TABLES):
+            if in_scope(base, key[0], ctes) or (in_trigger and base.casefold() in PSEUDO_TABLES):
                 continue
-        if key in in_from and len(parts) >= 2 and (parts[0].casefold() in local or
+        if key in in_from and len(parts) >= 2 and (in_scope(parts[0], key[0]) or
                                                    (len(parts) == 2 and parts[0].casefold() not in schemas)):
             continue   # a method on a column, such as alias.Resume.nodes(...) or Instructions.nodes(...)
         schema = parts[-2] if len(parts) >= 2 else "sys"
@@ -165,7 +195,7 @@ def find(parsed: Parsed, system_types: set[str], schemas: set[str]) -> list[Foun
         found.append(Found(parts, namespace, *position(f), write=key in writes))
     for call in calls:
         target = [str(i.Value) for i in call.CallTarget.MultiPartIdentifier.Identifiers]
-        if len(target) == 1 and (target[0].casefold() in local or target[0].casefold() not in schemas):
+        if len(target) == 1 and (in_scope(target[0], bounds(call)[0]) or target[0].casefold() not in schemas):
             continue   # a method call on a column or alias, such as Location.STDistance(...)
         found.append(Found((*target, str(call.FunctionName.Value)), "object", *position(call)))
     found += external

@@ -338,10 +338,8 @@ def _sets_behaviour(fragment) -> bool:
 def _procedure(statement) -> str | None:
     if _kind(statement) != "ExecuteStatement":
         return None
-    entity = statement.ExecuteSpecification.ExecutableEntity
-    if _kind(entity) != "ExecutableProcedureReference" or entity.ProcedureReference is None:
-        return None
-    return str(entity.ProcedureReference.ProcedureReference.Name.BaseIdentifier.Value).casefold()
+    name = jobs.procedure_name(statement.ExecuteSpecification.ExecutableEntity)
+    return None if name is None else str(name.BaseIdentifier.Value).casefold()
 
 
 def _is_data_definition(statement) -> bool:
@@ -353,17 +351,8 @@ def _is_data_definition(statement) -> bool:
 
 
 def _calls_job_procedures(parsed: parser.Parsed) -> bool:
-    found = []
-
-    def visit(f) -> None:
-        if _kind(f) == "ExecuteSpecification":
-            entity = f.ExecutableEntity
-            if _kind(entity) == "ExecutableProcedureReference" and entity.ProcedureReference is not None:
-                name = str(entity.ProcedureReference.ProcedureReference.Name.BaseIdentifier.Value).casefold()
-                if name == "sp_add_job":
-                    found.append(name)
-    parser.walk(parsed.tree, visit)
-    return bool(found)
+    return any(name is not None and str(name.BaseIdentifier.Value).casefold() == "sp_add_job"
+               for name in (jobs.procedure_name(call.ExecutableEntity) for call in jobs.executions(parsed)))
 
 
 def role_of(parsed: parser.Parsed) -> str:
@@ -987,13 +976,34 @@ class _Replay:
                                   "where": s.where})
 
     def only_column(self, table: _Object, condition) -> str | None:
-        """SQL Server records the column of a table-level check that names exactly one."""
+        """SQL Server records the column of a table-level check that names exactly one, through
+        its properties and methods too."""
+        fold = (lambda x: x) if self.databases[table.database].case_sensitive else str.casefold
+        columns = {fold(c["name"]) for c in table.data["columns"]}
+        # Only these columns have properties and methods: CLR types, and computed columns (no declared type).
+        typed = {fold(c["name"]) for c in table.data["columns"]
+                 if c["type"] is None or _kind(c["type"]) == "UserDataTypeReference"}
         written: set[str] = set()
+
+        def unqualified(ids: list[str]) -> list[str]:
+            """`ids` without a [[database.]schema.]table qualifier that a column follows."""
+            full = [table.database, table.schema, table.name]
+            for qualifier in (full, full[1:], full[2:]):
+                n = len(qualifier)
+                if (len(ids) > n and fold(ids[n]) in columns
+                        and [fold(i) for i in ids[:n]] == [fold(str(q)) for q in qualifier]):
+                    return ids[n:]
+            return ids
 
         def visit(f) -> None:
             if _kind(f) == "ColumnReferenceExpression" and f.MultiPartIdentifier is not None:
-                ids = f.MultiPartIdentifier.Identifiers
-                written.add(str(ids[ids.Count - 1].Value))
+                ids = unqualified([str(i.Value) for i in f.MultiPartIdentifier.Identifiers])
+                written.add(ids[0] if fold(ids[0]) in typed else ids[-1])
+            elif (_kind(f) == "FunctionCall" and f.CallTarget is not None
+                  and _kind(f.CallTarget) == "MultiPartIdentifierCallTarget"):
+                ids = unqualified([str(i.Value) for i in f.CallTarget.MultiPartIdentifier.Identifiers])
+                if fold(ids[0]) in typed:
+                    written.add(ids[0])
         parser.walk(condition, visit)
         try:
             found = {self.column_name(table, name) for name in written}
@@ -1667,6 +1677,9 @@ def extract(files: list[SourceFile], databases: dict[str, DatabaseContext], *,
             parsed = parser.parse(file.label, file.text, context.compatibility_level, True)
         except parser.ParseFailed as failed:
             roles.append({"file": file.label, "role": DID_NOT_PARSE, "reason": str(failed)})
+            # Positions only: the parser's messages quote the file.
+            objects.append(_batch(file, database, p, "the text did not parse: errors at " +
+                                  ", ".join(f"L{e.line}:{e.column}" for e in failed.errors)))
             continue
         role = role_of(parsed)
         roles.append({"file": file.label, "role": role})
@@ -1683,6 +1696,9 @@ def extract(files: list[SourceFile], databases: dict[str, DatabaseContext], *,
                     raise DuplicateCreate(f"agent_job:{job.name}", job_files[job.name], file.label)
                 job_files[job.name] = f"{file.label} line {job.line}"
                 objects.append(_scripted_job(job, file, unread))
+            if not made:    # no job to carry the calls that could not be read
+                replay.not_replayed += [{"file": file.label, "line": u["line"], "statement": "ExecuteStatement",
+                                         "reason": f"{u['procedure']}: {u['reason']}"} for u in unread]
         elif role == DATA_DEFINITION:
             found = statements_of(file, parsed, databases)
             if databases[database].live:
@@ -1704,7 +1720,7 @@ def extract(files: list[SourceFile], databases: dict[str, DatabaseContext], *,
             pending.append((obj.identity, _module_references(obj, databases, engagement)))
     objects.append(CatalogObject(FOLDERS_IDENTITY, "folder_extraction", (
         Fact("skeleton", "files", roles, Provenance("file", "every file in the folders")),
-        Fact("skeleton", "not_replayed", replay.not_replayed, Provenance("file", "the data-definition files")),
+        Fact("skeleton", "not_replayed", replay.not_replayed, Provenance("file", "the data-definition files and job scripts")),
         Fact("skeleton", "superseded", superseded, Provenance("file", "files beside a live server")),
         Fact("skeleton", "lost_without_a_server",
              [] if live else list(LOST_WITHOUT_A_SERVER), Provenance("file", "spec section 3")),
@@ -1734,8 +1750,10 @@ SKIPPED_CROSS_CHECK = {"status": "skipped",
                                  "server"}
 
 
-def _batch(file: SourceFile, database: str, p: Provenance) -> CatalogObject:
+def _batch(file: SourceFile, database: str, p: Provenance, unread: str | None = None) -> CatalogObject:
     text = file.text or ""
+    check = SKIPPED_CROSS_CHECK if unread is None else {"status": "not run", "reason": unread}
+    extra = () if unread is None else (Fact("skeleton", "references_unavailable", unread, p),)
     return CatalogObject(f"batch:{file.label}", "query_batch", (
         Fact("skeleton", "file", file.label, p),
         Fact("skeleton", "database", database, Provenance("assumed", "the database of the folder the file is in, "
@@ -1744,7 +1762,7 @@ def _batch(file: SourceFile, database: str, p: Provenance) -> CatalogObject:
         Fact(SOURCE, "ansi_nulls", True, Provenance("assumed", f"SET ANSI_NULLS {CLIENT_DEFAULT_ON}")),
         Fact(SOURCE, "quoted_identifier", True, Provenance("assumed", f"SET QUOTED_IDENTIFIER {CLIENT_DEFAULT_ON}")),
         Fact("skeleton", "secrets", _marked("source_text", secrets.in_text(text)), p),
-        Fact(SOURCE, "dependency_cross_check", SKIPPED_CROSS_CHECK, p)))
+        Fact(SOURCE, "dependency_cross_check", check, p), *extra))
 
 
 def _batch_references(identity: str, parsed: parser.Parsed, database: str, databases: dict[str, DatabaseContext],

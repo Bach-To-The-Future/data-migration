@@ -79,10 +79,13 @@ class ScriptedJob:
     not_interpreted: list[dict] = dataclasses.field(default_factory=list)
 
 
-def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
-    """The jobs a script creates, from its sp_add_job, sp_add_jobstep, sp_add_jobschedule,
-    sp_add_schedule and sp_attach_schedule calls with named arguments. Returns the jobs and
-    every call the inventory could not read, with the reason (which is never dropped)."""
+# The statements that define a module: what their bodies call is not run by running the script.
+MODULE_STATEMENTS = {f"{verb}{kind}Statement" for verb in ("Create", "Alter", "CreateOrAlter")
+                     for kind in ("Procedure", "Function", "Trigger")}
+
+
+def executions(parsed: parser.Parsed) -> list:
+    """Every EXEC outside the body of a module, in order."""
     calls, seen = [], set()
 
     def visit(f) -> None:
@@ -90,9 +93,126 @@ def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
         if _name(f) == "ExecuteSpecification" and parser.bounds(f) not in seen:
             seen.add(parser.bounds(f))
             calls.append(f)
+    for batch in parsed.tree.Batches:
+        for statement in batch.Statements:
+            if _name(statement) not in MODULE_STATEMENTS:
+                parser.walk(statement, visit)
+    return calls
+
+
+def procedure_name(entity):
+    """The name an EXEC calls, as written; None for a string or a procedure held in a variable."""
+    if _name(entity) != "ExecutableProcedureReference" or entity.ProcedureReference is None:
+        return None
+    reference = entity.ProcedureReference.ProcedureReference
+    return None if reference is None else reference.Name
+
+
+def _control_flow(parsed: parser.Parsed) -> tuple[list[tuple[int, int]], list[tuple[str, int]]]:
+    """Where statements may not run (inside IF, WHILE or TRY/CATCH, and after a RETURN or an
+    unconditional GOTO, to the end of the batch), and where each variable, folded, is given a
+    value."""
+    conditional: list[tuple[int, int]] = []
+    returns: list[int] = []
+    gotos: list[int] = []
+    assigned: list[tuple[str, int]] = []
+
+    def visit(f) -> None:
+        kind, given = _name(f), []
+        if kind in ("IfStatement", "WhileStatement", "TryCatchStatement"):
+            conditional.append(parser.bounds(f))
+        elif kind == "ReturnStatement":
+            returns.append(parser.bounds(f)[0])
+        elif kind == "GoToStatement":
+            gotos.append(parser.bounds(f)[0])
+        elif kind in ("SetVariableStatement", "SelectSetVariable", "AssignmentSetClause"):
+            given = [f.Variable]
+        elif kind == "FetchCursorStatement":
+            given = list(f.IntoVariables)
+        elif kind == "ExecuteSpecification":
+            name = procedure_name(f.ExecutableEntity)
+            adds = name is not None and str(name.BaseIdentifier.Value).casefold() == "sp_add_job"
+            given = [f.Variable] + [
+                p.ParameterValue for p in f.ExecutableEntity.Parameters
+                if _name(p.ParameterValue) == "VariableReference" and (p.IsOutput or (
+                    adds and p.Variable is not None and str(p.Variable.Name).casefold() == "@job_id"))]
+        assigned.extend((str(v.Name).casefold(), parser.bounds(f)[0]) for v in given if v is not None)
     parser.walk(parsed.tree, visit)
+    exits = returns + [at for at in gotos if not any(start <= at < end for start, end in conditional)]
+    for start, end in map(parser.bounds, parsed.tree.Batches):
+        conditional += [(at + 1, end) for at in exits if start <= at < end]
+    return conditional, assigned
+
+
+def _named_jobs(entity, text: str, jobs: dict[str, ScriptedJob], by_variable: dict[str, str]) -> set[str]:
+    """The jobs the script has created that a call may be about: all of them where the
+    inventory cannot tell."""
+    args = {str(p.Variable.Name).casefold().lstrip("@"): p.ParameterValue for p in entity.Parameters
+            if p.Variable is not None}
+    try:
+        name, ident = (_value(args[k], text) if k in args else None for k in ("job_name", "job_id"))
+    except _Unreadable:
+        return set(jobs)
+    if isinstance(name, str):
+        return {job for job in jobs if job.casefold() == name.casefold()}
+    if isinstance(ident, tuple) and ident[1] in by_variable:
+        return {by_variable[ident[1]]}
+    return set(jobs)
+
+
+def _start_step(call, parsed: parser.Parsed, jobs: dict[str, ScriptedJob], by_variable: dict[str, str],
+                given_at: dict[str, int], gone: set[str]) -> bool:
+    """Apply sp_update_job's @start_step_id to a job the script creates, where it certainly
+    applies to it. True where nothing else of the call is left to list."""
+    entity = call.ExecutableEntity
+    procedure = procedure_name(entity)
+    parameters = list(entity.Parameters)
+    args = {str(p.Variable.Name).casefold().lstrip("@"): p.ParameterValue for p in parameters
+            if p.Variable is not None and _name(p.ParameterValue) != "NullLiteral"}
+    if any(p.Variable is None for p in parameters) or procedure is None or procedure.ServerIdentifier is not None:
+        return False
+    database, schema = (None if i is None else str(i.Value).casefold()
+                        for i in (procedure.DatabaseIdentifier, procedure.SchemaIdentifier))
+    if database not in (None, "msdb") or schema not in (None, "", "dbo"):     # not msdb's procedure
+        return False
+    if ("job_name" in args) == ("job_id" in args):
+        return False
+    read = ("start_step_id", "job_name", "job_id")
+    try:
+        step, name, ident = (_value(args[k], parsed.text) if k in args else None for k in read)
+    except _Unreadable:
+        return False
+    at = parser.bounds(call)[0]
+    conditional, assigned = _control_flow(parsed)
+    if any(start <= at < end for start, end in conditional):
+        return False
+    if isinstance(ident, tuple):
+        variable = ident[1]
+        given = given_at.get(variable)
+        if given is None or not any(start <= given and at < end    # a variable lasts one batch
+                                    for start, end in map(parser.bounds, parsed.tree.Batches)):
+            return False
+        if any(v == variable.casefold() and given < where < at for v, where in assigned):
+            return False
+        name = by_variable[variable]
+    if name not in jobs or name in gone:
+        return False
+    job = jobs[name]
+    if not isinstance(step, int) or not 1 <= step <= len(job.steps):
+        return False
+    job.values["start_step_id"] = step
+    job.assumed = [a for a in job.assumed if (a["fact"], a["property"]) != ("job", "start_step_id")]
+    return all(key in read for key in args)
+
+
+def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
+    """The jobs a script creates, from its sp_add_job, sp_add_jobstep, sp_add_jobschedule,
+    sp_add_schedule and sp_attach_schedule calls with named arguments. Returns the jobs and
+    every call the inventory could not read, with the reason (which is never dropped)."""
     jobs: dict[str, ScriptedJob] = {}
     by_variable: dict[str, str] = {}             # @jobId -> job name
+    given_at: dict[str, int] = {}                # @jobId -> where sp_add_job gave it that job's id
+    gone: set[str] = set()                       # jobs an earlier call may have renamed or deleted
     schedules: dict[str, dict] = {}              # sp_add_schedule's schedules, by name and by @variable
     unread: list[dict] = []
     text = parsed.text
@@ -100,18 +220,27 @@ def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
     def note(line: int, procedure: str, reason: str) -> None:
         unread.append({"line": line, "procedure": procedure, "reason": reason})
 
-    for call in calls:
+    for call in executions(parsed):
         entity = call.ExecutableEntity
-        if _name(entity) != "ExecutableProcedureReference" or entity.ProcedureReference is None:
+        name = procedure_name(entity)
+        if name is None:
             continue
-        name = entity.ProcedureReference.ProcedureReference.Name
         procedure = str(name.BaseIdentifier.Value).casefold()
         line = int(call.StartLine)
+        if procedure == "sp_delete_job":
+            gone |= _named_jobs(entity, text, jobs, by_variable)
         if procedure in SCAFFOLDING or not procedure.startswith("sp_"):
             continue
         if procedure not in JOB_PROCEDURES:
             if procedure.startswith(("sp_update_job", "sp_update_schedule", "sp_delete_jobstep", "sp_add_alert",
                                      "sp_add_notification", "sp_detach_schedule")):
+                if procedure == "sp_update_job":
+                    applied = _start_step(call, parsed, jobs, by_variable, given_at, gone)
+                    if any(p.Variable is not None and str(p.Variable.Name).casefold() == "@new_name"
+                           and _name(p.ParameterValue) != "NullLiteral" for p in entity.Parameters):
+                        gone |= _named_jobs(entity, text, jobs, by_variable)
+                    if applied:
+                        continue
                 note(line, procedure, "a change to a job the inventory does not replay")
             continue
         args: dict = {}
@@ -162,6 +291,7 @@ def from_script(parsed: parser.Parsed) -> tuple[list[ScriptedJob], list[dict]]:
             jobs[job_name] = ScriptedJob(job_name, line, values, assumed=assumed)
             if isinstance(args.get("job_id"), tuple):
                 by_variable[args["job_id"][1]] = job_name
+                given_at[args["job_id"][1]] = parser.bounds(call)[0]
         elif procedure == "sp_add_jobstep":
             job = job_of()
             if job is None:
