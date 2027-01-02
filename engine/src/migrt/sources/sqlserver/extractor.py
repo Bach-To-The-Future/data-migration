@@ -1235,8 +1235,8 @@ INVENTORY = {"agent_job": ("enabled", "description", "category", "start_step", "
 # The cells of an inventory that may hold a marked secret, masked wherever the inventory is shown.
 MASKED = {"agent_job": {"steps": ("command",)}, "database_trigger": {},
           "ssis_package": {"connections": ("connection_string", "expression"), "tasks": ("sql",),
-                           "components": ("sql",), "variables": ("value",), "parameters": ("value",),
-                           "sensitive_properties": ("value",)}}
+                           "components": ("sql",), "variables": ("value", "expression"), "parameters": ("value",),
+                           "precedence_constraints": ("expression",), "sensitive_properties": ("value",)}}
 
 
 def recognised(snapshot: Snapshot) -> list[dict]:
