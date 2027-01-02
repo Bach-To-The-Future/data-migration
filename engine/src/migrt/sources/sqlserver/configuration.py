@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 
 from .expressions import type_name
-from .parser import walk
+from .parser import bounds, walk
 
 # The catalog views that describe what such a procedure sets up. It has to ask at least one of them.
 CONFIGURATION_VIEWS = {"sys.server_audits", "sys.server_audit_specifications", "sys.database_audit_specifications",
@@ -47,11 +47,11 @@ def configures_only(procedure) -> bool:
         elif kind.endswith("TableReference") and kind not in PLAIN_REFERENCES or kind in WRITES:
             found["more"] = True
         elif kind == "DeclareCursorStatement":
-            cursors.add(f.CursorDefinition.Select.StartOffset)
+            cursors.add(bounds(f.CursorDefinition.Select)[0])
         elif kind == "SelectStatement":
             elements = getattr(f.QueryExpression, "SelectElements", None)
             assigns = elements is not None and all(type_name(e) == "SelectSetVariable" for e in elements)
-            if f.Into is not None or not (assigns or f.StartOffset in cursors):
+            if f.Into is not None or not (assigns or bounds(f)[0] in cursors):
                 found["more"] = True
         elif kind == "FetchCursorStatement" and not f.IntoVariables.Count:
             found["more"] = True

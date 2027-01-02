@@ -909,8 +909,7 @@ class _Database:
                 for p in (getattr(statement, "Parameters", None) or []):
                     value = p.Value
                     found[str(p.VariableName.Value).casefold()] = (
-                        None if value is None else parsed.text[int(value.StartOffset):int(value.StartOffset) +
-                                                               int(value.FragmentLength)])
+                        None if value is None else parsed.text[slice(*parser.bounds(value))])
         return found, None
 
     # ------------------------------------------------------------------ triggers and types

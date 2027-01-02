@@ -25,7 +25,7 @@ from . import names
 from . import types as T
 from .expressions import UNLOWERED, Expressions, Opaque, Relation, as_role, type_name, unwrapped
 from .extractor import SOURCE
-from .parser import ParseFailed, parse, walk
+from .parser import ParseFailed, bounds, parse, walk
 
 JOINS = {"Inner": "inner", "LeftOuter": "left", "RightOuter": "right", "FullOuter": "full"}
 OUTPUT = "(output)"
@@ -234,7 +234,7 @@ class Queries(Expressions):
     def json_clauses(self, fragment) -> set[int]:
         """Where each FOR JSON clause in a fragment starts."""
         found: set[int] = set()
-        walk(fragment, lambda f: found.add(int(f.StartOffset)) if type_name(f) == "JsonForClause" else None)
+        walk(fragment, lambda f: found.add(bounds(f)[0]) if type_name(f) == "JsonForClause" else None)
         return found
 
     def direct_json(self, qe, *, nested: bool = False) -> set[int]:
@@ -243,7 +243,7 @@ class Queries(Expressions):
         found: set[int] = set()
         while True:
             if qe.ForClause is not None and type_name(qe.ForClause) == "JsonForClause":
-                found.add(int(qe.ForClause.StartOffset))
+                found.add(bounds(qe.ForClause)[0])
             if type_name(qe) != "QueryParenthesisExpression":
                 break
             qe = qe.QueryExpression

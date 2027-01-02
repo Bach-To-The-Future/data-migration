@@ -272,7 +272,7 @@ def _kind(fragment) -> str:
 
 
 def _text(text: str, fragment) -> str:
-    return text[int(fragment.StartOffset):int(fragment.StartOffset) + int(fragment.FragmentLength)]
+    return text[slice(*parser.bounds(fragment))]
 
 
 def _int(text: str, fragment) -> int:
@@ -406,17 +406,16 @@ class _Statement:
         definition holds them."""
         tokens = self.parsed.tree.ScriptTokenStream
         first, last = int(self.fragment.FirstTokenIndex), int(self.fragment.LastTokenIndex)
-        start = int(tokens[first].Offset)
+        start, end = parser.bounds(self.fragment)
         i = first - 1
         while i >= 0 and str(tokens[i].TokenType) in COMMENTS | {"WhiteSpace"}:
             if str(tokens[i].TokenType) in COMMENTS:
-                start = int(tokens[i].Offset)
+                start = parser.token_bounds(tokens[i])[0]
             i -= 1
-        end = int(tokens[last].Offset) + len(str(tokens[last].Text))
         i = last + 1
         while i < tokens.Count and str(tokens[i].TokenType) in COMMENTS | {"WhiteSpace"}:
             if str(tokens[i].TokenType) in COMMENTS:
-                end = int(tokens[i].Offset) + len(str(tokens[i].Text))
+                end = parser.token_bounds(tokens[i])[1]
             i += 1
         return self.text[start:end]
 

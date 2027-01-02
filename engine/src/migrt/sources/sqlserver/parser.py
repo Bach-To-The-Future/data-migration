@@ -42,12 +42,56 @@ class Parsed:
 
     def span(self, fragment) -> SourceSpan:
         """A fragment's position, with its end worked out from the text."""
-        start, length = int(fragment.StartOffset), int(fragment.FragmentLength)
-        end = start + length
+        start, end = bounds(fragment)
         before = self.text[:end]
         end_line = before.count("\n") + 1
         end_column = end - (before.rfind("\n") + 1) + 1
-        return SourceSpan(int(fragment.StartLine), int(fragment.StartColumn), end_line, end_column, start, length)
+        return SourceSpan(*position(fragment), end_line, end_column, start, end - start)
+
+
+# Only this module reads ScriptDom's positions: every other one asks here, and gets them counted in characters.
+
+def bounds(fragment) -> tuple[int, int]:
+    """Where a parsed fragment's text starts and ends."""
+    start = int(fragment.StartOffset)
+    if fragment.LastTokenIndex < 0:           # a fragment with no tokens has ScriptDom's -1s
+        return start, start + int(fragment.FragmentLength)
+    # Not FragmentLength, which counts the last token in UTF-16 code units.
+    return start, token_bounds(fragment.ScriptTokenStream[fragment.LastTokenIndex])[1]
+
+
+def token_bounds(token) -> tuple[int, int]:
+    """Where a token of a parsed tree starts and ends."""
+    start = int(token.Offset)
+    return start, start + len(str(token.Text or ""))
+
+
+def position(fragment) -> tuple[int, int]:
+    """The line and column a parsed fragment starts at."""
+    return int(fragment.StartLine), int(fragment.StartColumn)
+
+
+def _astral(text: str) -> int:
+    """How many of the characters take two UTF-16 code units."""
+    return sum(c > "\uffff" for c in text)
+
+
+def _error_column(text: str, error) -> int:
+    before = text.encode("utf-16-le", "surrogatepass")[:2 * error.Offset].decode("utf-16-le", "surrogatepass")
+    return error.Column - _astral(before[max(before.rfind("\n"), before.rfind("\r")) + 1:])
+
+
+def _count_characters(tree) -> None:
+    """ScriptDom counts offsets and columns in UTF-16 code units: rewrite each token's to count characters, as
+    Python's strings do. Fragments take their positions from their tokens."""
+    extra = extra_on_line = 0
+    for t in tree.ScriptTokenStream:
+        t.Offset -= extra
+        t.Column -= extra_on_line
+        piece = str(t.Text or "")
+        extra += _astral(piece)
+        newline = max(piece.rfind("\n"), piece.rfind("\r"))
+        extra_on_line = _astral(piece[newline + 1:]) + (extra_on_line if newline < 0 else 0)
 
 
 def parse(identity: str, text: str, compatibility_level: int, quoted_identifier: bool) -> Parsed:
@@ -60,7 +104,9 @@ def parse(identity: str, text: str, compatibility_level: int, quoted_identifier:
     parser = getattr(scriptdom, PARSERS[compatibility_level])(quoted_identifier)
     tree, errors = parser.Parse(StringReader(text), None)
     if errors is not None and errors.Count:
-        raise ParseFailed(identity, [ParseError(e.Line, e.Column, e.Message) for e in errors])
+        raise ParseFailed(identity, [ParseError(e.Line, _error_column(text, e), e.Message) for e in errors])
+    if _astral(text):
+        _count_characters(tree)
     comment_types = {scriptdom.TSqlTokenType.SingleLineComment, scriptdom.TSqlTokenType.MultilineComment}
     comments = [Comment(str(t.Text), int(t.Offset)) for t in tree.ScriptTokenStream if t.TokenType in comment_types]
     return Parsed(text, tree, comments)
