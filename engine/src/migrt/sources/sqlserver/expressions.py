@@ -82,6 +82,11 @@ class Relation:
     external: str | None = None      # the name of the external reference it is
 
 
+def untyped(column: str) -> str:
+    """Why a use of a column of type `unknown` is manual work."""
+    return f"the type of the column {column} is not established, so what uses it is manual work"
+
+
 def type_name(fragment) -> str:
     return str(fragment.GetType().Name)
 
@@ -121,6 +126,7 @@ class Expressions:
         self.row_sets: dict[str, tuple[str, dict[str, VType]]] = {}       # table variables
         self.temp_tables: dict[str, tuple[str, dict[str, VType]]] = {}   # temp tables that may exist here
         self.unmade_global_tables: set[str] = set()   # global temp tables whose creating statement is kept as written
+        self.created_global_tables: set[str] = set()  # global temp tables a statement so far creates, however it does
         self.xml_namespaces: list[str] = []
 
     # ------------------------------------------------------------------ helpers
@@ -230,6 +236,8 @@ class Expressions:
             found += [(relation, name, t) for name, t in relation.columns.items() if self.fold(name) == self.fold(parts[-1])]
         if len(found) != 1:
             raise Opaque(e, f"column {'.'.join(parts)} does not resolve to exactly one column in scope")
+        if found[0][2].name == "unknown":
+            raise Opaque(e, untyped('.'.join(parts)))
         return found[0]
 
     def unknown_columns(self, fragment, relation: Relation) -> Opaque:
@@ -242,6 +250,8 @@ class Expressions:
 
     def convert_toward(self, node: Node, target: VType) -> Node:
         """Wrap `node` in the implicit conversion SQL Server makes when its type meets `target`, if it makes one."""
+        if target.name == "unknown" and node.kind not in ("null", "opaque_fragment"):
+            raise Opaque(None, "the type a value is converted to is not established, so it is manual work")
         source = node.value_type
         if node.kind == "null":
             node.type = target
@@ -347,7 +357,11 @@ class Expressions:
             raise Opaque(e, f"{kind} is not lowered yet", unlowered=UNLOWERED.get(named))
         node = method(e)
         collation = getattr(e, "Collation", None)
-        return node if collation is None else self.collated(e, node, str(collation.Value))
+        if collation is not None:
+            node = self.collated(e, node, str(collation.Value))
+        if node.kind != "null" and node.type is not None and node.type.name == "unknown":
+            raise Opaque(e, "the type of this expression is not established, so it is manual work")
+        return node
 
     def collated(self, e, node: Node, collation: str) -> Node:
         """`x COLLATE name`: the string keeps its value and takes the named collation, which beats every other."""
@@ -612,6 +626,8 @@ class Expressions:
         plan, outputs = self.subquery(e, e.QueryExpression)
         if len(outputs) != 1:
             raise Opaque(e, "a scalar subquery must return one column")
+        if outputs[0][1].name == "unknown":
+            raise Opaque(e, untyped(outputs[0][0]))
         return self.node("scalar_query", e, outputs[0][1], children=[as_role(plan, "query")])
 
     # ------------------------------------------------------------------ predicates
@@ -673,6 +689,8 @@ class Expressions:
             plan, outputs = self.subquery(e, e.Subquery.QueryExpression)
             if len(outputs) != 1:
                 raise Opaque(e, "IN over a subquery needs it to return one column")
+            if outputs[0][1].name == "unknown":
+                raise Opaque(e, untyped(outputs[0][0]))
             marker = Node("column", self.span(e), outputs[0][1], {"relation": "(subquery)", "table": None,
                                                                  "column": outputs[0][0]})
             value, converted = self.meet(e, value, marker)

@@ -18,7 +18,7 @@ from collections.abc import Callable
 
 from ...core import scopes, vocabulary
 from ...core.catalog import CatalogReader
-from ...core.ir import Artefact, Node, VType
+from ...core.ir import UNKNOWN, Artefact, Node, VType
 from . import collations, names, unparsed
 from .extractor import SOURCE
 from . import types as T
@@ -26,6 +26,7 @@ from . import configuration
 from .expressions import Opaque, as_role, type_name
 from .parser import ParseFailed, Parsed, parse, walk
 from .errors import Errors
+from .queries import GLOBAL_OUT_OF_SCOPE
 
 VIEWS = {"CreateViewStatement", "CreateOrAlterViewStatement", "AlterViewStatement"}
 FUNCTIONS = {"CreateFunctionStatement", "CreateOrAlterFunctionStatement", "AlterFunctionStatement"}
@@ -68,10 +69,31 @@ class Lowering(Errors):
         self.attach_comments(body)
         artefact.secret_settings = sorted(self.settings)
         artefact.assumptions = sorted(self.assumptions)
-        artefact.number_nodes()
         scopes.annotate(body)
+        self.refuse_gone_globals(body)
+        artefact.number_nodes()
         artefact.hints = self.hints(body)
         return artefact
+
+    def refuse_gone_globals(self, body: Node) -> None:
+        """A DELETE of a ##table that is no longer in scope (dropped, with no rollback to bring it back) is manual work.
+        Only the derived scopes tell, so it is found after them."""
+        for node in body.walk():
+            if node.kind != "delete_rows" or node.attrs["target_kind"] != "global_temp_table" or node.span is None \
+                    or scopes.temp_table_known(node.attrs["scope"], node.attrs["target"]) \
+                    or not any(n.kind == "external_reference" for n in node.walk()):
+                continue
+            name, below = node.attrs["target"], list(node.walk())
+            node.comments = [c for n in below for c in n.comments]
+            attrs = {k: v for k, v in node.attrs.items() if k in ("scope", "scope_may_be_stale")}
+            attrs.update(reason=GLOBAL_OUT_OF_SCOPE.format(name), text=self.source(node.span.offset, node.span.length),
+                         scope_barrier=False, references=[name], touches={
+                             "variables": sorted({n.attrs["name"] for n in below if n.kind == "variable"}),
+                             "temp_tables": [name], "undeclared": [name]})
+            hints = [h for n in below for h in n.attrs.get("hints", [])]
+            if hints:
+                attrs["hints"] = hints
+            node.kind, node.type, node.attrs, node.children = "opaque_fragment", UNKNOWN, attrs, []
 
     def stored_settings(self, statement) -> dict:
         options = []

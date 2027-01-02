@@ -1422,6 +1422,8 @@ class Generator:
         if node.attrs.get("temp_table") or node.attrs.get("row_set"):
             raise Unsupported(node, "reading a temp table or a table variable is procedural code, which is not "
                                     "generated yet", (untranslatable.TEMP_TABLES_AND_GUARDS,))
+        if node.attrs.get("global_temp_table"):
+            raise Unsupported(node, "reading a global temp table is not generated yet", (untranslatable.WRITE_FORMS,))
         table, alias = node.attrs["table"], node.attrs["alias"]
         var = python_name(alias, self.draft.taken)
         kind = self.dependencies.kinds.get(table, "table")
