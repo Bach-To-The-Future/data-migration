@@ -23,7 +23,7 @@ from ...core.ir import UNKNOWN, Node, VType
 from ...core.scopes import is_global_temp_table
 from . import names
 from . import types as T
-from .expressions import UNLOWERED, Expressions, Opaque, Relation, as_role, type_name, unwrapped
+from .expressions import UNLOWERED, Expressions, Opaque, Relation, as_role, type_name, untyped, unwrapped
 from .extractor import SOURCE
 from .parser import ParseFailed, bounds, parse, walk
 
@@ -37,6 +37,8 @@ PIVOT_AGGREGATES = {"SUM": "sum", "AVG": "average", "MIN": "minimum", "MAX": "ma
 # Why a read of a global temp table that nothing in the artefact creates is manual work.
 GLOBAL_NOT_CREATED = ("the global temp table {0} is not created by any statement before this one in the artefact: it "
                       "depends on another session, so it is manual work")
+GLOBAL_OUT_OF_SCOPE = ("the global temp table {0} is not in scope here under this name, so what is done with it here is "
+                       "manual work")
 GLOBAL_KEPT = ("the global temp table {0} is not in scope here: a statement that creates it is kept as written, so it "
                "declares nothing")
 
@@ -158,8 +160,10 @@ class Queries(Expressions):
         if len(left_outputs) != len(right_outputs):
             raise Opaque(qe, "the queries of a set operation return different numbers of columns")
         outputs, rules = [], []
-        for (name, a), (_, b) in zip(left_outputs, right_outputs):
-            if a.name in ("unknown",) or b.name in ("unknown",) or T.needs_conversion(a, b) or a.name == "xml":
+        for (name, a), (other, b) in zip(left_outputs, right_outputs):
+            if "unknown" in (a.name, b.name):
+                raise Opaque(qe, untyped(name if a.name == "unknown" else other))
+            if T.needs_conversion(a, b) or a.name == "xml":
                 raise Opaque(qe, f"a set operation over {a} and {b} needs conversions: not lowered yet")
             outputs.append((name, T.unified(a, b)))
             rules.append(self.rule_of_types(qe, a, b) if T.is_string(a) else None)
@@ -464,6 +468,8 @@ class Queries(Expressions):
             if relation.columns is None:
                 raise self.unknown_columns(item, relation)
             for name, t in relation.columns.items():
+                if t.name == "unknown":
+                    raise Opaque(item, untyped(f"{relation.alias}.{name}"))
                 out.append(Node("column", self.span(item), t, {"relation": relation.alias, "table": relation.table,
                                                                "column": name, "output_name": name}, role="output"))
         return out
@@ -498,10 +504,14 @@ class Queries(Expressions):
             if not 1 <= position <= len(outputs):
                 raise Opaque(expression, f"ORDER BY position {position} is not a column of the select list")
             name, t = outputs[position - 1]
+            if t.name == "unknown":
+                raise Opaque(expression, untyped(name))
             return Node("column", self.span(expression), t, {"relation": OUTPUT, "table": None, "column": name})
         if kind == "ColumnReferenceExpression" and len(expression.MultiPartIdentifier.Identifiers) == 1:
             found = aliases.get(self.fold(str(expression.MultiPartIdentifier.Identifiers[0].Value)))
             if found:
+                if found[1].name == "unknown":
+                    raise Opaque(expression, untyped(found[0]))
                 return Node("column", self.span(expression), found[1], {"relation": OUTPUT, "table": None,
                                                                          "column": found[0]})
         if outputs_only:
@@ -584,6 +594,11 @@ class Queries(Expressions):
         if name.casefold() in self.unmade_global_tables and name.casefold() not in self.temp_tables:
             raise Opaque(ref, GLOBAL_KEPT.format(name))
 
+    def global_absent(self, written: str, name: str) -> str:
+        """Why a global temp table that is not in scope is manual work."""
+        template = GLOBAL_OUT_OF_SCOPE if name.casefold() in self.created_global_tables else GLOBAL_NOT_CREATED
+        return template.format(written)
+
     def temp_table_reference(self, ref, parts: tuple[str, ...], alias: str) -> Node:
         base = parts[-1]
         found = self.temp_tables.get(base.casefold()) if len(parts) == 1 else None
@@ -591,7 +606,7 @@ class Queries(Expressions):
             self.refuse_unmade_global(ref, base)
         if is_global_temp_table(base):
             if found is None:       # made by another session: nothing here creates it, so this read is manual work
-                node = self.external(ref, ".".join(parts), GLOBAL_NOT_CREATED.format(".".join(parts)), alias)
+                node = self.external(ref, ".".join(parts), self.global_absent(".".join(parts), base), alias)
                 node.attrs = dict(node.attrs, global_temp_table=base, manual=True)
                 return node
             name, columns = found

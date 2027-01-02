@@ -48,9 +48,9 @@ from ...core.ir import Node, VType
 from ...core.scopes import is_global_temp_table
 from . import collations, names
 from . import types as T
-from .expressions import UNLOWERED, Opaque, Relation, as_role, type_name, unwrapped
+from .expressions import UNLOWERED, Opaque, Relation, as_role, type_name, untyped, unwrapped
 from .parser import walk
-from .queries import GLOBAL_NOT_CREATED, Queries
+from .queries import Queries
 
 PERMISSIONS = {"GrantStatement", "RevokeStatement", "DenyStatement", "RevertStatement"}
 SCHEMA_CHANGES = {"CreateTableStatement", "AlterTableStatement", "DropTableStatement", "CreateIndexStatement",
@@ -124,6 +124,8 @@ class Procedural(Queries):
         kind = type_name(s)
         method = getattr(self, "s_" + kind, None)
         declared = dict(self.variables), dict(self.row_sets), dict(self.temp_tables)
+        target = s.SchemaObjectName if kind == "CreateTableStatement" else s.Into if kind == "SelectStatement" else None
+        made = "" if target is None else str(target.BaseIdentifier.Value)
         try:
             if method is not None:
                 return method(s)
@@ -137,10 +139,12 @@ class Procedural(Queries):
             raise Opaque(s, f"{kind} is not lowered yet: it is kept as written")
         except Opaque as opaque:
             self.variables, self.row_sets, self.temp_tables = declared     # kept as written, it declares nothing
-            made = s.SchemaObjectName if kind == "CreateTableStatement" else s.Into if kind == "SelectStatement" else None
-            if made is not None and is_global_temp_table(str(made.BaseIdentifier.Value)):
-                self.unmade_global_tables.add(str(made.BaseIdentifier.Value).casefold())
+            if is_global_temp_table(made):
+                self.unmade_global_tables.add(made.casefold())
             return [self.opaque_statement(s, opaque.reason, opaque.unlowered)]
+        finally:
+            if is_global_temp_table(made):
+                self.created_global_tables.add(made.casefold())
 
     def schema_change(self, s) -> Node:
         """A statement that creates, alters or drops a permanent object: recorded, and manual work."""
@@ -284,7 +288,10 @@ class Procedural(Queries):
             if d.Value is not None:
                 value = self.lowered_or_opaque(d.Value)
                 if value.kind != "opaque_fragment":
-                    value = self.store(value, t)
+                    try:
+                        value = self.store(value, t)
+                    except Opaque as opaque:      # the value is manual work; the variable is still declared
+                        value = self.opaque(d.Value, opaque.reason, unlowered=opaque.unlowered)
                 children.append(as_role(value, "initial"))
             self.variables[name.casefold()] = (name, t)
             out.append(Node("declare_variable", self.span(d), t, {"name": name}, children))
@@ -489,7 +496,7 @@ class Procedural(Queries):
             if found is None:
                 self.refuse_unmade_global(ref, parts[-1])
             if found is None and is_global_temp_table(parts[-1]):
-                raise Opaque(ref, GLOBAL_NOT_CREATED.format(".".join(parts)))
+                raise Opaque(ref, self.global_absent(".".join(parts), parts[-1]))
             if found is None:
                 raise Opaque(ref, f"the temp table {'.'.join(parts)} is not in scope here: no statement before this "
                                   "one in its batch creates it")
@@ -506,6 +513,12 @@ class Procedural(Queries):
         insertable = [c["name"] for c in shape if not c.get("identity") and not c.get("computed")
                       and c.get("system_type") not in ("timestamp", "rowversion")]
         return "table", table, columns, insertable
+
+    def store_column(self, value: Node, columns: dict[str, VType], column: str, where) -> Node:
+        """`store` into a column of a write's target. A column of no established type takes only what needs none."""
+        if columns[column].name == "unknown" and value.kind not in ("null", "opaque_fragment"):
+            raise Opaque(where, untyped(column))
+        return self.store(value, columns[column])
 
     def find(self, columns: dict[str, VType], name: str, where) -> str:
         found = [c for c in columns if self.fold(c) == self.fold(name)]
@@ -537,14 +550,13 @@ class Procedural(Queries):
             if spec.Columns is not None and spec.Columns.Count else insertable
         source = spec.InsertSource
         source_kind = type_name(source)
-        wanted = [columns[c] for c in listed]
         if source_kind == "ValuesInsertSource":
             if source.IsDefaultValues:
                 raise Opaque(s, "INSERT ... DEFAULT VALUES is not lowered yet")
             rows = [[self.expression(v) for v in row.ColumnValues] for row in source.RowValues]
             if any(len(r) != len(listed) for r in rows):
                 raise Opaque(s, "a row of VALUES has a different number of values than the columns")
-            cells = [as_role(self.store(rows[i][j], wanted[j]), "value")
+            cells = [as_role(self.store_column(rows[i][j], columns, listed[j], s), "value")
                      for i in range(len(rows)) for j in range(len(listed))]
             plan = Node("read_values", self.span(source), None, {"columns": listed, "rows": len(rows), "alias": None},
                         cells)
@@ -552,7 +564,7 @@ class Procedural(Queries):
             plan, outputs = self.query_expression(source.Select)
             if len(outputs) != len(listed):
                 raise Opaque(s, "the query returns a different number of columns than the INSERT names")
-            self.convert_outputs(plan, wanted)
+            self.convert_outputs(plan, columns, listed, s)
         elif source_kind == "ExecuteInsertSource":
             plan = self.insert_exec(s, source.Execute, listed)
         else:
@@ -643,7 +655,7 @@ class Procedural(Queries):
                 raise Opaque(into, "OUTPUT INTO names a different number of columns than the OUTPUT returns")
             for i, column in enumerate(listed):
                 if values[i].kind != "opaque_fragment":
-                    converted = self.store(values[i], into_types[column])
+                    converted = self.store_column(values[i], into_types, column, into)
                     if converted is not values[i]:
                         converted.role = "value"
                         converted.attrs = dict(converted.attrs, output_name=names[i])
@@ -651,25 +663,28 @@ class Procedural(Queries):
             attrs.update(into_kind=into_kind, into=into_name, into_columns=listed)
         return Node("return_changed_rows", self.span(clause), None, attrs, changed + values, role="changed_rows")
 
-    def convert_outputs(self, plan: Node, wanted: list[VType]) -> None:
+    def convert_outputs(self, plan: Node, columns: dict[str, VType], listed: list[str], where) -> None:
         """Write out the conversions an INSERT makes of a query's columns to the target's types."""
         if plan.kind in ("project", "aggregate"):
             for i, output in enumerate(plan.children_with("output")):
                 if output.kind == "opaque_fragment":
                     continue
-                converted = self.store(output, wanted[i])
+                converted = self.store_column(output, columns, listed[i], where)
                 if converted is not output:
                     converted.role = "output"
                     converted.attrs = dict(converted.attrs, output_name=output.attrs["output_name"])
                     plan.children[plan.children.index(output)] = converted
         elif plan.kind in ("union", "intersect", "except"):
-            self.convert_outputs(plan.child("left"), wanted)
-            self.convert_outputs(plan.child("right"), wanted)
+            self.convert_outputs(plan.child("left"), columns, listed, where)
+            self.convert_outputs(plan.child("right"), columns, listed, where)
         elif plan.children_with("input"):
-            self.convert_outputs(plan.child("input"), wanted)
+            self.convert_outputs(plan.child("input"), columns, listed, where)
 
     def target_of(self, node: Node, s) -> tuple[str, str]:
         """The kind and name of what a write changes, from the row source it names."""
+        made = node.attrs.get("global_temp_table")
+        if node.kind == "external_reference" and made and made.casefold() not in self.created_global_tables:
+            raise Opaque(s, self.global_absent(node.attrs["name"], made))
         if node.attrs.get("source") == "view":
             raise Opaque(s, "writing through a view is not lowered yet")
         for attr, kind in (("temp_table", "temp_table"), ("global_temp_table", "global_temp_table"),
@@ -738,6 +753,16 @@ class Procedural(Queries):
                     (resolved and n.attrs.get("table") == resolved) or
                     (parts[-1].startswith("#") and (n.attrs.get("temp_table") or n.attrs.get("global_temp_table")
                                                     or "").casefold() == parts[-1].casefold()))]
+        if not matches and type_name(target) == "NamedTableReference":
+            named: tuple[str, ...] = tuple(str(i.Value) for i in target.SchemaObject.Identifiers)
+            base = named[-1]
+            for n in joined(source):            # the target is a ##table in FROM that is not in scope
+                if n.kind == "external_reference" and n.attrs.get("global_temp_table") \
+                        and self.fold(n.attrs["alias"]) == self.fold(base):
+                    raise Opaque(target, self.global_absent(n.attrs["name"], n.attrs["global_temp_table"]))
+            if is_global_temp_table(base) and base.casefold() not in self.temp_tables \
+                    and (len(named) > 1 or self.fold(base) not in self.scopes[-1]):       # not an alias of FROM
+                self.write_target(target)       # refuses it
         if len(matches) != 1:
             raise Opaque(target, "the target of the write is not exactly one of the row sources in FROM",
                          unlowered=None if matches else "write_target_outside_from")
@@ -747,6 +772,8 @@ class Procedural(Queries):
         out = []
         columns = relation.columns or {}
         for clause in spec.SetClauses:
+            if relation.columns is None:
+                raise self.unknown_columns(clause, relation)
             if type_name(clause) != "AssignmentSetClause" or clause.Variable is not None:
                 raise Opaque(clause, f"{type_name(clause)} in SET is not lowered yet")
             if str(clause.AssignmentKind) != "Equals":
@@ -755,7 +782,7 @@ class Procedural(Queries):
             column = self.find(columns, str(list(clause.Column.MultiPartIdentifier.Identifiers)[-1].Value), clause)
             value = self.lowered_or_opaque(clause.NewValue)
             if value.kind != "opaque_fragment":
-                value = self.store(value, columns[column])
+                value = self.store_column(value, columns, column, clause)
             out.append((column, as_role(value, "value")))
         return out
 
@@ -857,7 +884,7 @@ class Procedural(Queries):
             for column, expression in zip(listed, rows[0].ColumnValues):
                 value = self.lowered_or_opaque(expression)
                 if value.kind != "opaque_fragment":
-                    value = self.store(value, columns[column])
+                    value = self.store_column(value, columns, column, clause)
                 children.append(as_role(value, "value"))
             attrs = {"action": "insert", "columns": listed}
         else:
